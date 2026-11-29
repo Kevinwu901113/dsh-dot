@@ -226,6 +226,7 @@ setx DSH_DOT_COMPUTER off
 | `lean` | `true` | 她的新对话用插件自带的 `dot` 预设来建（第一次开、每次交接）：宿主的工具只带读写自己的文件、定时、目标（查资料交给手：`hands` 的 `device: web`）；加上插件自己的 `hands`、`say`、`his_ok`、`qq_sticker_keep`、`memory`、`recall`、`later` 和她 QQ 的 action。提示词也只留插件为她写的几段。已有的对话不变（预设是建会话时定的）；想马上换：`/dot memory handoff`。宿主不认这个预设时照旧建会话 |
 | `nightcheck` | `true` | 她睡着时把手艺簿对着记账核对一遍并照着改（教训里的原因推测去掉、和后来记录对不上的去掉；改之前的原样留在 `~/dot/her/howto/_nightcheck.json`）。`false`：只在 `/dot nightcheck` 时核对，`/dot nightcheck apply` 才改 |
 | `howto` / `howtoMinSteps` / `howtoMaxChars` | `true` / `12` / `800` | 手艺簿（`~/dot/her/howto/`）：她的手做一件事时按地方（手机本身、各个 App、电脑）记步数，一件事结束按地方各记一行（步数、错、记账里的结果、用时、花费）；出过错、没做成或太久、或步数明显比平常多（≥ `howtoMinSteps`）的地方，一次小调用重写那里的笔记（教训、捷径，≤ `howtoMaxChars` 字），并给这件事起个短名，好看同一件事是不是越做越快、越省。一件事里第一次到某个地方，那里的笔记跟着给手——最多给 `howtoMaxChars` 字（笔记文件本身她可以写得更长，给手时截到这么多，后面写「还有 N 字没给」）。`/dot howto [<地方>]` 看 |
+| `howtoTrial` | `false` | 手艺簿的有/无对照：`true` 时，一件事到了有笔记的地方给不给它那里的笔记和捷径，由这件事的编号定（固定、一半对一半）；记录、反思、夜间核对两边照常。`_log.jsonl` 每行本来就记着给了没有（`notes`、`shortcut`：给了 / 没有可给 / 等重读 / 试验没给）；开着时这份记录不截断。`/dot howto trial` 看两边的对照 |
 | `thingCostCap` | `1000000` | 一件事花到这么多折算 token 就停下，变成一件要你点头的事（「还要接着做吗」）；0 = 不管。100 万 ≈ 空闲时段 1 元、高峰时段 2 元 |
 | `handsStuckHoldMs` | `1800000` | 一件事停在要人来的地方，手机这么久不回桌面（屏幕留着，接着做时还在那一页） |
 | `ackHoldMs` | `15000` | 你的话让她去做一件事时，回你之前等多久：到点时你要的事都做完了，就只回一次、带着结果；还在做，就先说一声在弄；这期间你又说话，就不单独回 |

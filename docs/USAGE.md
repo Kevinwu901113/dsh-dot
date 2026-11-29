@@ -45,7 +45,7 @@ README 讲她是谁、怎么装；这里是装好以后查的东西：组件、�
 ## 命令
 
 ```text
-/dot [stop|owed|close <id> [原因]|doctor|test|howto [<app>]|nightcheck [apply]|replay <文件|latest> [次数]|voicetest <文件|regression> [次数]|prompts [stop|rebase <id> [--reset]]]
+/dot [stop|owed|close <id> [原因]|doctor|test|howto [<app>|trial]|nightcheck [apply]|replay <文件|latest> [次数]|voicetest <文件|regression> [次数]|prompts [stop|rebase <id> [--reset]]]
 /dot memory [now|diary|handoff|recall …]
 /dot people [approve <id>|merge <a> <b>|forget <名字>]
 /interlude [preset <code>|canon|doings|feedback [#id] <一句话>|free]
@@ -53,6 +53,8 @@ README 讲她是谁、怎么装；这里是装好以后查的东西：组件、�
 /computer [on|off]
 /qq [install [snowluma]|backend|account|owner|start|stop|qr|log|clean [napcat]|stickers [sync]|group <mention|all|none|score>]
 ```
+
+**手艺簿有没有用（`/dot howto trial`）**：在 `~/.dsh/dsh-dot.json` 的 `dot` 段写 `"howtoTrial": true`，重启 dsh；之后每件事由它的编号定下给不给手那里的笔记和捷径，一半给、一半不给，其余照常。照常用她一两个星期，再 `/dot howto trial` 看两边的件数、做到的比例、步数、错、用时和花费（中位数；哪边不到 10 件会直接说还分不出），以及笔记从没给到过手上的地方。看完把 `howtoTrial` 删掉或改回 `false` 再重启（开着时 `_log.jsonl` 不截断，关掉后下一件事结束时又只留最近 400 行，所以先看再关）。
 
 ## 两个页面
 
