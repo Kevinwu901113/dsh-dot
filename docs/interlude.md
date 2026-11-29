@@ -1,16 +1,12 @@
-# dsh-dot/interlude · 她是谁，和她自己的时间
+# dsh-dot/interlude · 人设、她自己的时间、她自己做过的事
 
-> 组件名、服务名、设置段、文件夹和提示词 id 都还叫 `interlude`，这样已经装好的一份（`canon.json`、`dsh-dot.json`、提示词覆盖）不用改。
+这个组件现在放三样东西：**人设卡的导入**（`canon.json` → `persona.md`，以及她的系统提示词开头那一段）、**她自己的时间**（什么时候来、`later`、预算），和**她自己做过的事的账**（`doings.json`）。插件整体现在是什么样，见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
-## 0.24 起它不再是「幕间」
-
-这个组件原来替她写一段「对话之外的生活」：一个叙述者模型每隔一阵写剧本、状态、打算，再带回她的对话（想法来自 [HDS-Interlude](https://github.com/REcklessNOLOve117/HDS-Interlude)）。0.24 把叙述者拿掉了：叙述者写的手机、账号、他交代的事，和真正发生的分不开，带回对话就成了「事实」。一起拿掉的还有：网页观察、玩 / 试的意图、每周成长、主动联系的四道闸（`speak`、意愿值、每日上限）。
-
-留下的是不需要叙述者的部分。她的生活就是她真做过的事。
+> 组件名、服务名（`dshInterlude`）、设置段、文件夹和提示词 id 都还叫 `interlude`，这样已经装好的一份（`canon.json`、`dsh-dot.json`、提示词覆盖）不用改。这个名字来自 0.24 之前的「幕间」：一个叙述者模型替她写对话之外的生活，0.24 起整个拿掉了（为什么见 [history/INTERLUDE-DESIGN.md](history/INTERLUDE-DESIGN.md) 和 DESIGN.md 0.24 那几段）。
 
 ## 现在做什么
 
-1. **人设（Canon）**：`~/dot/interlude/canon.json`，字段沿用 HDSI 的 `storyDefaults`，所以社区分享的人设能直接用。`/interlude preset <分享码>` 从预设站导入，`/interlude canon` 查看。Canon 是她系统提示词的第一段；dsh 自己的开场白（「You are an AI agent…」等，`trimSections`）在她的会话里去掉。
+1. **人设（Canon）**：`~/dot/interlude/canon.json`，字段沿用 HDSI 的 `storyDefaults`，所以社区分享的人设能直接用。`/interlude preset <分享码>` 从预设站导入，`/interlude canon` 查看。她系统提示词的第一段是人设卡里给拿主意的那几部分（`persona/parts.json` 的 `decide`），没有卡时用渲染出来的 Canon；dsh 自己的开场白（「You are an AI agent…」等，`trimSections`）在她的会话里去掉。
 2. **人设卡和检查表**（`src/persona/card.js`）：启动时由 Canon 生成 `~/dot/persona.md`（进提示词的卡）和 `~/dot/persona.checks.txt`（黑名单拆成的一行一条，代码检查用，不进提示词）。换了 `canon.json` 会重新生成（旧的留 `.bak-<时间>`）；你手改过的文件不会被覆盖。
 3. **说话提醒**（`voice`，0.25 起默认关）：打开时，她对话每一轮的最后放一两句怎么说话。0.25 起她说出去的话由一次单独的调用照人设卡的「说」那部分写（`dot/say.js`），她的对话里写的字没有人读，所以默认不放。
 4. **说出去的话先过检查**（`dot.replyCheck`）：括号里的动作描写去掉；命中检查表的句子，替她说话的那次调用重写一次，第二次照发；她的手要在 App 里打出去的话命中了，退回给她换个说法。对她所有说出去的话都一样：QQ、评论、手机里打的字。
