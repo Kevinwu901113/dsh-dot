@@ -1,17 +1,17 @@
-// dsh-dot/core: the glue that turns dsh into an always-on personal agent ("dot").
+// dsh-dot/core: the dot component — her conversation that decides, her hands, the voice that writes her words — wired into dsh.
 //
-// Everything with an existing plugin is left to that plugin:
-//   identity     → dsh-interlude's Canon (or dsh's own persona config); dot adds only its working rules
-//   schedules    → official schedule service, built into dsh >= 0.2.1 (schedule_create, cron, restores cold sessions)
-//   IM           → dsh-im (chats, approvals by reply, proactive delivery service `dshIm`)
-//   spending cap (optional) → dsh-budget (`overLimit: block`)
-//   computer     → dsh-computer (VM, approval gates, live view, audit log)
-// What is left, because no plugin does it:
-//   1. results of scheduled turns in <home> go to IM through dsh-im's public `send()`,
-//      unless the reply is only DOT_SILENT (nothing worth reporting);
-//   2. what of hers needs him (gates.js) is asked of him in her words, never with a button; his yes is kept (consent.js);
-//   3. dsh-budget blocks are announced on IM, and the `daily` block is lifted at local midnight;
-//   4. VM failures are announced on IM; /dot shows the status.
+// Three places a model runs, each reading only what it should (docs/DESIGN.md「0.25：三处模型、两本账、一个出口」):
+// her conversation decides (sessions.js: which one it is; arrive.js: the one entrance for everything that reaches her;
+// turns.js: whose a turn is), her hands do one thing a session in one of four places (hands.js; hands-wiring.js: the
+// gates, his yes, the know-how book, the nightly check), and the voice writes what is said to him, through one outlet
+// (voice.js, say.js, outlet.js). The facts are on books only code writes: the book of things (ledger.js, read for each
+// reader by things.js) and his yeses (consent.js).
+// What is here: the defaults, the names this entry exports (the parts' own, re-exported), the notifier (createNotifier:
+// her QQ when it is connected, else dsh-im), and apply() — the wiring: one object of the plugin's parts (`dot`), each
+// part made with it and each hook registered in the order they always were, her clock (one 30 s timer), the /dot
+// command and the dshDot service the other components (interlude, memory, compat, phone, the page) ask.
+// Left to others: schedules to dsh's own schedule service; an optional spending cap to dsh-budget, whose blocks are
+// told to him (budget.js); her persona and her own time to the interlude component.
 import { createJsonStore } from '../fsstore.js';
 import { DEFAULT_AWAKE, sleepsAtAll, validHours } from '../hours.js';
 import { createLedger } from './ledger.js';
@@ -40,7 +40,7 @@ import { today } from '../clock.js';
 import { configure as configurePrice, noteRoute, routeFor } from '../price.js';
 import { buildText } from '../build.js';
 import { sandboxAvailable, sandboxProbe } from '../computer/host-sandbox.js';
-import { workingRules, stripSilent, SILENT } from './text.js';
+import { workingRules } from './text.js';
 // What used to be defined here and now lives with the part that uses it: the same names, the same values.
 export { ERRAND_NOTE_SOURCE, IM_RPC, isImMessage } from './sessions.js';
 export { shortTool } from './turns.js';
@@ -78,7 +78,6 @@ export const defaults = {
   phoneHomeAfterMs: 180000, // her phone goes back to its home screen this long after her last step on it (an app left open shows no notifications); 0 = never
   awakeHours: DEFAULT_AWAKE, // her usual day ('HH:MM-HH:MM', may wrap midnight): when she gets up, and from when on she falls asleep once things are quiet (see "Her sleep" below)
   sleepAfterQuietMinutes: 30, // past her usual hours, this long with nothing going on and she is asleep; anything before that (a notification, his words, a turn) reaches her as usual and the count starts over
-  // Notifications from these apps are conversations (told to her as someone speaking, not as an app's news).
   loopRepeat: 5,        // the same call (digits aside) this often in one turn: further ones are refused
   // What she says to him is checked in code before it goes out (src/persona/card.js): stage directions in brackets
   // are taken out, and a phrase of <home>/persona.checks.txt sends a qq_send back to her once a turn. false: nothing is checked.
@@ -91,8 +90,8 @@ export const defaults = {
   // she wants done, the hands do it to the end — or come back with a question that is hers to answer. A stretch of
   // theirs (the thing, or the part after an answer of hers) is cut after handsMaxMs.
   handsMaxMs: 600000,
-  // wait_for (her hands waiting for the screen or a notification): the longest one wait lasts, and how often the code looks.
   awaitMs: 86400000,    // an answer someone owes a thing is waited for this long (it is a record in the book, not her hands' time)
+  // wait_for (her hands waiting for the screen or a notification): the longest one wait lasts, and how often the code looks.
   waitMaxMs: 120000,
   waitPollMs: 2000,
   handsStuckHoldMs: 1800000, // a thing that ended stuck leaves the phone on its page this long (the next thing carries on from there), then it goes home
@@ -108,9 +107,9 @@ export const defaults = {
   // With thinking it wrote longer (11-21 replays), and length is what he minds most.
   sayEffort: 'off',
   sayMaxTokens: 600,
-  sayDetailChars: 800,
+  sayDetailChars: 800, // a thing's details as the voice gets them (the book is where results come from; her own words carry her stance)
   sameErrorNudge: 3, // her hands hit the same error this many times in a row: told to change course or end it (not reached)
-  sameErrorStop: 6,  // … this many: the code ends the thing as failed (same-error); 0 = never // a thing's details as the voice gets them (the book is where results come from; her own words carry her stance)
+  sameErrorStop: 6,  // … this many: the code ends the thing as failed (same-error); 0 = never
   sayLines: 12,
   // … and how many exchanges of long ago on the same kind of thing (how she answered him then: memory.js sayings), found
   // by his last words and waited for at most sayPastWaitMs. 0 = none.
@@ -417,12 +416,12 @@ export function apply(ctx, config = {}) {
   ctx.provide?.('dshDot', {
     home,
     session: () => sessions.last(),
-    // Her conversation moves on (memory's handoff): the one she leaves is retired, so a turn still running in it
-    // — his words restarted there a moment ago, a reminder set there — does not make it hers again when it ends.
     /** Does this conversation of hers start lean (see defaults.lean)? One begun at or after the moment lean was first on. */
     lean: (id, preset) => sessions.lean(id, preset),
     /** A new conversation of hers, made with her own preset when lean is on (and this host knows the preset). → { sessionId } */
     createConversation: (controller) => createConversation(controller),
+    // Her conversation moves on (memory's handoff): the one she leaves is retired, so a turn still running in it
+    // — his words restarted there a moment ago, a reminder set there — does not make it hers again when it ends.
     setSession: (id) => { const from = sessions.last(); sessions.setSession(id); if (id && id !== from) arrive.movedOn(from, id); },
     /** After an overflow, what of his will arrive again in the conversation after `id` ({ since, words } | null): memory's handoff leaves it out of the lines it carries over. */
     comingAgain: (id) => arrive.comingAgain(id),
@@ -450,10 +449,10 @@ export function apply(ctx, config = {}) {
     hers: (id, cwd) => isDotSession(id, cwd) || retired(id),
     /** Her hands' session (hands.js): the device tools, nothing else of hers. */
     isHands: (id, cwd) => Boolean(dot.hands?.isHands(id, cwd)),
-    /** Whose thing a session of her hands is on: 'him' | 'her' ('' when it is not on one). */
     /** Is this session's work right now her own time's (arrive.js ownTime): what her own time costs and may do is judged by this. */
     ownTime: (id, cwd) => dot.arrive.ownTime(id, cwd),
     ownTimeSession: () => dot.arrive.ownTimeSession(),
+    /** Whose thing a session of her hands is on: 'him' | 'her' ('' when it is not on one). */
     handsFor: (id) => { const t = dot.hands?.thingOf(id); return !t ? '' : t.forHim ? 'him' : 'her'; },
     /** The place a session of her hands is for, from its preset: 'phone' | 'computer' | 'web' | 'host' ('' when not known); a host thing is known by its folder alone. */
     handsDevice: (id, cwd, preset) => handsPlace(cwd, preset),

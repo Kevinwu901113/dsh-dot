@@ -12,9 +12,11 @@
 //   ─────────────────────────────────────────────  ────────────────────────────  ──────────
 //   memory consolidation, diary, fact lines          memory/memory.js complete()   background
 //   QQ group scoring (groupPolicy 'score')          qq/qq.js (marked)             background
-//   howto reflection after a phone run              dot/core.js reflectOnce()     background
-//   her hands on her own business (her own time,    dot/core.js backgroundSessions background
-//     a phone check): a round for him is foreground
+//   know-how reflection after a thing (howto)       dot/hands-wiring.js reflectOnce()  background
+//   the nightly check of her notes (nightcheck)     dot/hands-wiring.js (marked)  background
+//   a kept request sent again (/dot replay)         dot/replay.js (marked)        background
+//   her hands on her own business (her own time):   dot/core.js backgroundSessions background
+//     a thing for him is foreground
 //   her conversation: his words, QQ and app         —                             foreground
 //     notifications, her own time
 //   anything else (other plugins, sessions we do   —                             foreground
@@ -32,7 +34,7 @@
 //     incident (refusals within 60 s of the counted one, e.g. dsh's retries, are the same incident);
 //     after 3 min without a 429 the cap grows back by 1 a minute (AIMD);
 //   - a background request never waits longer than `maxBackgroundWaitSeconds` (≤ 270 s, below dot's
-//     turnStallMs, so an errand step is never taken for a stalled turn), and stops waiting at once
+//     turnStallMs, so a step of her hands waiting here is never taken for a stalled turn), and stops waiting at once
 //     when its signal aborts (the adapter then ends it with dsh's own aborted finish);
 //   - `holdRetries`: see holdFor() — the one case a foreground request is touched;
 //   - the account run out (quota) or unusable (auth), by any request's finish: background requests are not sent at all
@@ -53,8 +55,8 @@ export const defaults = {
 };
 // Why 20: one background request every 3 s at most. The measured burst (one "like a post" act) was
 // dozens of requests in under a minute; 20 leaves most of a typical entry-tier RPM limit (tens per
-// minute) to the owner, while a single errand loop, whose steps already take seconds each (tools,
-// the phone), barely slows down. Below that, AIMD halves the cap on the first 429 anyway.
+// minute) to the owner, while her hands on one thing, whose steps already take seconds each (tools,
+// the phone), barely slow down. Below that, AIMD halves the cap on the first 429 anyway.
 
 const WINDOW_MS = 60000;
 const RETRY_WINDOW_MS = 12000;   // dsh's retry waits ≤ 10 s (+10% jitter) after a failure: a start this soon is a retry
@@ -62,7 +64,7 @@ const COOLDOWN_MAX_MS = 600000;
 const RECOVER_AFTER_MS = 180000; // no 429 for this long: the cap grows again, repeated-hit count resets
 const RAISE_EVERY_MS = 60000;
 const FG_STALE_MS = 600000;      // a foreground request "in flight" this long is taken as abandoned (never iterated / dropped)
-// dot's turnStallMs is 300 s: a background agent step held longer would make her errand look stalled.
+// dot's turnStallMs is 300 s: a background agent step held longer would make her hands' turn look stalled.
 export const MAX_WAIT_CAP_SECONDS = 270;
 const JITTER = 0.25;
 

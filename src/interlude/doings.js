@@ -1,8 +1,9 @@
 // dsh-interlude/doings: what she did on her own, what each one cost, and what he said about it.
 //
-// Every play, look and try the interlude hands out is one entry in <home>/interlude/doings.json:
+// Every stretch of her own time (owntime.js) is one entry in <home>/interlude/doings.json — and the plays, looks and
+// tries the interlude handed out before 0.24 are still there, read as they were:
 //   { id, at, kind, what, why, app, action, status, doneAt, result, cost: { in, cached, out }, feedback: [{ at, from, text }] }
-// The round sees a view of it (`yourDoings`): what she has kept doing these seven days and what it
+// Her own time opens with a view of it (`yourDoings`): what she has kept doing these seven days and what it
 // cost, the last few with their results and his reactions, and today's total. Whether something was
 // worth it is hers to judge — nothing here scores it.
 import { readJson, writeJson } from '../fsstore.js';
@@ -95,7 +96,7 @@ export function createDoings(file, { now = () => Date.now() } = {}) {
     find,
     all: () => list,
     /**
-     * What the round shows her. `rounds` is today's round cost ({ in, cached, out }); `apps` the apps she
+     * What her own time shows her (`yourDoings`). `rounds` is today's cost of this component's own calls ({ in, cached, out }); `apps` the apps she
      * could play in, so the ones she has left alone this week can be named; `price` turns tokens into yuan.
      * `spent`: for the panel, not for her — each record's own yuan at the official price of its hour (src/price.js) as
      * `yuanSpent`, today's as well (null when some call had no price).

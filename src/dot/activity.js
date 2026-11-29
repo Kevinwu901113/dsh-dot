@@ -1,13 +1,14 @@
 // dsh-dot/dot activity: the panel's "last N scenes" — one row per time something woke her (his
-// message, a QQ message, a phone notification, picking up her phone, a 幕间 round, a scheduled task,
-// a play) until that turn ended, with what she did in it, in her own words, and what it cost.
+// message, a QQ message, a phone notification, a scheduled task) until that turn ended, with what she did in it, in
+// her own words, and what it cost. The scenes of versions before 0.24 — a 幕间 round, picking up her phone, a play or
+// a try — are read from the records they left, while those are in the window.
 //
 // Nothing new is written for this: every scene is read back from records that already exist —
 //   $DSH_HOME/dsh-computer-audit.jsonl, dsh-phone-audit.jsonl   kind dot / interlude / memory / tool / approval-asked
 //   $DSH_HOME/dsh-qq-audit.jsonl                               message / sent / sticker-kept / approval-asked
-//   <home>/memory/transcript.jsonl                             his words, scheduled tasks, notes her errands left, her replies
+//   <home>/memory/transcript.jsonl                             his words, scheduled tasks, the plugin's notes in her conversation, her replies
 //   <home>/memory/calls.jsonl + diary.md                       the daily call and the diary it wrote
-//   <home>/interlude/calls.jsonl + script.md                   each 幕间 round: tokens, and the passage it wrote
+//   <home>/interlude/calls.jsonl + script.md                   each 幕间 round (before 0.24): tokens, and the passage it wrote
 // Only the tail of each file is read (the last few days, a bounded number of bytes), and a file is
 // parsed again only when its size or mtime changed, so the panel's 3-second poll stays cheap.
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
@@ -186,7 +187,7 @@ export function buildScenes(src, { now = Date.now(), limit = DEFAULT_SCENES, day
         act(s, 'sticker', e.from === 'self' ? (e.note || e.id) : `${e.from} · ${e.id}`); touch(s, t); break;
       }
       case 'tr:note': {
-        // What an errand found, left in her conversation: belongs to the errand scene that just ended.
+        // A line of the plugin's left in her conversation (an errand's finding, before 0.24): belongs to the scene that just ended.
         const s = recent(t, (x) => (retired(x.session) || x.source.kind === 'play' || (x.wakeKind === 'notify' && x.session !== e.session)) && x.session !== e.session, 15 * 60000)
           ?? recent(t, (x) => x.session === e.session);
         act(s, 'saw', String(e.text ?? '').replace(/^\[[^\]]*\]\s*/, '')); touch(s, t); break;

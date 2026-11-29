@@ -59,7 +59,8 @@ export function freePrompt({ budget, left, place, listing = [], context = {} }, 
 export function createOwnTime({ ctx, cfg, home, file, doings, audit, dshDot, hours }) {
   const herPlace = join(home, 'her');
   mkdirSync(herPlace, { recursive: true });
-  // Today's model calls of this component (the weekly review) as a cost record: dayTokensIn counts the cached reads too.
+  // Today's model calls of this component as a cost record (dayTokensIn counts the cached reads too). Nothing has counted
+  // into these since its own calls went in 0.24: they read 0, in the view of her doings and on /interlude.
   const roundCost = () => ({ in: Math.max(0, (meta.dayTokensIn ?? 0) - (meta.dayTokensCached ?? 0)), cached: meta.dayTokensCached ?? 0, out: meta.dayTokensOut ?? 0 });
   // A file that cannot be read is copied aside before anything is written over it (fsstore.js).
   const meta = { day: dayOf(), ...readJson(file, {}).value };

@@ -480,7 +480,7 @@ export function createHandsWiring(dot) {
   // Read before you speak: a qq_send to him while he has said something she has not read yet (still in
   // the buffer, or steered but not reached by the model) is held back once or twice per turn; the
   // buffer goes in right away, so her next step has it.
-  // Also: a loop (the same call over and over in one turn) is stopped, and an errand never talks to him.
+  // Also: a loop (the same call over and over in one thing or turn) is stopped, and her hands do not write words of their own.
   /** A call of her hands one of the gates stopped (gates.js): ended as a question for him, refused; null when it goes on. */
   // Things in which a step that reaches someone was let through (a text, a call, a message, a request to be added):
   // whether an answer is owed is then a fact of the thing, and only her hands know it — like whether what was wanted
@@ -537,8 +537,7 @@ export function createHandsWiring(dot) {
       if (times >= cfg.loopRepeat) { audit('loop-stopped', { session: id, tool: exec.name, times }); return deny(prompt('dot.loop-stopped', { times })); }
       made.set(key, times + 1);
     }
-    // hand_off is hers to use in her conversation only; and in a turn of his words she talks and hands off —
-    // her phone and computer are operated by her errand, not here.
+    // `hands` is hers, in her conversation only: called from any other session it is refused (dot.hands.instead).
     if (exec.name === 'hands' && id !== sessions.last()) return deny(prompt('dot.hands.instead'));
     // Her hands: asking her is theirs alone, and once they have asked, this stretch of theirs is over — nothing more is done until she answers.
     const theirs = Boolean(hands?.isHands(id, exec.agent?.session?.header?.cwd));

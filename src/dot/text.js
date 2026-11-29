@@ -17,8 +17,6 @@ export const PHONE_NOTIFICATION_SOURCE = Object.freeze({ kind: 'dsh-dot', form: 
  * Nobody else's messages get this.
  */
 export const ownerSource = () => ({ kind: 'user', rpcId: `qq-dot-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}` });
-/** Source of the periodic "pick up your phone" turn; not pushed to IM either. */
-/** The periodic turn: she picks up her phone the way people do between things. */
 /** When a wake happened: the first item's arrival (held items keep theirs), else now. */
 const firstAt = (items, now) => { const t = Date.parse(items?.[0]?.at ?? ''); return Number.isFinite(t) ? Math.min(t, now) : now; };
 /**

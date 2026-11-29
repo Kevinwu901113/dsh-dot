@@ -498,7 +498,7 @@ export function openOp(memory, op, { now = Date.now(), segment } = {}) {
     const why = rejectReason(content);
     if (why) return { ok: false, error: `not kept (${why})` };
     // Due the same day, a looser match is the same thing reworded (0.55: on the benchmark's replies the
-    // rewordings scored 0.57+, while two different errands "明天…" shared a template at 0.52).
+    // rewordings scored 0.57+, while two different things "明天…" shared a template at 0.52).
     const same = memory.open.find((x) => normText(x.text) === normText(content) || jaccard(x.text, content) >= (due && x.due === due ? 0.55 : 0.82));
     if (same) { same.saidAt = now; return { ok: true, note: 'already there' }; }
     memory.open.push({ id: `o${String((memory.oseq = (memory.oseq ?? 0) + 1)).padStart(4, '0')}`, text: content, at: now, due: due || '' });

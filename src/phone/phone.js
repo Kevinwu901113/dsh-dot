@@ -1003,7 +1003,7 @@ export function apply(ctx, config = {}, deps = {}) {
     }), 'dsh-dot/phone: device section');
   });
 
-  // Her app accounts. Registered whatever the emulator's state, so her conversation and errands both have it.
+  // Her app accounts. Registered whatever the emulator's state, so her conversation and her hands both have it.
   // The password is in the result she reads, never in the audit log.
   ctx.inject(['tools'], (scope) => {
     scope.effect(() => scope.tools.register({

@@ -56,7 +56,7 @@ export const defaults = {
   voice: false,
   identityFile: '',           // optional extra Canon text file; not read unless set
   idleMinutes: 30,            // her own time comes this long after his last word, or after her day began; what she does herself does not put it off
-  // DeepSeek's reasoning shares this budget with the reply (the weekly review).
+  // Read by nothing since this component's own model calls (the rounds, the weekly review) went in 0.24; a settings file may still set it.
   maxTokens: 16384,
   // His own price, yuan per million tokens ({ in, cached, out }), in place of the built-in table (src/price.js) for every
   // model and hour — and then her account (yourDoings) shows it in money too. null: the table (DeepSeek's official

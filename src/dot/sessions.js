@@ -7,7 +7,7 @@ import { BRIDGE_ID_RE } from '../compat/qq-bridge.js';
 import { HER_PRESET } from '../tool-prefixes.js';
 import { effortFor } from '../llm-gate.js';
 
-/** Source of a note left in her conversation (injected; it does not wake her: arrive.js note). The form and the prompt ids keep the name they had when errands left them: installed overrides go by it. */
+/** Source of a line of the plugin's left in her conversation (injected; it does not wake her: arrive.js note). Name and form are from when errands left these notes: memory.js and the panel's activity know a note by the form, in transcripts old and new, and the name is exported (./dot). */
 export const ERRAND_NOTE_SOURCE = Object.freeze({ kind: 'dsh-dot', form: 'errand-note' });
 /** dsh-im tags messages it relays with an rpcId of `<channel>-<uuid>`; the desktop UI does not. */
 export const IM_RPC = /^(weixin|wechat|qq|feishu|lark|dingtalk|wecom|wework|telegram|discord|slack|whatsapp|email|office)-/i;
