@@ -40,7 +40,7 @@
 | `freeTimesPerDay` | `2` | 每天最多几次自己的时间（`/interlude free` 不算），`0` 关；需要 dot 组件 |
 | `freeTokenCap` / `freeDailyTokens` | `100000` / `200000` | 每次 / 每天的折算 token 上限（见 [SETTINGS.md](SETTINGS.md)「花费怎么算」） |
 | `price` | `null` | 你自己的价格 `{ in, cached, out }` 元 / 百万 token，代替内置价目表；她的账上也就有钱数 |
-| `maxTokens`、`imBot` / `imTarget` | | 不再读取：这个组件现在不自己调模型，也不自己往 IM 发 |
+| `maxTokens`、`imBot` / `imTarget` | | 11-29 删了（0.24 起就没有东西读）：这个组件不自己调模型，也不自己往 IM 发。旧设置文件里留着没有作用 |
 
 ## 文件
 

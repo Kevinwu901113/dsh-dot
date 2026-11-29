@@ -79,8 +79,6 @@ export const defaults = {
   notifyCatchUpMs: 12 * 3600_000, // at start, notifications that arrived while dsh was down (no older than this) still wake her
   screenAfter: true,        // after a tap, swipe, launch, typing: what is on the screen now comes with the result
   screenAfterMs: 700,       // how long the screen is given to settle before it is read
-  leaseIdleMs: 120_000,     // no longer read: the phone's lease is dsh-dot's one lock a place (dot/hands.js; a session on it directly lets go after DIRECT_IDLE_MS or at its turn's end)
-  leaseWaitMs: 60_000,      // no longer read: nothing waits for the phone — a call while it is held is refused at once
   mcp: true,                // mount mobile-mcp as mcp__dot-phone__*
   toolCallTimeoutMs: 60_000,
   // Gate: phone tools that are asked for approval (dsh-computer-style), and typed text that is.

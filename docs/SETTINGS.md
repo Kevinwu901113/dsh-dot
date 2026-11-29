@@ -115,7 +115,7 @@ setx DSH_DOT_COMPUTER off
 | `adbPort` | `5137` | 插件自己的 adb server 端口，避开 MuMu、雷电、手机助手等自带旧 adb 占用的 5037；`0` = 用 5037 |
 | `notifyMuted` | `[]` | 不叫醒她的包名（也可用 `/phone notify mute`） |
 | `notifyCatchUpMs` | `43200000`（12 小时） | dsh 没开时到的通知，重启后这么久以内的照样叫醒她；更早的不叫 |
-| `leaseIdleMs` / `leaseWaitMs` | — | 不再读取（11-26）。谁在用手机由 dot 管：她的手做一件事时从头占到尾；别的会话（如 qq-bridge 管理员私聊）直接用手机时占着，那一轮结束或 2 分钟不碰就放开；占着时别人当场被拒，不等 |
+| （没有租约的设置） | — | `leaseIdleMs` / `leaseWaitMs` 11-29 删了，旧设置文件里留着也没有作用。谁在用手机由 dot 管：她的手做一件事时从头占到尾；别的会话（如 qq-bridge 管理员私聊）直接用手机时占着，那一轮结束或 2 分钟不碰就放开；占着时别人当场被拒，不等 |
 | `keepAppsAlive` | `true` | 不让后台 App 被冻结（聊天 App 收消息靠它） |
 | `publicUrl` | `""` | 你对外暴露的 dsh 地址，用于实时画面链接 |
 
@@ -250,7 +250,6 @@ setx DSH_DOT_COMPUTER off
 | `ownerLostMs` | `45000` | 你的话交给她的对话之后这么久没有哪一轮接到（当时也没有轮次在跑），算没接到，以插件的名义告诉你 |
 | `failureNoticeMs` | `600000` | 出错提示（这一轮出错、没接到、额度用完、key 失效）多久内最多发一次 |
 | `waitMaxMs` / `awaitMs` | `120000` / `86400000` | 手等屏幕上出现 / 消失某几个字或等一条通知（`wait_for`），一次最多等多久；一件事发出去在等别人回，事情簿上记着等多久 |
-| `imBot` / `imTarget` | `""` | dsh-im 的投递目标，空 = 第一个 |
 
 ### `llm`（模型请求闸门，`src/llm-gate.js`）
 

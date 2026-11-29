@@ -590,7 +590,7 @@ test('phone_zoom tool: a part of the screen, enlarged, through the attachment st
 });
 
 test('phone: no lease of its own — who may drive it is dsh-dot\'s one lock a place; two sessions\' calls both go on here', async () => {
-  const h = harness({ config: { leaseWaitMs: 300, leaseIdleMs: 700 } });
+  const h = harness({ config: { leaseWaitMs: 300, leaseIdleMs: 700 } }); // keys of the old lease, as an older settings file still has them: read by nothing
   const T = 'mcp__dot-phone__mobile_click_on_screen_at_coordinates';
   assert.equal((await h.gate(T, {}, 'errand')).via, 'next');
   assert.equal((await h.gate('mcp__dot-phone__mobile_take_screenshot', {}, 'interlude')).via, 'next', 'not held here, not waited for');

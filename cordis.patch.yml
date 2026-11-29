@@ -277,7 +277,7 @@
         # Public origin of this dsh (your own exposure, e.g. `tailscale serve`); the live view is served there
         # behind dsh's login. Never the VM gateway port: it is keyed and answers only to dsh-dot.
         publicUrl: !!js "process.env.DSH_COMPUTER_PUBLIC_URL ?? ''"
-        # Folders shared with the VM at the same path (':' separated; ';' on Windows). Default: each session's workspace, shared on first use (see README).
+        # Folders shared with the VM at the same path (':' separated; ';' on Windows). Default: none of these — dsh's start folder when it can be shared, else ~/dsh-computer/workspace (computer.autoShare is off; see docs/computer.md).
         mounts: !!js "process.env.DSH_COMPUTER_MOUNTS ? process.env.DSH_COMPUTER_MOUNTS.split(process.platform === 'win32' ? ';' : ':').filter(Boolean) : []"
     - id: dot-subprocess
       disabled: !!js "process.env.DSH_DOT_COMPUTER === 'off'"

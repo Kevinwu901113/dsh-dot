@@ -56,8 +56,6 @@ export const defaults = {
   voice: false,
   identityFile: '',           // optional extra Canon text file; not read unless set
   idleMinutes: 30,            // her own time comes this long after his last word, or after her day began; what she does herself does not put it off
-  // Read by nothing since this component's own model calls (the rounds, the weekly review) went in 0.24; a settings file may still set it.
-  maxTokens: 16384,
   // His own price, yuan per million tokens ({ in, cached, out }), in place of the built-in table (src/price.js) for every
   // model and hour — and then her account (yourDoings) shows it in money too. null: the table (DeepSeek's official
   // price for deepseek-flash); her account shows tokens only.
@@ -70,8 +68,6 @@ export const defaults = {
   // old weights were about ¥0.05–0.12 / ¥0.10–0.23 at idle prices (docs/DESIGN.md, 11-26 补「按实际花费计」).
   freeTokenCap: 100000,       // per free time; past 80% she is told to wrap up, at 100% the turn is stopped
   freeDailyTokens: 200000,    // all free time in a day
-  imBot: '',
-  imTarget: '',
 };
 
 const inside = (root, p) => { const r = relative(root, p); return r === '' || (!r.startsWith('..') && !isAbsolute(r)); };
