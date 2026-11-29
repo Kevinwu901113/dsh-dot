@@ -63,7 +63,11 @@ export const BRIDGE_TOOL_PREFIXES = ['mcp__snowluma__', 'mcp__snowluma-host__', 
 /** The bundles it links into ~/.dsh/plugins (name → link); the link target is inside its repo. */
 const BRIDGE_BUNDLES = ['qq-agent-presets', 'qq-mode-console'];
 
-const inside = (parent, p) => { if (!parent || !p) return false; const r = relative(parent, p); return r === '' || (!r.startsWith('..') && !isAbsolute(r)); };
+/** The path with its links resolved (a folder not there yet: as written, resolved). */
+const real = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+// 11-28: by their real paths on both sides — on macOS /var is a link to /private/var, and a folder reached through a link
+// was not "inside" the same folder reached directly, so a qq-bridge session was read as nobody's ('other').
+const inside = (parent, p) => { if (!parent || !p) return false; const r = relative(real(parent), real(p)); return r === '' || (!r.startsWith('..') && !isAbsolute(r)); };
 const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 const mtime = (file) => { try { return statSync(file).mtimeMs; } catch { return 0; } };
 
@@ -74,7 +78,7 @@ const mtime = (file) => { try { return statSync(file).mtimeMs; } catch { return 
  */
 export function findRoot({ root = '', home = dshHome() } = {}) {
   const configured = (dir) => existsSync(join(dir, 'config.json'));
-  if (root) return configured(root) ? resolve(root) : '';
+  if (root) return configured(root) ? real(root) : '';
   for (const bundle of BRIDGE_BUNDLES) {
     let target;
     try { target = realpathSync(join(home, 'plugins', bundle)); } catch { continue; }

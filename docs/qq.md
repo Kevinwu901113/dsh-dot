@@ -100,7 +100,7 @@ QQ 的电脑登录码**不接受相册导入，只认摄像头**。她手机的�
 | 调用 | 结果 |
 |---|---|
 | 文档类（`list_actions`、`search_actions`、`get_action`、`list_categories`、`get_runtime_info`、`query_action*`） | 直接跑 |
-| 只读 action（`get_*`、`fetch_*`、`can_*`、`list_*`、`search_*`、`*preview*`、`*_check`、`ocr_image`、`download_file`） | 直接跑 |
+| 只读 action（`get_*`、`fetch_*`、`can_*`、`list_*`、`search_*`、`*preview*`、`*_check`、`ocr_image`）；`download_file` 只在网址是 QQ 自己的媒体域名（别人发给她的图和文件）且不带自定义 headers 时 | 直接跑 |
 | 发消息（`send_private_msg`、`send_group_msg`、`send_msg`、两个 forward） | 和 `qq_send` 同一道 `sendPolicy` 审批；参数里有 `file`/`path` 视为本地文件，问 |
 | `send_packet`、`get_cookies`、`get_csrf_token`、`get_rkey`、改资料/头像、删好友、踢人/禁言/设管理/退群、`set_restart`、QQ 空间发/删 | 永远问 |
 | 其他所有 action、读不出 action 名的调用 | 问，理由里写 action 名 |

@@ -17,7 +17,15 @@ export function redact(text) {
     .replace(/("(?:[^"\\]*?(?:key|token|secret|password|passwd|cookie)[^"\\]*?)"\s*:\s*)"[^"]*"/gi, '$1"***"')
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/g, '$1 ***')
     .replace(/([?&](?:key|token|access_token|api_key|apikey|sig|signature)=)[^&\s"']+/gi, '$1***')
-    .replace(/\b(sk|pk|ak)-[A-Za-z0-9]{12,}\b/g, '$1-***')
+    // 11-28: the newer key shapes too (sk-ant-…, sk-proj-…, GitHub / GitLab / Slack tokens, AWS key ids, JWTs, user:pass@ in URLs).
+    .replace(/\b(sk|pk|ak|rk)-[A-Za-z0-9_-]{12,}/g, '$1-***')
+    .replace(/\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g, '$1_***')
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}/g, 'github_pat_***')
+    .replace(/\bglpat-[A-Za-z0-9_-]{16,}/g, 'glpat-***')
+    .replace(/\b(xox[abposr])-[A-Za-z0-9-]{10,}/g, '$1-***')
+    .replace(/\b(AKIA|ASIA)[0-9A-Z]{16}\b/g, '$1***')
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, 'eyJ***')
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/:@'"]*:[^\s/@'"]+@/gi, '$1***:***@')
     .replace(/(?<![\d.])1[3-9]\d{9}(?![\d.])/g, (m) => `${m.slice(0, 3)}****${m.slice(-4)}`)
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '***@***');
 }

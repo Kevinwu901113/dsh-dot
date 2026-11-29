@@ -384,7 +384,14 @@ const QQ_SEND_ACTIONS = new Set(['send_private_msg', 'send_msg', 'send_group_msg
 // Always asked, whatever the prefix says: raw packets, login secrets, her profile, people and groups.
 const QQ_ASK_ACTIONS = new Set(['send_packet', 'get_cookies', 'get_csrf_token', 'get_rkey', 'get_credentials', 'set_qq_profile', 'set_qq_avatar', 'delete_friend', 'set_group_kick', 'set_group_ban', 'set_group_whole_ban', 'set_group_admin', 'set_group_leave', 'set_restart']);
 const QQ_SPACE_WRITE = /(qzone|feed|moment|shuoshuo)/i;
-const qqReadOnly = (a) => /^(get_|fetch_|can_|list_|search_)/.test(a) || a.includes('preview') || a.endsWith('_check') || a === 'ocr_image' || a === 'download_file';
+const qqReadOnly = (a) => /^(get_|fetch_|can_|list_|search_)/.test(a) || a.includes('preview') || a.endsWith('_check') || a === 'ocr_image';
+// download_file fetches a URL onto her computer's disk (11-28: 362 MB left on it): without asking only from QQ's own
+// media hosts — a picture or file someone sent her — and never with headers of its own (a cookie, a token).
+const QQ_MEDIA_HOST = /(^|\.)(qpic\.cn|qq\.com\.cn|qq\.com|qlogo\.cn|gtimg\.cn)$/i;
+const qqMediaDownload = (params) => {
+  if (params?.headers !== undefined && params.headers !== '' && !(Array.isArray(params.headers) && !params.headers.length)) return false;
+  try { const u = new URL(String(params?.url ?? '')); return (u.protocol === 'https:' || u.protocol === 'http:') && QQ_MEDIA_HOST.test(u.hostname); } catch { return false; }
+};
 /** Does any key named file/path appear anywhere in the params (a local file she would send)? */
 const hasFileKey = (v, depth = 0) => depth < 6 && v && typeof v === 'object' && Object.entries(v).some(([k, x]) => k === 'file' || k === 'path' || hasFileKey(x, depth + 1));
 
@@ -408,6 +415,7 @@ export function qqToolGate(name, args = {}, cfg = {}, helpers = {}) {
   if (QQ_ASK_ACTIONS.has(action)) return `dsh-dot/qq: QQ action ${action} (account, people, groups or secrets)`;
   if (QQ_SPACE_WRITE.test(action) && !/^(get_|fetch_|list_|search_)/.test(action)) return `dsh-dot/qq: QQ action ${action} (QQ space)`;
   if (qqReadOnly(action)) return null;
+  if (action === 'download_file') return qqMediaDownload(params) ? null : `dsh-dot/qq: QQ action download_file from ${String(params?.url ?? '(no url)').slice(0, 80)} (onto her computer's disk)`;
   if (QQ_SEND_ACTIONS.has(action)) {
     if (hasFileKey(params)) return `dsh-dot/qq: QQ action ${action} with a file`;
     const group = params?.group_id;

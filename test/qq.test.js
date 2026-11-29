@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -446,6 +446,42 @@ test('stickers to the phone: the plan (push missing / resized, delete aged-out, 
   ph = { isReady: false };
   assert.deepEqual(await sync.sync(), { ready: false, total: 3 });
   assert.match(sync.statusLine(), /^phone: 3\/3 synced \(phone not ready\)$/);
+});
+
+test('stickers: a list that cannot be read is kept aside, not saved over with an empty one (fsstore rules)', async () => {
+  const { createStickers } = await import('../src/qq/stickers.js');
+  const dir = mkdtempSync(join(tmpdir(), 'stk-broken-'));
+  const file = join(dir, 'list.json');
+  writeFileSync(file, '[{"id":"aaaaaaaaaa","saved":true}');
+  const store = createStickers(file);
+  store.keep(Buffer.from('GIF89a-new'));
+  const aside = readdirSync(dir).filter((f) => f.startsWith('list.json.broken-'));
+  assert.equal(aside.length, 1, 'the unreadable list is copied aside');
+  assert.equal(readFileSync(join(dir, aside[0]), 'utf8'), '[{"id":"aaaaaaaaaa","saved":true}');
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).length, 1, 'a fresh list, written whole');
+});
+
+test('sticker sync: storage not readable yet (just after boot) is not an empty folder — nothing pushed, tried again later', async () => {
+  const { createStickerSync, PHONE_STICKER_DIR } = await import('../src/qq/sticker-sync.js');
+  const { createStickers } = await import('../src/qq/stickers.js');
+  const dir = mkdtempSync(join(tmpdir(), 'stk-io-'));
+  const store = createStickers(join(dir, 'list.json'));
+  const one = store.keep(Buffer.from('GIF89a-io'));
+  let broken = true; const pushes = [];
+  const phone = {
+    isReady: true,
+    shell: async (cmd) => (cmd.startsWith('mkdir') ? (broken ? `stat: ${PHONE_STICKER_DIR}/${one.id}.gif: Input/output error\n` : `9 ${PHONE_STICKER_DIR}/${one.id}.gif\n`) : ''),
+    adbExec: async (args) => { pushes.push(args); return { stdout: '' }; },
+  };
+  const sync = createStickerSync({ stickers: store, phone: () => phone, retryMs: 20 });
+  await assert.rejects(sync.sync(), /not readable yet/);
+  assert.equal(pushes.length, 0, 'nothing pushed on a listing that failed');
+  assert.match(sync.statusLine(), /last sync failed: the phone's storage is not readable yet/);
+  broken = false;
+  await new Promise((res) => setTimeout(res, 60));
+  assert.equal(sync.statusLine(), 'phone: 1/1 synced', 'tried again by itself: the file was there all along');
+  assert.equal(pushes.length, 0);
+  sync.stop();
 });
 
 test('/qq stickers: the status line, and `sync` pushes now; a kept sticker is synced to the phone by itself', async () => {

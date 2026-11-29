@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { prompt } from '../prompts.js';
+import { readJson, writeJson } from '../fsstore.js';
 
 const MAX = 300;
 export const STICKER_MAX_BYTES = 4 * 1024 * 1024;
@@ -22,9 +23,12 @@ export const isSticker = (d) => {
 
 export function createStickers(file, { fetch = globalThis.fetch, onChange = () => {} } = {}) {
   const dir = join(dirname(file), 'stickers');
-  let list = [];
-  try { list = JSON.parse(readFileSync(file, 'utf8')); } catch {}
-  const save = () => { try { mkdirSync(dir, { recursive: true }); writeFileSync(file, JSON.stringify(list)); } catch {} };
+  // fsstore's two rules (11-28): a write is whole or not at all, and a list that cannot be read is copied aside before a
+  // fresh one is started — read as [] and saved over, one bad read used to empty her whole collection.
+  const read = readJson(file, [], { valid: Array.isArray });
+  let list = read.value;
+  const frozen = read.state === 'stuck';
+  const save = () => { if (frozen) return; try { mkdirSync(dir, { recursive: true }); writeJson(file, list, { indent: 0 }); } catch {} };
   const path = (id) => join(dir, `${id}.img`);
   const digest = (buf) => createHash('sha1').update(buf).digest('hex');
   const sumOf = (id) => { try { return digest(readFileSync(path(id))); } catch { return ''; } };

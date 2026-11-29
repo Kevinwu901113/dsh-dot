@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { apply, classify, hiddenFor, findRoot, readBridge, botUins, doctor, isDotTool, isDeviceTool, BRIDGE_ID_RE, BRIDGE_TOOL_PREFIXES } from '../src/compat/qq-bridge.js';
@@ -9,7 +9,8 @@ import DshComputerSubprocess from '../src/computer/subprocess.js';
 
 /** A qq-bridge checkout: config.json, state/mode.json, its bundles linked into a fake ~/.dsh. */
 function fakeBridge({ mode = 'reserved2', ownerQQ = 20002, groups = [111, 222], uins = ['30003'], sessionCwd = '' } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'qq-bridge-'));
+  // findRoot gives the checkout by its real path (on macOS the temp folder is under /var, a link to /private/var).
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'qq-bridge-')));
   mkdirSync(join(root, 'src')); writeFileSync(join(root, 'src', 'bridge.js'), '');
   writeFileSync(join(root, 'package.json'), '{}');
   const sl = join(root, 'snowluma', 'config'); mkdirSync(sl, { recursive: true });
@@ -94,6 +95,11 @@ test('classify: hers, qq-bridge sandbox, qq-bridge owner chat, everyone else', (
   assert.equal(classify({ id: 'qqb-g-1', cwd: bridge.sessionCwd }, closed, hers), 'qqb-sandbox');
   // its slang learner: a dsh id, cwd under its state/
   assert.equal(classify({ id: 'session-abc', cwd: join(bridge.stateDir, 'slang-agent') }, bridge, hers), 'qqb-sandbox');
+  // the same folder reached through a link (on macOS: /var → /private/var) is the same folder, on either side (11-28)
+  const alias = join(mkdtempSync(join(tmpdir(), 'alias-')), 'bridge'); symlinkSync(root, alias);
+  assert.equal(classify({ id: 'session-x', cwd: join(alias, 'state', 'agents') }, bridge, hers), 'qqb-sandbox', 'a session folder reached through a link');
+  assert.equal(classify({ id: 'session-x', cwd: bridge.sessionCwd }, readBridge(alias), hers), 'qqb-sandbox', 'a bridge found through a link');
+  assert.equal(findRoot({ root: alias }), root, 'an explicit root is given by its real path too');
   // a qqb id is never hers even when scope would say so; without the bridge it is still not ours
   assert.equal(classify({ id: 'qqb-g-1', cwd: '/home/me/dot' }, bridge, () => true), 'qqb-sandbox');
   assert.equal(classify({ id: 'qqb-g-1', cwd: '/x' }, null, hers), 'qqb-sandbox');

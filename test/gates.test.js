@@ -189,6 +189,11 @@ test('host: on the machine dsh runs on only looking is theirs; what changes, con
   assert.equal(sh('cat ~/.ssh/id_ed25519').kind, 'secret-file');
   assert.equal(sh('ls ~/.dsh').kind, 'secret-file');
   assert.equal(sh('ls ~/.dsh/dsh-dot-hands/host'), null);
+  // …and where command-line agents, cloud CLIs and browsers keep sign-ins (11-28: `cat ~/.codex/auth.json` ran as a look)
+  for (const c of ['cat ~/.codex/auth.json', 'ls ~/.gemini', 'cat ~/.claude-ds/settings.json', 'ls ~/.qoder-cli', 'cat ~/.config/gh/hosts.yml', 'ls ~/.config/gcloud', 'ls "/Users/me/Library/Application Support/Google/Chrome/Default"'])
+    assert.equal(sh(c)?.kind, 'secret-file', c);
+  assert.equal(classifyHost({ tool: 'read', input: { path: '/Users/me/.codex/auth.json' } })?.kind, 'secret-file');
+  assert.equal(sh('ls ~/Claude/dsh-dot-src'), null, 'a folder called Claude is not .claude');
   assert.equal(classifyHost({ tool: 'read', input: { path: '/Users/me/app/.env' } }).kind, 'secret-file');
   // a link does not hide where it points
   { const dir = mkdtempSync(join(tmpdir(), 'gates-')); mkdirSync(join(dir, '.ssh')); symlinkSync(join(dir, '.ssh'), join(dir, 'keys'));

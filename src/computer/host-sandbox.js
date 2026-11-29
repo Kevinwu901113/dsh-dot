@@ -36,7 +36,12 @@ function probe() {
 }
 
 // Where keys and logins live: not even read in the box (the gate asks about naming them too).
-const SECRET_DIRS = ['.ssh', '.aws', '.gnupg', '.config/gh', '.docker', '.kube', 'Library/Keychains', 'Library/Cookies'];
+// 11-28: and where command-line agents and cloud CLIs keep sign-ins in plain text, and the browsers' profiles.
+const SECRET_DIRS = ['.ssh', '.aws', '.gnupg', '.config/gh', '.config/gcloud', '.config/github-copilot', '.docker', '.kube', '.azure',
+  '.codex', '.gemini', '.copilot', '.mimocode', '.cursor', '.claude', '.claude-ds', '.claude-mimo', '.qoder', '.qoder-cli', '.qoder-cn', '.qodersec',
+  'Library/Keychains', 'Library/Cookies', 'Library/Safari',
+  'Library/Application Support/Google/Chrome', 'Library/Application Support/BraveSoftware', 'Library/Application Support/Microsoft Edge',
+  'Library/Application Support/Chromium', 'Library/Application Support/Firefox', 'Library/Application Support/Arc'];
 const SECRET_FILES = ['.netrc', '.npmrc', '.pypirc', '.git-credentials'];
 const q = (s) => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 

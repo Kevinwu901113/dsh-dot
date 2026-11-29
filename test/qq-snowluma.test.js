@@ -52,7 +52,12 @@ test('qqToolGate: docs and reads run; sends follow sendGate; secrets, account, p
   assert.equal(g('query_action', { action: 'get_group_list' }), null);
   assert.match(g('query_action', { action: 'set_group_kick' }), /set_group_kick/);
   assert.match(g('query_action', {}), /without a readable action/);
-  for (const a of ['get_friend_list', 'get_group_msg_history', 'fetch_custom_face', 'can_send_image', 'ocr_image', 'download_file', 'get_qzone_feeds']) assert.equal(g('invoke_action', { action: a, params: {} }), null, a);
+  for (const a of ['get_friend_list', 'get_group_msg_history', 'fetch_custom_face', 'can_send_image', 'ocr_image', 'get_qzone_feeds']) assert.equal(g('invoke_action', { action: a, params: {} }), null, a);
+  // download_file: what someone sent her (QQ's media hosts) runs; any other URL, or one with headers of its own, asks.
+  assert.equal(g('invoke_action', { action: 'download_file', params: { url: 'https://multimedia.nt.qq.com.cn/download?appid=1406&fileid=x' } }), null);
+  assert.equal(g('invoke_action', { action: 'download_file', params: { url: 'https://gchat.qpic.cn/gchatpic_new/1/2/0' } }), null);
+  for (const params of [{}, { url: 'https://evil.example/big.iso' }, { url: 'https://qq.com.evil.example/x' }, { url: 'https://gchat.qpic.cn/x', headers: ['Cookie: a=b'] }, { url: 'file:///etc/passwd' }])
+    assert.match(g('invoke_action', { action: 'download_file', params }), /download_file/, JSON.stringify(params));
   for (const a of ['send_packet', 'get_cookies', 'get_csrf_token', 'get_rkey', 'set_qq_avatar', 'delete_friend', 'set_group_kick', 'set_group_ban', 'set_restart', 'send_qzone_post', 'delete_qzone_feed', 'delete_msg', 'set_friend_add_request']) assert.match(g('invoke_action', { action: a, params: {} }), new RegExp(`QQ action ${a}`), a);
   assert.equal(g('invoke_action', { action: 'send_private_msg', params: { user_id: 20002, message: 'hi' } }), null, 'the owner');
   assert.equal(g('invoke_action_with_input', { action: 'send_group_msg', input: JSON.stringify({ group_id: 7777777, message: [{ type: 'text', data: { text: '哈' } }] }) }), null, 'a live group');

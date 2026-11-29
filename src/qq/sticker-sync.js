@@ -5,6 +5,8 @@
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
 
 export const PHONE_STICKER_DIR = '/sdcard/Pictures/dot-stickers';
+const UNREADABLE = '__dot_stickers_unreadable__';
+const STORAGE_ERROR = /Input\/output error|Transport endpoint is not connected|Permission denied/i;
 const OURS = /^[0-9a-f]{10}\.(png|jpg|gif|webp)$/;
 
 /** Image type from the first bytes: png | jpg | gif | webp, or '' (not shown in an album → not synced). */
@@ -43,9 +45,10 @@ function head(path) {
  * @param {{ stickers, phone: () => any, logger?, audit?, debounceMs? }} o — stickers: the store
  *   (stickers.js); phone: returns dshPhone (isReady, shell, adbExec) or undefined.
  */
-export function createStickerSync({ stickers, phone, logger = { warn() {} }, audit = () => {}, debounceMs = 2000, dir = PHONE_STICKER_DIR }) {
+export function createStickerSync({ stickers, phone, logger = { warn() {} }, audit = () => {}, debounceMs = 2000, retryMs = 30_000, retries = 5, dir = PHONE_STICKER_DIR }) {
   let last = null; // { synced, total, at, error? } of the last run
   let timer = null;
+  let retryTimer = null, tries = 0; // a run that could not finish (storage not readable yet, a push that failed) is tried again
   let chain = Promise.resolve();
   /** The saved stickers as files: [{ name, size, path }]. */
   const wanted = () => stickers.list().filter((s) => s.saved).flatMap((s) => {
@@ -56,7 +59,12 @@ export function createStickerSync({ stickers, phone, logger = { warn() {} }, aud
     const p = phone();
     const want = wanted();
     if (!p?.isReady) return { ready: false, total: want.length };
-    const have = parseListing(await p.shell(`mkdir -p ${dir}; stat -c '%s %n' ${dir}/* 2>/dev/null; true`));
+    // 11-08, 11-12, 11-28: just after the phone is up its shared storage can answer with I/O errors for a while. That
+    // listing read as "nothing there", so everything was pushed again and every push failed the same way. An unreadable
+    // folder is now an error (tried again later), not an empty one; a file that is simply not there is still nothing.
+    const out = String(await p.shell(`mkdir -p ${dir}; if ls -A ${dir} >/dev/null 2>&1; then stat -c '%s %n' ${dir}/* 2>&1; else echo ${UNREADABLE}; fi; true`) ?? '');
+    if (out.includes(UNREADABLE) || STORAGE_ERROR.test(out)) throw new Error(`the phone's storage is not readable yet (${dir})`);
+    const have = parseListing(out);
     const plan = syncPlan(want, have);
     const byName = new Map(want.map((f) => [f.name, f]));
     const pushed = [];
@@ -70,11 +78,18 @@ export function createStickerSync({ stickers, phone, logger = { warn() {} }, aud
     const synced = want.length - plan.push.length + pushed.length;
     last = { synced, total: want.length, at: Date.now() };
     if (touched.length) audit({ kind: 'stickers-synced', pushed: pushed.length, removed: plan.remove.length, synced, total: want.length });
+    if (pushed.length < plan.push.length) { last.error = `${plan.push.length - pushed.length} not pushed`; retryLater(); } else tries = 0;
     return { ready: true, pushed, removed: plan.remove, synced, total: want.length };
+  }
+  function retryLater() {
+    if (retryTimer || tries >= retries) return;
+    tries++;
+    retryTimer = setTimeout(() => { retryTimer = null; void sync().catch(() => {}); }, retryMs);
+    retryTimer.unref?.();
   }
   const sync = () => {
     const r = chain.then(run, run);
-    chain = r.catch((err) => { last = { ...(last ?? { synced: 0, total: 0 }), error: err.message, at: Date.now() }; logger.warn(`stickers to the phone: ${err.message}`); });
+    chain = r.catch((err) => { last = { ...(last ?? { synced: 0, total: 0 }), error: err.message, at: Date.now() }; logger.warn(`stickers to the phone: ${err.message}`); retryLater(); });
     return r;
   };
   return {
@@ -85,7 +100,7 @@ export function createStickerSync({ stickers, phone, logger = { warn() {} }, aud
       timer = setTimeout(() => { timer = null; void sync().catch(() => {}); }, debounceMs);
       timer.unref?.();
     },
-    stop() { if (timer) clearTimeout(timer); timer = null; },
+    stop() { if (timer) clearTimeout(timer); timer = null; if (retryTimer) clearTimeout(retryTimer); retryTimer = null; },
     /** "phone: 10/12 synced" (+ why, when the phone is not up or the last run failed). */
     statusLine() {
       const total = wanted().length;

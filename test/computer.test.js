@@ -301,6 +301,6 @@ test('her hands on this machine: what they run is boxed read-only and offline un
     assert.equal(on('hands:host', 'ls').how, 'unboxed', 'no box here: the gate asked him about every command');
     const p = profile('/Users/me');
     assert.match(p, /\(deny network\*\)/); assert.match(p, /\(deny file-write\*\)/);
-    assert.match(p, /\(subpath "\/Users\/me\/\.ssh"\)/); assert.match(p, /\(allow file-read\* \(subpath "\/Users\/me\/\.dsh\/dsh-dot-hands"\)\)/);
+    assert.match(p, /\(subpath "\/Users\/me\/\.ssh"\)/); assert.match(p, /\(subpath "\/Users\/me\/\.codex"\)/); assert.match(p, /\(subpath "\/Users\/me\/Library\/Application Support\/Google\/Chrome"\)/); assert.match(p, /\(allow file-read\* \(subpath "\/Users\/me\/\.dsh\/dsh-dot-hands"\)\)/);
   } finally { setSandboxAvailable(null); }
 });

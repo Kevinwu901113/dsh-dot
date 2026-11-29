@@ -236,7 +236,10 @@ const HOST_GIT_FORMS = {
   config: (w) => /^(?:--get|--get-all|--list|-l)$/.test(w[0] ?? ''),
 };
 const HOST_FIND_ACTS = /^-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/;
-const HOST_SECRET = /(?:^|[\s/'"=~])(\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|\.env(?:\.\w+)?|id_rsa\w*|id_ed25519\w*|\.dsh(?!\/dsh-dot-hands))(?=$|[\s/'"])|(credentials?|secrets?|keychains?|passwords?|tokens?|cookies)\b/i;
+// 11-28: also the folders where command-line agents and cloud CLIs keep their sign-ins in plain text (codex auth.json,
+// gemini oauth_creds.json, gh hosts.yml, gcloud …), and the browsers' profiles (history, sessions): a `cat` of one ran
+// as a look. The box (computer/host-sandbox.js) keeps the same folders unread.
+const HOST_SECRET = /(?:^|[\s/'"=~])(\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.env(?:\.\w+)?|id_rsa\w*|id_ed25519\w*|\.dsh(?!\/dsh-dot-hands)|\.codex|\.gemini|\.claude[\w-]*|\.qoder[\w-]*|\.copilot|\.mimocode|\.cursor|\.azure|\.kube|\.docker|\.config\/(?:gh|gcloud|github-copilot)|(?:Google\/Chrome|BraveSoftware|Microsoft Edge|Chromium|Firefox|Arc\/User Data)|Library\/(?:Safari|Cookies|Keychains))(?=$|[\s/'"])|(credentials?|secrets?|keychains?|passwords?|tokens?|cookies|auth\.json|oauth_creds)\b/i;
 // Not the web: her hands on this machine read his files, and what they read must not leave by a lookup of theirs —
 // looking things up is a thing for the web place (11-26). Only her judgement moves anything from one to the other.
 const HOST_FREE_TOOLS = new Set(['read', 'read_image', 'job_output', 'job_list', 'job_kill', 'ask_her', 'done', 'wait_for']);

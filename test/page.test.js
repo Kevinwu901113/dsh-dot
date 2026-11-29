@@ -44,6 +44,13 @@ test('redaction: keys, tokens, bearer, url keys, phone numbers, e-mails', () => 
   const t = redact('{"apiKey":"abc123","x":"ok"} Authorization: Bearer abcdefgh12345 https://a.b/c?key=SECRET&q=1 call 13812345678 mail kevin@example.com sk-abcdefghijklmnop');
   assert.ok(!/abc123|abcdefgh12345|SECRET|kevin@example|abcdefghijklmnop/.test(t), t);
   assert.match(t, /138\*\*\*\*5678/);
+  // the newer shapes (11-28)
+  const keys = ['sk-ant-api03-AbCdEf_123456789-xyz', 'sk-proj-ABCDEFGHIJKLMN', 'ghp_aaaaaaaaaaaaaaaaaaaaaaaa', 'github_pat_11ABCDEFG_abcdefghijklmnopqrst', 'glpat-abcdefghijklmnopqrst',
+    'xoxb-12345-67890-abcdef', 'AKIAABCDEFGHIJKLMNOP', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'];
+  const u = redact(`${keys.join(' ')} https://kevin:hunter2@git.example.com/r.git redis://:pw@x.y`);
+  for (const k of keys) assert.ok(!u.includes(k.slice(-8)), `${k} → ${u}`);
+  assert.ok(!/hunter2|:pw@/.test(u), u);
+  assert.match(u, /https:\/\/\*\*\*:\*\*\*@git\.example\.com/);
   assert.deepEqual(redactSettings({ qq: { token: 't', owner: '1' }, computer: { apiKey: '' } }), { qq: { token: '***', owner: '1' }, computer: { apiKey: '' } });
 });
 

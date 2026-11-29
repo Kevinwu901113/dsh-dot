@@ -18,6 +18,7 @@ import { posix } from 'node:path';
 import { VM_TOOL_PREFIX } from '../tool-prefixes.js';
 import { clip } from './audit.js';
 import { sectionOf } from '../settings.js';
+import { hostLooks } from '../dot/gates.js';
 
 export const name = 'dot-gate';
 export const inject = ['tools', 'dshComputer'];
@@ -115,6 +116,71 @@ export function readOnlyScript(script) {
   for (const m of code.matchAll(/(?<![=!<>])=(?![=>])/g)) {
     const before = code.slice(Math.max(0, code.lastIndexOf(';', m.index) + 1, code.lastIndexOf('{', m.index) + 1, code.lastIndexOf('(', m.index) + 1), m.index);
     if (!/^\s*(const|let|var)\s+[\w$\s,]+$/.test(before)) return false;
+  }
+  // 11-28: the words above are a list of what acts, and a name can be built instead of written — window['fe'+'tch'](…),
+  // navigator['send'+'Beacon'](…), document['coo'+'kie'], [].constructor.constructor(…)() all read as looking. So what
+  // looks is also told by what it is allowed to do: a property is reached by its name (or a number), never by a
+  // computed one, and nothing is called but the reading methods named in LOOK_CALLS. Anything else asks.
+  return onlyLooks(code);
+}
+
+/** Calls a page-reading script may make: reading the DOM, shaping what was read (arrays, strings, numbers), JSON. */
+const LOOK_CALLS = new Set([
+  'querySelector', 'querySelectorAll', 'getElementById', 'getElementsByClassName', 'getElementsByTagName', 'getElementsByName',
+  'closest', 'matches', 'getAttribute', 'getAttributeNames', 'hasAttribute', 'getBoundingClientRect', 'getClientRects', 'getComputedStyle',
+  'contains', 'item', 'elementFromPoint', 'elementsFromPoint',
+  'map', 'filter', 'find', 'findIndex', 'findLast', 'some', 'every', 'forEach', 'reduce', 'slice', 'join', 'concat', 'flat', 'flatMap',
+  'includes', 'indexOf', 'lastIndexOf', 'at', 'push', 'sort', 'reverse', 'keys', 'values', 'entries', 'has', 'get',
+  'split', 'trim', 'trimStart', 'trimEnd', 'toLowerCase', 'toUpperCase', 'startsWith', 'endsWith', 'substring', 'substr', 'padStart',
+  'padEnd', 'replace', 'replaceAll', 'match', 'matchAll', 'search', 'test', 'exec', 'charAt', 'charCodeAt', 'localeCompare', 'repeat', 'normalize',
+  'toString', 'toFixed', 'toISOString', 'toLocaleString', 'toLocaleDateString', 'toLocaleTimeString', 'getTime', 'now',
+  'from', 'isArray', 'fromEntries', 'stringify', 'parse', 'min', 'max', 'round', 'floor', 'ceil', 'abs',
+  'String', 'Number', 'Boolean', 'parseInt', 'parseFloat', 'isNaN', 'isFinite', 'encodeURIComponent', 'decodeURIComponent',
+  'Set', 'Map', 'Date', 'RegExp', 'Array', 'URL', 'URLSearchParams',
+]);
+/** Words before `(` that are not a call: statements, and a function's own name where it is declared. */
+const NOT_CALLS = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'void', 'async', 'of', 'in', 'do', 'else', 'case', 'yield', 'await']);
+const IDENT_END = /[\w$]/;
+
+/** `code` (string literals already blanked) reaches properties by name and calls only LOOK_CALLS. */
+function onlyLooks(code) {
+  // Regex literals are text too: blank them where one can start (not after a name, a number or a closing bracket).
+  code = code.replace(/(^|[=(,:;!&|?{}[\n]|\breturn)(\s*)\/(?![/*])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\\n])+\/[a-z]*/g, '$1$2""');
+  // A method of location goes somewhere whatever it is handed (location.replace(u) with u built from the page).
+  if (/\blocation\s*\??\.\s*[\w$]+\s*\(/.test(code)) return false;
+  const prevAt = (i) => { let j = i - 1; while (j >= 0 && /\s/.test(code[j])) j--; return j; };
+  const wordBefore = (j) => { let k = j; while (k >= 0 && IDENT_END.test(code[k])) k--; return { word: code.slice(k + 1, j + 1), start: k + 1 }; };
+  for (let i = 0; i < code.length; i++) {
+    const c = code[i];
+    if (c === '[') {
+      const j = prevAt(i);
+      if (j < 0) continue;
+      const p = code[j];
+      // After a name, `)`, `]` or `?.` a bracket reaches a property: only by a number (rows[0]).
+      const member = p === ')' || p === ']' || (p === '.' && code[j - 1] === '?') || (IDENT_END.test(p) && !NOT_CALLS.has(wordBefore(j).word) && !/^\d+$/.test(wordBefore(j).word));
+      if (member && !/^\[\s*\d+\s*\]/.test(code.slice(i))) return false;
+      continue;
+    }
+    if (c !== '(') continue;
+    const j = prevAt(i);
+    if (j < 0) continue;
+    const p = code[j];
+    if (p === ']') return false; // a call of a computed member
+    if (p === ')') {
+      // Only an immediately run function written right there, with nothing handed to it: (() => { … })()
+      if (!/^\(\s*\)/.test(code.slice(i))) return false;
+      let depth = 0, k = j;
+      for (; k >= 0; k--) { if (code[k] === ')') depth++; else if (code[k] === '(' && --depth === 0) break; }
+      if (k < 0 || !/^\(\s*(async\s*)?(\(\s*\)\s*=>|function\b)/.test(code.slice(k))) return false;
+      continue;
+    }
+    if (!IDENT_END.test(p)) continue; // a group, arrow parameters
+    const { word, start } = wordBefore(j);
+    if (!word || /^\d/.test(word) || NOT_CALLS.has(word)) continue;
+    // `function name(` declares, it does not call.
+    const before = prevAt(start);
+    if (before >= 0 && wordBefore(before).word === 'function') continue;
+    if (!LOOK_CALLS.has(word)) return false;
   }
   return true;
 }
@@ -240,6 +306,19 @@ export function risk(call, cfg, compiled = compile(cfg)) {
   return compiled.sensitive.some((r) => r.test(args)) ? { cat: 'sensitive', reason: `dsh-computer: sensitive browser action ${vmTool}` } : null;
 }
 
+/** Shell commands are audited whole up to this many chars; other tools' arguments are cut at 300. */
+const SHELL_ARGS_MAX = 4000;
+/** Is this tool result the VM gateway giving up on a call (its busy shell, see the tools/execute wrapper in apply)? */
+export const stuckShell = (result) => Boolean(result?.isError) && /\b504\b|Gateway Time-?out/i.test(`${result.error?.message ?? ''} ${(result.content ?? []).map((c) => c?.text ?? '').join(' ')}`);
+const STUCK_NOTE = 'dsh-computer: the VM\'s shell is still busy with an earlier command, so this one waited 60 s and got no answer. '
+  + 'It may still run once that shell is free: check whether it took effect before running it again, and send it with new_session: true.';
+/** The same error result with a note after its text (content and message alike). */
+function withNote(result, note) {
+  const message = `${result.error?.message ?? ''}\n${note}`.trim();
+  const content = [...(result.content ?? []).filter((c) => c?.type !== 'text'), { type: 'text', text: `Error: ${message}` }];
+  return { ...result, content, error: { ...result.error, message } };
+}
+
 /** Decide for one tool call: null (allow) or the reason to ask. Pure. */
 export function decide(call, cfg, compiled = compile(cfg)) { return risk(call, cfg, compiled)?.reason ?? null; }
 
@@ -252,13 +331,44 @@ export function apply(ctx, config = {}) {
   const audit = (entry) => vm.audit?.(entry);
   const sessionOf = (exec) => exec.agent?.session?.id;
 
-  // Audit every VM-side tool call and its outcome (denied asks surface here as failures).
+  // Audit every VM-side tool call and its outcome (denied asks surface here as failures). A shell command is kept
+  // whole (up to SHELL_ARGS_MAX): 11-28, the one that left the VM's shell busy could not be told from its first 300 chars.
+  const took = new WeakMap(); // exec → ms its dispatch took (tools/execute below)
   ctx.on('tools/result', (exec, result) => {
     if (exec.name !== 'bash' && !exec.name.startsWith(VM_TOOL_PREFIX)) return;
+    const shell = cfg.shellTools.includes(exec.name);
     audit({
-      kind: 'tool', tool: exec.name, session: sessionOf(exec), args: clip(exec.arguments, 300),
+      kind: 'tool', tool: exec.name, session: sessionOf(exec), args: clip(exec.arguments, shell ? SHELL_ARGS_MAX : 300),
+      ...(took.has(exec) ? { ms: took.get(exec) } : {}),
       ok: !result.isError, ...(result.isError ? { error: clip(result.error?.code ?? result.error?.message ?? result.error, 200) } : {}),
     });
+  });
+
+  // The VM's MCP server runs sandbox_execute_bash in one long-lived shell unless a call asks for a new one. When a command
+  // leaves that shell busy, every later call waits behind it until the gateway gives up after 60 s with a 504 — `pwd` and
+  // `echo hi` included, for every session, for hours (11-27 17:36 → 11-28 05:43: 18 of them; each one sent again with
+  // new_session: true went through at once). A call that only looks is sent again once in a new shell; anything else
+  // is not — it may still run when the old shell frees up — and its error says so.
+  const bashTool = `${VM_TOOL_PREFIX}sandbox_execute_bash`;
+  ctx.on('tools/execute', async (exec, next) => {
+    if (exec.name !== 'bash' && !exec.name.startsWith(VM_TOOL_PREFIX)) return next();
+    const t0 = Date.now();
+    let result = await next();
+    if (exec.name === bashTool && stuckShell(result)) {
+      const args = exec.arguments && typeof exec.arguments === 'object' ? exec.arguments : {};
+      const fresh = Boolean(args.new_session);
+      const looks = !fresh && hostLooks(commandOf(JSON.stringify(args)));
+      audit({ kind: 'shell-stuck', tool: exec.name, session: sessionOf(exec), retried: looks, ...(fresh ? { fresh } : {}) });
+      if (looks) {
+        // The registry reads exec.arguments when it calls the tool; what is logged stays as the model sent it. A second
+        // next() reaches the tool itself (cordis' waterfall: the wrappers after this one have already run once).
+        const sent = exec.arguments;
+        exec.arguments = Object.freeze({ ...args, new_session: true });
+        try { result = await next(); } finally { exec.arguments = sent; }
+      } else if (!fresh) result = withNote(result, STUCK_NOTE);
+    }
+    took.set(exec, Date.now() - t0);
+    return result;
   });
 
   if (cfg.mode === 'off') return;
