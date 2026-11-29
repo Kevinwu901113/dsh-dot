@@ -254,13 +254,14 @@ test('a turn he is in that ends is answered by the voice, from the book and her 
   // what she is told the next time she is up: the words that went out, once
   const note = await h.hooks['agent/pre-step']({ agent: her, messages: [{ role: 'user' }], signal: {} }, async () => ({ kind: 'enter', messages: [{ role: 'user' }] }));
   assert.match(text(note.messages.at(-1)), /说出去了：\n在找呢/);
-  // he says stop: the voice is told what was stopped and that nothing came of it
+  // he says stop: he is in it — the voice is told it is stopped, not made to say which thing; her line, or none
   h.emit('s1', 'turn/start', { turn: 7 }); h.emit('s1', 'user/message', { source: ownerSource(), content: [{ type: 'text', text: '停' }] });
   await h.tools.hands.execute({ stop: true }); await tick();
   h.replies.push('收到！');
   h.emit('s1', 'turn/end', { turn: 7, reason: { kind: 'completed' } });
   await tick(30);
-  assert.match(fed(5), /【「打开小黑盒找表情包」停下了：停在这儿了。】$/);
+  assert.match(fed(5), /（他刚说：停）\n（手上的事你已经停下了；他在场，知道这回事。[^\n]*只写 \[不回\]。）$/);
+  assert.doesNotMatch(fed(5), /小黑盒|【|交给自己的手/, 'neither the thing by name, nor sentences that have to be said, nor that something was begun');
   assert.equal(her.got.length, 0, 'the stopped thing wakes nobody');
   // a thing of his comes to its end: the voice is given the book's result for it
   h.emit('s1', 'turn/start', { turn: 8 }); h.emit('s1', 'user/message', { source: ownerSource(), content: [{ type: 'text', text: '查下明天天气' }] });
@@ -285,6 +286,32 @@ test('a turn he is in that ends is answered by the voice, from the book and her 
   h.emit('s1', 'turn/end', { turn: 10, reason: { kind: 'completed' } });
   await tick(30);
   assert.equal(h.llmCalls.length, before);
+  // he has her drop one thing and do another in one breath: both are things he is in — stopped, and begun — and neither is named back to him
+  const last = () => h.llmCalls.at(-1).messages[0].content[0].text;
+  h.emit('s1', 'turn/start', { turn: 11 }); h.emit('s1', 'user/message', { source: ownerSource(), content: [{ type: 'text', text: '去小黑盒看看有什么新帖' }] });
+  await h.tools.hands.execute({ device: 'phone', do: '打开小黑盒看看首页的新帖' }); await tick();
+  h.replies.push('好');
+  h.emit('s1', 'turn/end', { turn: 11, reason: { kind: 'completed' } }); await tick(30);
+  h.emit('s1', 'turn/start', { turn: 12 }); h.emit('s1', 'user/message', { source: ownerSource(), content: [{ type: 'text', text: '别看了，查下后天天气' }] });
+  await h.tools.hands.execute({ stop: true }); await tick();
+  await h.tools.hands.execute({ device: 'web', do: '查后天广州天气' }); await tick();
+  h.replies.push('行');
+  h.emit('s1', 'turn/end', { turn: 12, reason: { kind: 'completed' } }); await tick(30);
+  assert.match(last(), /（他刚说：别看了，查下后天天气）\n（手上的事你已经停下了；他在场，知道这回事。[^\n]*）\n（他要的这件事你已经交给自己的手去做了，刚开始，还没有任何东西回来[^\n]*$/);
+  assert.doesNotMatch(last(), /小黑盒|后天广州|【/);
+  // beside something that is told (the weather's end, not yet heard), the stop he is in is one plain sentence without the thing's name
+  const web = h.audit.findLast((e) => e.event === 'hands-opened').session;
+  h.emit('s1', 'turn/start', { turn: 13 }); h.emit('s1', 'user/message', { source: ownerSource(), content: [{ type: 'text', text: '再去小黑盒看看' }] });
+  await h.tools.hands.execute({ device: 'phone', do: '打开小黑盒看看首页的新帖' }); await tick();
+  h.replies.push('好');
+  h.emit('s1', 'turn/end', { turn: 13, reason: { kind: 'completed' } }); await tick(30);
+  await h.tools.done.execute({ summary: '后天晴，20 到 26 度。', task: '查天气', reached: true }, { agent: { session: { id: web } } }); await tick();
+  h.emit('s1', 'turn/start', { turn: 14 }); h.emit('s1', 'user/message', { source: ownerSource(), content: [{ type: 'text', text: '手机上那个别弄了' }] });
+  await h.tools.hands.execute({ stop: true }); await tick();
+  h.replies.push('后天晴，二十到二十六度');
+  h.emit('s1', 'turn/end', { turn: 14, reason: { kind: 'completed' } }); await tick(30);
+  assert.match(last(), /【「查后天广州天气」做完了。结果：后天晴，20 到 26 度。\n那件事我停下了。】/);
+  assert.doesNotMatch(last(), /小黑盒/, 'which thing was stopped is his own word: not said back');
   h.stop();
 });
 

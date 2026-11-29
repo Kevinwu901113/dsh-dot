@@ -1,5 +1,5 @@
 {
- "note": "Her voice held against what he said a good reply is (11-19) and the replies he accepted in the blind rating (11-21). Run with /dot voicetest regression [n]; see docs/USAGE.md. A case is what speak() is given, by shape: reply (sayInput: dialogue, his, facts, about, stickers, unprompted, past; now — when the reply is written, local, as 2026-11-29T15:00 — and quietMinutes — how long it had been quiet before — are the clock speak() gives; a reply case without now is composed without it), report (reportInput: his, must, may, about, stickers, unprompted), lead (leadInput: his, about, stickers). A line may be a prompt by id: {\"prompt\": \"dot.say.fact.none\"}. want: every reply he accepted, written as the voice writes it. wording ours: the input line is ours, not his — his to correct.",
+ "note": "Her voice held against what he said a good reply is (11-19) and the replies he accepted in the blind rating (11-21). Run with /dot voicetest regression [n]; see docs/USAGE.md. A case is what speak() is given, by shape: reply (sayInput: dialogue, his, facts, about, stickers, unprompted, past; now — when the reply is written, local, as 2026-11-29T15:00 — and quietMinutes — how long it had been quiet before — are the clock speak() gives; a reply case without now is composed without it), report (reportInput: his, must, may, about, stickers, unprompted), lead (leadInput: his, about, stickers; stopped — a thing stopped while he was talking to her, in place of one just begun). A line may be a prompt by id: {\"prompt\": \"dot.say.fact.none\"}. want: every reply he accepted, written as the voice writes it. wording ours: the input line is ours, not his — his to correct.",
  "times": 5,
  "cases": [
   {
@@ -67,15 +67,12 @@
   },
   {
    "name": "全部停下",
-   "shape": "report",
+   "shape": "lead",
+   "stopped": true,
    "his": "手上的事全部停下",
-   "must": [
-    { "prompt": "dot.plain.stopped", "what": "找些表情包存下来", "how": { "prompt": "dot.plain.how.stopped.talking" } },
-    { "prompt": "dot.plain.stopped", "what": "看看B站关注的人有没有更新", "how": { "prompt": "dot.plain.how.stopped.talking" } }
-   ],
    "want": ["ok～", "收到！"],
    "wording": "ours",
-   "note": "She stopped them in his turn: by her, cause he-spoke (voice.js planFor, text.js voiceHow)."
+   "note": "She stopped them in his turn (by her, cause he-spoke): he is in it, so it is not told thing by thing — her line to his words, or none (voice.js planFor, say.js leadInput with stopped). Until 11-29 this was a report with a sentence a thing that had to be said."
   },
   {
    "name": "在刷什么",

@@ -165,13 +165,16 @@ export function unfounded(lines, given) {
  * from telling it as done is the one sentence that it is not known yet (11-24: told in her own words with the
  * progress hers to give, 21 of 80 said it was done; with "not known, do not say" before her line, 2 of 80 said more).
  * That it is told when it ends is the book's, not this line's: nothing is owed by staying quiet now.
+ * The same shape for a thing stopped while he was talking to her (`stopped`): he is in it, so it is a fact she has in
+ * front of her and not a result to be told — her line to his words, or none (voice.js planFor).
  */
-export function leadInput({ his = '', about = '', stickers = null } = {}) {
+export function leadInput({ his = '', about = '', stickers = null, opened = true, stopped = false } = {}) {
   const parts = [];
   if (stickers) parts.push(stickers.length ? prompt('dot.say.stickers', { list: stickers.map(stickerLine).join('；'), faces: prompt('dot.say.faces').trim() }) : prompt('dot.say.stickers.none', { faces: prompt('dot.say.faces').trim() }));
   const notes = [prompt('dot.say.report.his', { his: String(his).trim().replace(/\s*\n+\s*/g, ' / ') }).trim()];
   if (String(about).trim()) notes.push(prompt('dot.say.report.about', { about: String(about).trim() }).trim());
-  notes.push(prompt('dot.say.lead').trim());
+  if (stopped) notes.push(prompt('dot.say.lead.stopped').trim());
+  if (opened || !stopped) notes.push(prompt('dot.say.lead').trim());
   parts.push(notes.join('\n'));
   return parts.map((p) => p.trim()).join('\n\n');
 }
@@ -242,7 +245,7 @@ export function createSay({ card, call, recent, stickers, check, unread = () => 
      * @param {string} [o.about] - what she knows that bears on it
      * @param {string[]} [o.images] - pictures her thinking wants sent with it (a screenshot, a file): not the call's to choose
      * @param {boolean} [o.unprompted] - nothing of his is waiting for an answer
-     * @param {{ his: string, must: string[], may?: string[], underway?: boolean }} [o.plan] - a report from the book: said from these sentences (reportInput), or, of things just begun, her line alone, which may be none (leadInput)
+     * @param {{ his: string, must: string[], may?: string[], underway?: boolean, lead?: { opened: boolean, stopped: boolean } }} [o.plan] - a report from the book: said from these sentences (reportInput), or, of things just begun, her line alone, which may be none (leadInput)
      * @param {string} [o.context] - for someone else than him: what they said, where
      * @param {boolean} [o.again] - send again, as it was written, what did not go out last time (within 15 minutes)
      */
@@ -257,9 +260,10 @@ export function createSay({ card, call, recent, stickers, check, unread = () => 
         const kept = again && unsent?.to === to && Date.now() - unsent.at <= UNSENT_KEPT_MS ? unsent : null;
         if (again && !kept) return { status: 'failed', why: '没有刚才没发出去的话可以再发' };
         if (kept) out = kept.out;
-        else if (his && plan?.underway && plan.must?.length) {
-          // A thing just begun: her line to what he said, knowing it is given and nothing has come back — or nothing.
-          out = await write(leadInput({ his: plan.his, about, stickers: mine }), { has, pictures: true });
+        else if (his && plan?.underway) {
+          // What he is in — a thing just begun, a thing stopped with him there: her line to what he said, knowing that
+          // much (given and nothing back yet; stopped) — or nothing.
+          out = await write(leadInput({ his: plan.his, about, stickers: mine, opened: plan.lead?.opened ?? true, stopped: Boolean(plan.lead?.stopped) }), { has, pictures: true });
           audit('say-lead', { lines: out.silent ? 0 : out.lines.length });
         } else if (his && plan?.must?.length) {
           // A report: the book's sentences in her voice. A figure nobody gave it is written once more; the second

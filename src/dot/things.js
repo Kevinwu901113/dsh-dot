@@ -96,5 +96,5 @@ export function createThings(dot) {
   };
   /** Is something he asked for still in her hands? */
   const hisUnderWay = () => dot.ledger.unfinished().some((e) => e.asker === 'him');
-  return { awaited, answerTo, owedToHim, thingsLines, hisUnderWay };
+  return { awaited, answerTo, owedToHim, knownToHim, thingsLines, hisUnderWay };
 }
