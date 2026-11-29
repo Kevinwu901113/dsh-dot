@@ -18,7 +18,7 @@
 // overestimate, never an underestimate.
 
 /** Yuan per million tokens. `providers`: the routes this row is for (dsh's provider name); `models`: model ids. */
-export const PRICES = [
+const PRICES = [
   // DeepSeek-V4.1-Flash at DeepSeek's official prices (checked 11-26). deepseek-account is the DeepSeek account
   // route (dsh-llm-deepseek-account); deepseek the API-key route (dsh-llm-deepseek), same model, same price list.
   { providers: ['deepseek-account', 'deepseek'], models: ['deepseek-flash'], idle: { cached: 0.02, in: 1, out: 4 }, peak: { cached: 0.04, in: 2, out: 8 }, hours: 'deepseek' },
@@ -61,7 +61,7 @@ export function configure({ price, warn: w } = {}) {
 
 const keyOf = (route) => `${route?.provider ?? '?'}/${route?.model ?? '?'}`;
 /** The row of the table for a route ({ provider, model }), or null. */
-export function rowOf(route) {
+function rowOf(route) {
   return PRICES.find((r) => r.providers.includes(String(route?.provider ?? '')) && r.models.includes(String(route?.model ?? ''))) ?? null;
 }
 

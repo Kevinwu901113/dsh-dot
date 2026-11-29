@@ -14,7 +14,7 @@ import { systemProxyEnv } from './proxy.js';
  * A blocked registry (ghcr.io from mainland China without a proxy) makes `msb pull` hang for a long
  * time; ask the registry first (any HTTP answer, 401 included, means reachable) and fail in seconds.
  */
-export async function registryReachable(image, run = (cmd, args, opts) => promisify(execFile)(cmd, args, opts)) {
+async function registryReachable(image, run = (cmd, args, opts) => promisify(execFile)(cmd, args, opts)) {
   const host = String(image).split('/')[0];
   if (!host.includes('.')) return true; // Docker Hub short names: let msb handle it
   try {
@@ -37,7 +37,7 @@ const PLATFORM_PACKAGES = {
 };
 
 /** Locate the bundled msb binary (env override → platform package → msb on PATH). */
-export function resolveMsbBin() {
+function resolveMsbBin() {
   if (process.env.DSH_COMPUTER_MSB) return process.env.DSH_COMPUTER_MSB;
   const pkg = PLATFORM_PACKAGES[`${process.platform}-${process.arch}`];
   const exe = process.platform === 'win32' ? 'msb.exe' : 'msb';
@@ -57,7 +57,7 @@ export function resolveMsbBin() {
 }
 
 /** Host path → guest path. POSIX hosts keep the same path; Windows drives map to /mnt/<drive>/… (WSL style). */
-export function guestPath(hostPath) {
+function guestPath(hostPath) {
   if (process.platform !== 'win32') return hostPath;
   const m = /^([A-Za-z]):[\\/]?(.*)$/.exec(hostPath);
   return m ? `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, '/')}` : hostPath.replace(/\\/g, '/');

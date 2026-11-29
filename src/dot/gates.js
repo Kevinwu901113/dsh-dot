@@ -245,7 +245,7 @@ const HOST_SECRET = /(?:^|[\s/'"=~])(\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|\.pypir
 const HOST_FREE_TOOLS = new Set(['read', 'read_image', 'job_output', 'job_list', 'job_kill', 'ask_her', 'done', 'wait_for']);
 
 /** A path as it really is (~ expanded, links followed, as far as it exists), so a link or `..` cannot hide a key folder. */
-export function realOf(p) {
+function realOf(p) {
   const abs = resolve(String(p).replace(/^~(?=$|\/)/, homedir()));
   let head = abs, tail = '';
   for (;;) {

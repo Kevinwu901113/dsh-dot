@@ -13,7 +13,7 @@ import { dshHome } from '../settings.js';
 export const KEY_HEADER = 'X-AIO-API-Key';
 
 
-export const keyFile = () => join(dshHome(), 'dsh-computer.key');
+const keyFile = () => join(dshHome(), 'dsh-computer.key');
 
 /**
  * The machine's gateway key: read it, or create one (48 hex chars, file mode 0600) on first use.

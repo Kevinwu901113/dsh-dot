@@ -28,7 +28,7 @@ const ENDED_SHOWN_MS = 3600000;
 const QQ_APPS = new Set(['qq', 'com.tencent.mobileqq', 'com.tencent.tim']);
 // The most lines of the book in front of her at once: one under way in each of the four places, and as many again of
 // what ended, waits or is asked. The note is sent with every arrival; past this many she is told how many more there are.
-export const THINGS_LINES_MAX = 8;
+const THINGS_LINES_MAX = 8;
 
 /**
  * @param dot  the plugin's parts (core.js apply): audit; ledger and consent are read from it when asked (they are made later)

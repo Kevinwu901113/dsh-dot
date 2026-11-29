@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { sectionOf } from './settings.js';
 import { LOADED } from './integrity.js';
 
-export const BUILTIN = join(dirname(fileURLToPath(import.meta.url)), 'prompts');
+const BUILTIN = join(dirname(fileURLToPath(import.meta.url)), 'prompts');
 const ID = /^[a-z][a-z0-9-]*(\.[a-z0-9-]+)*$/;
 const PLACEHOLDER = /\{([A-Za-z]\w*)\}/g;
 

@@ -22,7 +22,7 @@ export function stamp(ms = Date.now(), now = Date.now()) {
 }
 
 /** The part of the day, named next to nowLocal. */
-export const periodOf = (h) => (h < 5 ? '深夜' : h < 9 ? '清晨' : h < 12 ? '上午' : h < 14 ? '中午' : h < 18 ? '下午' : h < 20 ? '傍晚' : '夜里');
+const periodOf = (h) => (h < 5 ? '深夜' : h < 9 ? '清晨' : h < 12 ? '上午' : h < 14 ? '中午' : h < 18 ? '下午' : h < 20 ? '傍晚' : '夜里');
 
 /** nowLocal with weekday and part of day: the clock a round is written against. */
 export function describeNow(input = new Date()) {

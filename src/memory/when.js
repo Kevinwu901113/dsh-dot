@@ -156,7 +156,7 @@ function festival(at, name, off) {
 }
 
 /** Before this hour a line is said in the small hours: his day has not turned over yet if he has not slept. */
-export const SMALL_HOURS_END = 5;
+const SMALL_HOURS_END = 5;
 
 const QUOTES = { '“': '”', '「': '」', '『': '』', '"': '"', '‘': '’' };
 // A clause that imagines or hears: its dates are not the speaker's.

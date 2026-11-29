@@ -17,7 +17,7 @@ import { buildText } from '../build.js';
 import { PAGE_PATH, pageHtml } from './page.js';
 import { RESET_LEVELS, cancelReset, lastReset, pendingReset, resetsDir, scheduleReset } from '../reset.js';
 
-export const API_PATH = '/dsh-dot/api';
+const API_PATH = '/dsh-dot/api';
 const require = createRequire(import.meta.url);
 const pluginVersion = buildText();
 const dshVersion = (() => {
@@ -26,7 +26,7 @@ const dshVersion = (() => {
 })();
 
 const setupFile = () => join(dshHome(), 'dsh-dot-setup.json');
-export function readSetup() { return readJsonFile(setupFile(), {}).value; }
+function readSetup() { return readJsonFile(setupFile(), {}).value; }
 function writeSetup(patch) {
   const next = { ...readSetup(), ...patch, updatedAt: new Date().toISOString() };
   mkdirSync(dirname(setupFile()), { recursive: true });

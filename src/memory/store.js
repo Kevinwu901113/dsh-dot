@@ -21,18 +21,18 @@ import { table } from '../prompts.js';
 import { dayMark } from '../clock.js';
 import { daysBetween } from './when.js';
 
-export const MEMORY_VERSION = 2;
+const MEMORY_VERSION = 2;
 
 // Characters per bank; `open` is 还没了的事 as shown (a display budget, not storage), `impression` one person's line.
 export const DEFAULT_LIMITS = Object.freeze({ owner: 1375, self: 2200, open: 800, impression: 80, words: 600 });
 
 // ── text ─────────────────────────────────────────────────────────────────────
 
-export function normText(text) {
+function normText(text) {
   return String(text ?? '').toLowerCase().replace(/\s+/g, '').replace(/[，。、；：？！,.;:?!"'“”‘’()（）[\]【】《》<>~～—\-…·]/g, '');
 }
 
-export function shingles(norm) {
+function shingles(norm) {
   const s = String(norm ?? '');
   const out = new Set();
   if (s.length <= 3) { if (s) out.add(s); return out; }
@@ -146,7 +146,7 @@ export function bankOp(entries, op, limit) {
  * A note from before this existed has no entry: its date is not known.
  * `by` is who wrote it: 'daily' (the day's end), 'her' (her memory tool), 'tidy' (the nightly check).
  */
-export const PAST_NOTES_MAX = 200;
+const PAST_NOTES_MAX = 200;
 export function noteChange(memory, bank, before, after, { at = Date.now(), by = '' } = {}) {
   const was = before ?? [], is = after ?? [];
   const gone = was.filter((e) => !is.includes(e)), came = is.filter((e) => !was.includes(e));
@@ -165,7 +165,7 @@ export function noteChange(memory, bank, before, after, { at = Date.now(), by = 
 export const bankUsage = (entries, limit) => `${bankSize(entries)}/${limit} chars`;
 
 /** Room under which a bank counts as full: an average new entry would no longer fit. */
-export const BANK_FULL_ROOM = 60;
+const BANK_FULL_ROOM = 60;
 export const bankFull = (entries, limit) => limit - bankSize(entries) < BANK_FULL_ROOM;
 
 // ── words: 词 and 梗 she has met, each with what it means ────────────────────
@@ -227,7 +227,7 @@ const platformOf = (handle) => String(handle).split(':')[0];
 const nameOfHandle = (handle) => { const m = /^[^:]+:name:(.+)$/.exec(String(handle)); return m ? m[1] : ''; };
 
 /** Bring old memory (people keyed by handle, one handle each) to the registry shape. */
-export function migratePeople(memory) {
+function migratePeople(memory) {
   const out = {};
   for (const [key, p] of Object.entries(memory.people ?? {})) {
     if (Array.isArray(p.handles)) { out[p.id ?? key] = p; continue; }
@@ -240,7 +240,7 @@ export function migratePeople(memory) {
 }
 
 /** The person holding this exact handle, or null. */
-export function byHandle(people, handle) {
+function byHandle(people, handle) {
   if (!handle) return null;
   for (const p of Object.values(people)) if (p.handles.includes(handle)) return p;
   return null;
@@ -280,7 +280,7 @@ function newPerson(memory, { handles, name, tier, at }) {
 }
 
 /** Give a person another handle; a handle held by someone else is not taken (that is a merge). */
-export function addHandle(memory, p, handle) {
+function addHandle(memory, p, handle) {
   if (!handle || p.handles.includes(handle)) return true;
   const other = byHandle(memory.people, handle);
   if (other && other !== p) return false;
@@ -545,7 +545,7 @@ export function emptyMemory() {
  * cards, pending facts — is returned as `archive` for the caller to write to a file (the words they
  * came from are still in the transcript and the recall index), with a `report` of where each went.
  */
-export function migrateV1(m, { limits = DEFAULT_LIMITS, now = Date.now() } = {}) {
+function migrateV1(m, { limits = DEFAULT_LIMITS, now = Date.now() } = {}) {
   const frags = (m.fragments ?? []).filter((f) => f && typeof f.text === 'string' && f.text.trim());
   const report = { open: [], toOwner: [], archived: 0, facts: 0, pending: 0 };
   const archive = { from: 'dsh-dot memory v1 (0.19)', at: new Date(now).toISOString(), fragments: [], facts: {}, pending: [...(m.pending ?? [])] };

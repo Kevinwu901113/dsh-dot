@@ -98,12 +98,12 @@ export const SCHEMA = [
 /** Keys whose values never leave the machine as they are (diagnostics, logs). */
 export const SECRET_KEY = /key|token|secret|password|passwd|cookie/i;
 
-export function defaultOf(entry) {
+function defaultOf(entry) {
   return COMPONENT_DEFAULTS[entry.section]?.[entry.key];
 }
 
 /** Check one value against its entry: returns the normalized value, or throws with a reason people can read. */
-export function validate(entry, value) {
+function validate(entry, value) {
   if (value === null) return null; // back to the default
   const fail = (why) => { throw new Error(`${entry.section}.${entry.key}: ${why}`); };
   switch (entry.type) {

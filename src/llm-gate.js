@@ -65,7 +65,7 @@ const RECOVER_AFTER_MS = 180000; // no 429 for this long: the cap grows again, r
 const RAISE_EVERY_MS = 60000;
 const FG_STALE_MS = 600000;      // a foreground request "in flight" this long is taken as abandoned (never iterated / dropped)
 // dot's turnStallMs is 300 s: a background agent step held longer would make her hands' turn look stalled.
-export const MAX_WAIT_CAP_SECONDS = 270;
+const MAX_WAIT_CAP_SECONDS = 270;
 const JITTER = 0.25;
 
 // Hand-built requests the plugin makes for background work. A WeakSet of the options objects:
@@ -173,7 +173,7 @@ const BY_CODE = {
 };
 const RETRYABLE = new Set(['rate-limit', 'empty', 'transient']);
 /** The kinds that are the account's, not the call's: every call fails the same way until he does something. */
-export const ACCOUNT_KINDS = new Set(['quota', 'auth']);
+const ACCOUNT_KINDS = new Set(['quota', 'auth']);
 
 /**
  * How a model call ended. `reason`: a finish chunk's reason, or a turn/end reason; `reply`: what came back

@@ -18,7 +18,7 @@
 // second step.
 import { createHash } from 'node:crypto';
 
-export const OPS = ['ok', 'cause', 'stale'];
+const OPS = ['ok', 'cause', 'stale'];
 const ITEM = /^\s*[-*]\s+/;
 export const hashOf = (text) => createHash('sha1').update(String(text ?? '')).digest('hex').slice(0, 12);
 

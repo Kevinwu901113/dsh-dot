@@ -23,8 +23,8 @@ import { background } from '../llm-gate.js';
 import { SAY_TOOL } from '../tool-prefixes.js';
 import { contentText, spokenOf } from './text.js';
 
-export const REPLAY_TIMES = 3;
-export const REPLAY_MAX = 10;
+const REPLAY_TIMES = 3;
+const REPLAY_MAX = 10;
 // What of a request is kept and sent again. Not `signal` (the step's own), `sessionId` (kept as `session`: sent again
 // it would be one more request of her live conversation to the adapter), or `purpose` (such requests are not kept).
 const FIELDS = ['provider', 'model', 'reasoningEffort', 'temperature', 'maxTokens', 'stop', 'system', 'messages', 'tools', 'toolHistory'];
@@ -48,7 +48,7 @@ export function fingerprint(req) {
 const fieldsOf = (options) => Object.fromEntries(FIELDS.filter((k) => options[k] !== undefined).map((k) => [k, options[k]]));
 
 /** The kept requests in `dir`, oldest first (file names). */
-export function keptFiles(dir) {
+function keptFiles(dir) {
   try { return readdirSync(dir).filter((f) => f.endsWith('.json') && !f.endsWith('.out.json')).sort(); } catch { return []; }
 }
 
@@ -93,7 +93,7 @@ export function createRecorder({ dir, keep, hers, audit = () => {}, logger = {} 
 }
 
 /** `latest`, an absolute path, or a name in `dir` (then in `base`, where files copied out to stay are put). */
-export function resolveFile(dir, base, file) {
+function resolveFile(dir, base, file) {
   if (file === 'latest') {
     const f = keptFiles(dir).at(-1);
     if (!f) throw new Error(`nothing kept in ${dir} (dot.replayKeep is 0?)`);

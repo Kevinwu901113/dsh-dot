@@ -12,7 +12,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export const PARTS_DIR = 'persona';
+const PARTS_DIR = 'persona';
 const LIST = 'parts.json';
 /** Headings that are about speaking; everything else is who she is. */
 const VOICE = [[/怎么说话|说话方式|语气|口吻/, 'voice.md'], [/说话的样子|例句|示例|对话示例/, 'examples.md']];

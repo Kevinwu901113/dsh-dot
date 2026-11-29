@@ -65,7 +65,7 @@ function callLine(tool, input) {
   return `${short}(${bits.join(',')})`;
 }
 /** A step of a route: the call without the words typed (they belong to that one time), coordinates as they were. */
-export const routeLine = (tool, input) => callLine(tool, input && typeof input === 'object' && input.text ? { ...input, text: '…' } : input);
+const routeLine = (tool, input) => callLine(tool, input && typeof input === 'object' && input.text ? { ...input, text: '…' } : input);
 /** Two routes are the same way when their steps match, taps no more than a little off (30 px). */
 const NUM = /(?<=[(,])(\d{1,4})(?=[,)])/g;
 function sameWay(a, b) {
@@ -77,7 +77,7 @@ function sameWay(a, b) {
   });
 }
 /** The steps of a mobile_batch_commands call, or null. */
-export const batchSteps = (a) => { const l = a?.steps ?? a?.commands; return Array.isArray(l) ? l : null; };
+const batchSteps = (a) => { const l = a?.steps ?? a?.commands; return Array.isArray(l) ? l : null; };
 /** The app a batch opens, if it does. */
 export const batchLaunch = (a) => (batchSteps(a) ?? []).map((s) => s?.arguments?.packageName ?? s?.args?.packageName ?? s?.packageName).find(Boolean) ?? '';
 /** Failed steps reported inside a batch's text result ("Step 3 (…) failed: …"). */

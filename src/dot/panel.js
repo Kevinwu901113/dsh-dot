@@ -14,7 +14,7 @@ import { dshHome as dshHomeOf } from '../settings.js';
 import { rejectUnlessOwner } from '../web-auth.js';
 import { createActivity, DEFAULT_SCENES } from './activity.js';
 
-export const PANEL_PATH = '/dsh-dot/panel'; // the phone's live view is /dsh-dot/phone; prefixes must not nest
+const PANEL_PATH = '/dsh-dot/panel'; // the phone's live view is /dsh-dot/phone; prefixes must not nest
 
 // One reader per (DSH_HOME, home): it caches each file's parsed tail until the file changes.
 const readers = new Map();

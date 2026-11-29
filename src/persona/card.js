@@ -12,8 +12,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export const CARD_FILE = 'persona.md';
-export const CHECKS_FILE = 'persona.checks.txt';
+const CARD_FILE = 'persona.md';
+const CHECKS_FILE = 'persona.checks.txt';
 
 const text = (v) => String(v ?? '').trim();
 const part = (title, ...vs) => { const body = vs.map(text).filter(Boolean).join('\n\n'); return body ? `## ${title}\n${body}` : ''; };

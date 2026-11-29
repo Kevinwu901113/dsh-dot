@@ -22,7 +22,7 @@ const TICKET_MAX = 32;
  * its own scheme and carries HTTP over a bridge, which a WebSocket cannot ride, so noVNC is told the
  * real host and port and given a single-use ticket (`?t=`) in place of the cookie it will not have.
  */
-export function vncPageUrl(origin, ticket) {
+function vncPageUrl(origin, ticket) {
   let host = '127.0.0.1', port = '';
   try { const u = new URL(origin); host = u.hostname; port = u.port || (u.protocol === 'https:' ? '443' : '80'); } catch {}
   const path = `${WEBSOCKIFY_PATH.slice(1)}?t=${ticket}`;

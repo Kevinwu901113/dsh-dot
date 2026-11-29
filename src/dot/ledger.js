@@ -55,7 +55,7 @@ export function headTail(text, max = 900) {
  * how (again when an answer it waited for came after he was told); a question to him not yet answered; an answer
  * someone owes it, within the time its hands gave it.
  */
-export function openOf(e, { takenUp = new Set(), at = Date.now() } = {}) {
+function openOf(e, { takenUp = new Set(), at = Date.now() } = {}) {
   if (!e || e.closed) return false;
   if (e.state !== 'ended') return true;
   if (e.asker === 'him' && !(e.outcome === 'stopped' && (e.by === 'him' || e.cause === 'he-spoke')) && !takenUp.has(e.id) && (!e.told || (e.awaiting?.answeredAt ?? 0) > e.told)) return true;
