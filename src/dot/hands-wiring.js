@@ -17,7 +17,7 @@ import { checkInput, checkTool, settle as settleCheck, report as checkReport, ha
 import { approvalKind, classify, classifyComputer, classifyHost, herWritable, HIM_KINDS } from './gates.js';
 import { REACHES } from './consent.js';
 import { letThrough } from '../computer/host-sandbox.js';
-import { KNOWN_APPS } from '../interlude/core.js';
+import { KNOWN_APPS } from '../phone/apps.js';
 import { outcomeText } from '../llm-gate.js';
 import { WORK, callModel, modelOf } from '../llm-call.js';
 import { prompt } from '../prompts.js';

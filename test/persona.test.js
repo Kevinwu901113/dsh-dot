@@ -89,3 +89,20 @@ test('syncCard: writes the card and the checks from the canon, follows a replace
   assert.equal(checksText({}), '');
   assert.equal(readCard(mkdtempSync(join(tmpdir(), 'persona-'))), '');
 });
+
+test('persona/canon: canon.json wins over the configured storyDefaults, is kept as written, and gives the one-line who and her voice', async () => {
+  const { readCanon, saveCanon, whoOf, voiceOf, canonText } = await import('../src/persona/canon.js');
+  const dir = mkdtempSync(join(tmpdir(), 'canon-'));
+  const file = join(dir, 'canon.json');
+  assert.equal(readCanon(file, null), null);
+  assert.deepEqual(readCanon(file, { characterName: 'a' }), { storyDefaults: { characterName: 'a' }, source: { kind: 'config' } });
+  saveCanon(file, CANON);
+  assert.deepEqual(readCanon(file, { characterName: 'a' }), CANON);
+  assert.equal(whoOf(CANON), '林夏（小夏）：22岁的女大学生。');
+  assert.equal(whoOf(null), 'dot：');
+  assert.equal(voiceOf({ voice: ' 短一点 ' }), '短一点');
+  assert.equal(voiceOf(null), '');
+  // a home without a card reads the Canon rendered, then the extra file
+  writeFileSync(join(dir, 'extra.txt'), '  另外一段  ');
+  assert.match(canonText(dir, CANON, { identityFile: join(dir, 'extra.txt') }), /^# 你是 林夏（小夏）[\s\S]*\n\n另外一段$/);
+});
