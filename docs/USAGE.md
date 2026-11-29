@@ -45,7 +45,7 @@ README 讲她是谁、怎么装；这里是装好以后查的东西：组件、�
 ## 命令
 
 ```text
-/dot [stop|doctor|test|howto [<app>]|nightcheck [apply]|replay <文件|latest> [次数]|voicetest <文件|regression> [次数]|prompts [stop|rebase <id> [--reset]]]
+/dot [stop|owed|close <id> [原因]|doctor|test|howto [<app>]|nightcheck [apply]|replay <文件|latest> [次数]|voicetest <文件|regression> [次数]|prompts [stop|rebase <id> [--reset]]]
 /dot memory [now|diary|handoff|recall …]
 /dot people [approve <id>|merge <a> <b>|forget <名字>]
 /interlude [preset <code>|canon|doings|feedback [#id] <一句话>|free]
@@ -129,7 +129,6 @@ README 讲她是谁、怎么装；这里是装好以后查的东西：组件、�
 | `{ kind: 'dsh-dot', form: 'errand-note' }` | 留在她对话里、不叫醒她的一句（如「那条他没回」） |
   | `{ kind: 'dsh-dot', form: 'hands-result' }` | 交给手的一件事结束了，结果和当时的画面回到她的对话 |
   | `{ kind: 'dsh-interlude', form: 'free' }` | 自己的时间 |
-  | `{ kind: 'dsh-dot', form: 'reply-check' }` | 她写的话里有检查表上的说法，退回给她改一次 |
   | `{ kind: 'handoff', generation }` | 记忆交班 |
   | `{ kind: 'user', rpcId: 'qq-dot-…' }` | 主人的 QQ 消息（普通用户消息） |
 

@@ -24,18 +24,21 @@
 
 | 判定 | 条件 |
 |---|---|
-| `dot` | 她的：工作目录在 `~/dot` 下，或 dsh-im 开的会话 |
+| `dot` | 她的：插件为她开的那一个对话和她换下来的（dot 组件的 `dshDot.hers`；在 `~/dot` 里手动开的会话不算）。lean 的那个记作 `dot-lean` |
+| `hands:<地方>` | 她的手的会话（`hands:phone` / `hands:computer` / `hands:web` / `hands:host`，按建会话的预设认；认不出地方的是 `hands`） |
 | `qqb-sandbox` | `qqb-g-*`；`qqb-p-*` 且会话 preset 是 `qq-chat*`（dsh 记在会话头里；没记的看它的 `state/mode.json`，不是 closed-agent 就算沙箱）；工作目录在它 `state/` 下的其他会话 |
 | `qqb-owner` | `qqb-p-*` 且 preset 不是 `qq-chat*`（或模式是 closed-agent） |
 | `other` | 其他所有会话 |
 
-`qqb-*` 会话**永远不是她的**，哪怕 `dot.scope` 设成 `all`。
+`qqb-*` 会话**永远不是她的**。
 
 **2. 工具可见性。** dsh 的 `agent/created` 事件里按归属 `tools.restrict({ deny })`，全局工具集变了（她的虚拟机起来、手机挂上）就重算；另加一个执行期 guard 兜底。dsh 的 restrict 是**取交集**，和 qq-bridge 自己的 restrict 叠加、互不覆盖。
 
 | 会话 | 藏掉 |
 |---|---|
-| `dot` | qq-bridge 的 `mcp__snowluma__*`、`mcp__snowluma-host__*`、`mcp__web-search-safe__*`（`compat.hideBridgeTools`） |
+| `dot` | qq-bridge 的 `mcp__snowluma__*`、`mcp__snowluma-host__*`、`mcp__web-search-safe__*`（`compat.hideBridgeTools`）；她的手机和电脑的工具、`bash`、手的 `ask_her` `done` `wait_for`、`qq_send`（设备是手的事） |
+| `dot-lean` | 除了她自己的（`HER_TOOLS`）和她 QQ 的 action 以外的一切 |
+| `hands:<地方>` | 只留 `ask_her` `done` `wait_for`，加上那个地方的：手机——手机的工具（`PHONE_HANDS_TOOLS`）、`account`、查资料；电脑——`mcp__dot-vm__*`、命令行和读文件、`account`、查资料；查资料——查资料；本机——命令行和读文件。其余全藏 |
 | `qqb-sandbox` | dsh-dot 的全部：`memory` `recall` `account` `hands` `qq_send` `qq_sticker_keep` `phone_zoom` `phone_type`、`mcp__dot-phone__*`、`mcp__dot-vm__*`、`mcp__dot-qq__*` |
 | `qqb-owner` | 她自己的：`memory` `recall` `account` `hands` `qq_send` `qq_sticker_keep`、`mcp__dot-qq__*`；手机和电脑给（`compat.ownerDevices`） |
 | `other` | 她自己的那些（`account` 里存着她 App 的密码，不给任何第三方会话）；手机电脑照旧 |

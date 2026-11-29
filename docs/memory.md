@@ -5,7 +5,7 @@
 ```
 真实事件 ──► 原话库 transcript.jsonl（每轮一条，带时间）
                │
-               ├─ 每轮建索引 ─► 向量 + BM25 ─(每次叫醒)─► 合并候选 → 重排 → ≤10 条原话（按日期分组）
+               ├─ 每轮建索引 ─► 向量 + BM25 ─(每次叫醒)─► 按名次融合（设了重排模型时重排）→ ≤30 轮原话（按日期分组）
                │
                ├─ 攒满 120 行 / 每天结束 / 交班 ─► 一次整理 ─► 还没了的事 + 人物卡 ─┐
                │                                                       ├─(她对话的每一轮)─► <memory>
@@ -15,7 +15,7 @@
 | | 是什么 | 谁写 | 怎么到她面前 |
 |---|---|---|---|
 | **原话库** | 她对话里真实发生的每一行：你的话、她真正说出去的话、手机通知、手带回来的结果、定时任务 | 代码，入库不调模型 | 不直接给，召回从这里找 |
-| **自动召回** | 每轮一块（叫醒她的话 + 她回的话 + 日期）；向量和 BM25 各出候选，重排后最多 10 条 | 代码，每轮结束增量建索引 | 每次被叫醒，「你记得的相关原话」，按日期分组 |
+| **自动召回** | 每轮一块（叫醒她的话 + 她回的话 + 日期）；向量、BM25、窗口前最近几轮三路按名次融合，最多 30 轮（`recallTopK`；默认不重排） | 代码，每轮结束增量建索引 | 每次被叫醒，「你记得的相关原话」，按日期分组 |
 | **三栏笔记** | 关于他（上限 1375 字）· 她自己（上限 2200 字）· 还没了的事（全部留着，每轮显示 800 字以内；今天到期的单列） | 关于他 / 她自己：每天一次的调用（从当天记录里加、换，代码照着改；满了只能换，不能加）和她自己的 `memory` 工具；还没了的事：整理时由模型写 | 她对话的每一轮，`<memory>` |
 | **人物卡** | 一张身份表，所有 App 共用；每人多个把手、档位、次数、一句印象 | 次数、时间、把手由代码按真实事件记；印象由模型写 | 这个人叫醒她时，跟在那条消息后面 |
 | **日记** | 每天一篇，她的口吻，40–120 字 | 每天她睡着后（过了 `dot.awakeHours` 的结束时刻、又安静满 `dot.sleepAfterQuietMinutes`）一次调用，当天有记录才写；没有 dot 组件时在午夜后她的第一轮；同一次调用也写关于他 / 她自己 | 不给她，给你看（面板、`diary.md`） |
@@ -57,7 +57,7 @@
 ## 三栏笔记
 
 - **关于他**：长期有效的事（他是谁、在做什么、喜好、雷点、称呼、长期计划）。
-- **她自己**：学会了什么、在做的事、习惯、看法。人设不在这里（在 Canon）。自己的时间开始时把这一栏给她看（`herLife`）。
+- **她自己**：学会了什么、在做的事、习惯、看法。人设不在这里（在人设卡 `~/dot/persona.md`）。自己的时间开始时把这一栏给她看（`herLife`）。
 - **还没了的事**：说过要做的、答应了的、说好先搁着的、在等别人回的。一事一条：谁、什么事、哪天说的；有明确日子就带 `due`。
   - **只记忘了会误事的**：答应的事、和人约好的、有期限的、要带东西要付钱的、在等的、别人的日子（生日、考试、手术、出门、回来）；随口一句回头的打算不记。定在某一天的事先写那天是什么事，再写他为它打算做的；之后为那天准备了什么并进同一条。
   - **日子没到不算办完**：定在某一天的事，那天之前只是准备好了（买了、寄了、钱转了）用 `replace` 写进展；他说不办了、不去了才 `done`。
@@ -146,7 +146,7 @@ dsh 自己的压缩要到窗口的 80% 才发生，而且摘要模板是给编�
 
 ## 配置（`dot-memory`）
 
-`handoffTokens` 200000 · `minTokensBetweenHandoffs` 20000 · `consolidateEveryLines` 120 · `chunkLines` 160 · `minChunkLines` 10 · `handoffTailLines` 12 · `inputChars` 40000 · `maxTokens` 16384 · `limits: { owner: 1375, self: 2200, open: 800, impression: 80 }` · `openKeepDaysAfterDue` 3 · `openKeepDaysIdle` 14 · `coexist` auto · `otherMemoryServices` [hermesMemory, autoMemory, dshMemory, memoryBank]
+`handoffTokens` 200000 · `minTokensBetweenHandoffs` 20000 · `consolidateEveryLines` 120 · `chunkLines` 160 · `minChunkLines` 10 · `handoffTailLines` 12 · `inputChars` 40000 · `maxTokens` 16384 · `limits: { owner: 1375, self: 2200, open: 800, impression: 80, words: 600 }` · `openKeepDaysAfterDue` 3 · `openKeepDaysIdle` 14 · `coexist` auto · `otherMemoryServices` [hermesMemory, autoMemory, dshMemory, memoryBank]
 
 事实条：`facts` true · `factsShown` 60 · `factsPicked` 6 · `factsWaitMs` 8000。
 

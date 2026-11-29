@@ -10,7 +10,7 @@ Give [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) i
 
 *The agent runs commands and opens a page inside its own VM; the Computer panel in dsh shows its desktop live. (Recorded with a scripted model.)*
 
-- **Every agent command runs in the VM**, never on your machine. The session's workspace folder is shared into the VM at the same path.
+- **Every agent command runs in the VM**, never on your machine. Only the folders in `mounts` are shared into the VM, at the same path (none set: the folder dsh starts in when it can be shared, else `~/dsh-computer/workspace`); `autoShare: true` brings back sharing each session's workspace on first use.
 - **Its own browser** (`mcp__dot-vm__browser_*` tools), with logins that persist across restarts.
 - **Live view inside dsh**: a monitor button in the session header opens a Computer tab in the right sidebar. Watch, click, type, or take over for a QR login or CAPTCHA.
 - **Audit log**: every command, VM tool call, approval and folder change is appended to `~/.dsh/dsh-computer-audit.jsonl`.
@@ -46,7 +46,7 @@ Status: v0.5.0, verified on dsh desktop 0.2.0-rc.2 (macOS, Apple silicon). Want 
 - 虚拟机的每个工具都有分类，审批信息附实时画面链接：只读工具（截图、取文本、看目录）不问；shell（dsh 的 `bash`、虚拟机的 `sandbox_execute_bash` / `sandbox_execute_code`）**按地盘判**：虚拟机是她自己的电脑，在里面正常用电脑的都不问（`python -c`、`node -e`、`eval`、`nohup`、`chmod +x`、`crontab`、`systemctl`、在她自己目录里 `rm -rf`）；问的是离开这台机器或拿远程代码来跑（`curl | sh`、`curl | python`、`base64 -d | sh`、`ssh`、`scp`、`git push`）、毁盘（`dd if=`、`mkfs`、`shred`/`wipe`、`> /dev/sd*`）、`sudo`，以及对**和你的电脑共享的文件夹**的破坏性操作——`rm`、`mv`、`truncate`、`chmod`/`chown`、`find -delete`、`>` 覆盖写（`>>` 追加不算），按当时真实的共享路径判（换绑后新加的文件夹立刻算），跟着 `cd` 走；dsh 的 `bash` 在会话文件夹里跑（就是共享的那个），所以相对路径也算你的文件；一下删掉她整个家目录（`rm -rf ~`）或 `/` 也问。她虚拟机里的东西不是一次性的（装的软件、QQ 和浏览器登录态都在磁盘上，删了要重新装、重新登录），但那是她自己的，删坏了是她的事；你的文件不一样。文件工具（`sandbox_file_operations`、`sandbox_str_replace_editor`）删除/移动问，普通读写不问；浏览器动作按页面内容判（支付、登录、删除等问）；`browser_evaluate`（在登录态页面里跑任意 JS）和 `browser_gui_execute_action`（绕过浏览器工具的桌面级输入）**总是问**——例外只有只读页面的脚本：属性按名字（或数字下标）取、只调用读 DOM 和整理文本的方法（`querySelectorAll`、`map`、`trim`、`JSON.stringify` 这一类），拼出来的名字（`window['fe'+'tch']`）、计算属性、`location` 的方法、调用结果再调用都算不上只读；单纯指针动作的 `browser_gui_execute_action` 按普通浏览器动作判；任何工具的参数里出现受保护位置（`~/.ssh`、浏览器 profile/Cookies、`.aws`、`.env`、`/etc/shadow`、NapCat 配置等）**总是问**；镜像以后新增的、这里没见过的工具按浏览器动作对待并记一条审计。
 - 虚拟机的 MCP 服务默认在一个常驻 shell 里跑 `sandbox_execute_bash`，前面一条命令把它占住时，后面所有没带 `new_session` 的调用都要排满 60 秒拿到 504（连 `pwd` 也是）。遇到这种 504：只读的命令（`ls`、`cat`、`grep`、`pwd`…，判法同本机的只读清单）自动带 `new_session: true` 再发一次；其他命令不重发（旧 shell 空出来以后它可能还会跑），错误后面附一句说明。审计里每次记 `shell-stuck`，shell 命令整条记下（最多 4000 字），并记耗时 `ms`。
 - dot 的手在这台电脑上做事时，不走上面的审批，改走和手机一样的四档闸门（`src/dot/gates.js` 的 `classifyComputer`）：上面这些规则找到的风险加上浏览器当前页面（地址、标题）来判。钱的站点不做；收银台、人机验证、扫码登录、实名这类页面上的操作只能他本人来；离开这台机器、碰受保护位置、删改共享文件夹、在网页里跑脚本，按「种类 + 对象」（如 `push:origin`、`shared-delete:<路径>`）问他，他在对话里同意了才做；其余是她自己的事。
-- 会话所在的工作区文件夹自动共享进虚拟机，路径不变。
+- 只共享 `mounts` 里列的文件夹，路径不变（没列：dsh 启动所在的文件夹能共享就共享它，否则 `~/dsh-computer/workspace`）。`autoShare: true` 时才按会话的工作区自动共享。
 - dsh 退出后虚拟机继续运行；下次启动自动连回同一台。
 
 当前版本 0.5.0，在 dsh 桌面版 0.2.0-rc.2（macOS，Apple 芯片）上验证通过。
@@ -95,9 +95,10 @@ computer ready — live view: http://127.0.0.1:<dsh 端口>/dsh-dot/computer/vnc
 
 ## 三、共享文件夹
 
-- 在某个工作区新建会话并执行命令时，插件自动把这个工作区共享进虚拟机，路径和本机一致。比如 `/Users/你/Documents/项目` 在虚拟机里也是这个路径。
+- 默认（`autoShare: false`）只共享 `mounts` 里列的文件夹；没列时是 dsh 启动所在的文件夹（能共享时；桌面版不能，用 `~/dsh-computer/workspace`）。以前自动共享进去、现在不在这份清单上的，下次开机时撤掉（按 `~/.dsh/dsh-computer-state.json` 的记录对账，不要删它）。
+- `autoShare: true` 时，在某个工作区新建会话并执行命令，插件自动把这个工作区共享进虚拟机，路径和本机一致。比如 `/Users/你/Documents/项目` 在虚拟机里也是这个路径。
 - 共享新文件夹需要重建虚拟机：停机 → 磁盘快照 → 带新文件夹恢复，大约 20 秒。期间的命令自动排队，虚拟机里的文件、安装的软件和浏览器登录态都保留。
-- **不会自动共享**：家目录本身、隐藏目录（如 `~/.dsh`、`~/.ssh`）、`~/Library`、`~/Applications`，以及家目录以外的位置。在这些位置启动时，命令在虚拟机的 `/home/gem` 里执行，并共享 `~/dsh-computer/workspace`。
+- **`autoShare` 也不会共享**：家目录本身、隐藏目录（如 `~/.dsh`、`~/.ssh`）、`~/Library`、`~/Applications`，以及家目录以外的位置。在这些位置启动时，命令在虚拟机的 `/home/gem` 里执行，并共享 `~/dsh-computer/workspace`。
 - 想固定共享某些文件夹，在设置里写 `mounts`（见第五节）。显式写出的文件夹不受上面的限制。
 
 ## 四、观看与接管
@@ -136,7 +137,8 @@ tailscale serve --bg --https=443 http://127.0.0.1:<dsh 端口>   # 只在你的 
 
 | 设置项 / 环境变量 | 默认值 | 作用 |
 |---|---|---|
-| `mounts` / `DSH_COMPUTER_MOUNTS` | 自动（见第三节） | 固定共享的文件夹；环境变量用 `:` 分隔（Windows 用 `;`） |
+| `mounts` / `DSH_COMPUTER_MOUNTS` | `[]`（见第三节） | 固定共享的文件夹；环境变量用 `:` 分隔（Windows 用 `;`） |
+| `autoShare` | `false` | `true`：命令在哪个工作区跑就把它共享进虚拟机（以前的默认）；`false`：只共享 `mounts` |
 | `memory` / `cpus` | `4G` / `2` | 虚拟机资源上限 |
 | `rootDisk` | `16G` | 她的磁盘（可写根层）。msb 默认约 4 GB，镜像自己占 3 GB，装了 QQ 就满（`/qq log` 里 `no space left on device`）。**只在新建虚拟机时生效**：已有的虚拟机不能扩，要换大盘得删掉重建（装过的东西和 QQ 登录会丢；0.11.3 之前建的都是 4 GB） |
 | `publicUrl` / `DSH_COMPUTER_PUBLIC_URL` | 空 | 你暴露出去的 **dsh 本身**的地址（见第四节），实时画面链接用它，用于审批消息和状态接口；不是虚拟机端口 |

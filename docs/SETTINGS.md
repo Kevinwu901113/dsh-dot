@@ -125,7 +125,7 @@ setx DSH_DOT_COMPUTER off
 |---|---|---|
 | `rootDisk` | `"16G"` | 磁盘 🔒 建立时 |
 | `memory` / `cpus` | `"4G"` / `2` | 资源上限 |
-| `mounts` | `[]` | 共享文件夹（空 = 只有 `~/dsh-computer/workspace`） |
+| `mounts` | `[]` | 共享文件夹（空 = dsh 启动所在的文件夹，能共享时；否则 `~/dsh-computer/workspace`。桌面版是后者） |
 | `autoShare` | `false` | 命令在哪个文件夹跑就把那个文件夹共享进电脑。默认关：只共享 `mounts`，以前自动共享进去的会在下次开机时撤掉（11-26：`~/dot` 和 `~/Documents/okx` 曾这样被带进电脑） |
 | `backend` | `"auto"` | `microsandbox` / `docker` |
 | `power` | `true` | 电源开关：`false` = 关机，重启 dsh 也保持关着（dot 页面顶部的开关、`/computer on`、`/computer off`） |
@@ -168,7 +168,7 @@ setx DSH_DOT_COMPUTER off
 | `home` | `~/dot` | 和 `dot.home`、`interlude.home` 保持一致 |
 | `handoffTokens` | `200000` | 对话多长换新会话（11-26 从 6 万提到 20 万：交接一次要整理一回记忆、她只带走最后 12 句原话；V4.1-Flash 有 100 万的窗口，多重发的部分几乎都命中缓存） |
 | `consolidateEveryLines` | `120` | 新记录攒满多少行整理一次（每天写日记前、交班前也各整理一次） |
-| `limits` | `{ owner: 1375, self: 2200, open: 800, impression: 80 }` | 三栏笔记各多少字（关于他 / 她自己：硬上限，放不下的加不进去，满了要记新的就换掉一条；还没了的事是每轮显示多少，存的不限）、人物印象多少字 |
+| `limits` | `{ owner: 1375, self: 2200, open: 800, impression: 80, words: 600 }` | 三栏笔记各多少字（关于他 / 她自己：硬上限，放不下的加不进去，满了要记新的就换掉一条；还没了的事是每轮显示多少，存的不限）、人物印象多少字、她知道的说法（词和梗）多少字 |
 | `openKeepDaysAfterDue` | `3` | 还没了的事过了到期日几天后拿掉 |
 | `openKeepDaysIdle` | `14` | 没日子的还没了的事多少天没被碰过就拿掉 |
 | `coexist` | `"auto"` | `auto` / `people-only` / `full` |

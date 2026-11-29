@@ -23,32 +23,34 @@
 | | 电脑上的 QQ | `qq.channel` `qq.channel.owner` `qq.channel.score` `qq.stickers` `qq.channel.no-stickers` `qq.faces` |
 | | 手机/电脑还在装（只在第一次装、开机没好时） / 装好那一刻 | `dot.setup` / `dot.setup-done` |
 | | 记忆 | `memory.standing` |
-| 她的对话：跟着叫醒她的那条消息的短消息（每来一次东西说一次） | 现在几点、今天主动找过他几次、事情簿那几行 | `dot.now`；`dot.reach` `.reach.waiting`；`dot.things.running` `.stuck` `.stopped.his` `.awaiting` `.asking` `.untold` `.untold.done` `.more` |
+| 她的对话：跟着叫醒她的那条消息的短消息（每来一次东西说一次） | 现在几点、今天主动找过他几次、事情簿那几行 | `dot.now`；`dot.reach` `.reach.waiting`；`dot.things.running` `.stuck` `.stopped.his` `.stopped.her` `.awaiting` `.asking` `.untold` `.untold.done` `.more` |
 | | 想起的原话 / 事实条 | `memory.recall.header` / `memory.facts.header` |
-| | 她写的字没有人读 / 刚才替她说出去的话 | `dot.say.note` / `dot.say.said` `.say.interrupted` |
+| | 她写的字没有人读 / 刚才替她说出去的话 | `dot.say.note` / `dot.say.said` `.say.interrupted`；图没发出去 `dot.say.failed-images` |
 | | 醒来的第一轮 / 攒着的 App 推送 / 定时任务那一轮 | `dot.woke` `.woke.morning` / `dot.pushes` / `dot.scheduled` |
 | | 说话提醒（默认关） | `interlude.voice`（人设里的「说话提醒」优先） |
 | 叫醒她的消息 | 他的 QQ 消息 | `dot.owner-words`（她这轮进行中插进来时多一行 `dot.owner-words.busy`；她上一条有话没发出去时附 `dot.owner-words.unsent`） |
-| | 手机通知、她 QQ 上的人 | `dot.notification` `.many` `.busy` `.how-qq` `.how-mixed` `.how-app` `.cards` `.unverified`；一件事在等的回复到了 `.awaited` |
+| | 手机通知、她 QQ 上的人 | `dot.notification` `.many` `.busy` `.how-qq` `.how-mixed` `.how-app` `.cards` `.unverified`；一件事在等的回复到了 `.awaited`（可能是其中哪件 `.awaited.maybe`） |
 | | 交给手的事结束了 | `dot.hands.result` `.result.his` `.result.answered` `.result.awaiting`；停在要她定 / 要他来的地方 `dot.hands.ask` `.ask.his` / `dot.hands.ask.him`；状态那一行 `dot.hands.status.*`、原因 `dot.hands.cause.*`；跟着的截图前那一句 `dot.hands.screen` `.screen.computer` |
 | | 交接 | `memory.handoff` |
 | | 自己的时间 | `interlude.free` `.budget` `.over` `.typing`；排着等时记下她在忙什么 `dot.busy.chat` |
 | | 留在她对话里、不叫醒她的一句 | `dot.reach.unanswered`（那条他没回） |
-| 她的工具和工具结果 | `hands` | `dot.hands-tool`；结果 `dot.hands.started` `.added` `.stopped` `.idle` `.add.idle` `.which` `.busy` `.busy.again` `.busy.other`；本机只替他做 `dot.hands.host.his`；不在她对话里调用时 `dot.hands.instead` |
-| | `say` | `dot.say-tool`；`dot.say.silent`；要说给他的话被「先读再说」拦下 `dot.owner-interrupt`；`qq_send` 发到一半他说了话 `qq.send-interrupted`（`qq_send` 不在她精简过的对话里） |
+| 她的工具和工具结果 | `hands` | `dot.hands-tool`；结果 `dot.hands.started` `.added` `.stopped` `.idle` `.add.idle` `.which` `.busy` `.busy.again` `.busy.other` `.nothing` `.held`；本机只替他做 `dot.hands.host.his`；不在她对话里调用时 `dot.hands.instead` |
+| | `say` | `dot.say-tool`；`dot.say.silent`；整条没发出去 `dot.say.unsent`；要说给他的话被「先读再说」拦下 `dot.owner-interrupt`；`qq_send` 发到一半他说了话 `qq.send-interrupted`（`qq_send` 不在她精简过的对话里） |
 | | `his_ok` 和被拦下时 | `dot.gates.ok-tool` `.ok` `.ok.refused`；被拦下时的工具结果 `dot.gates.forbid` `.him` `.ask` `.asked.her` `.refuse` `.shell` |
 | | `later`（自己的时间里留「下次」） | `interlude.later-tool` `.later.ok` `.later.used` `.later.night` `.later.not-own` |
-| | 不是她的工具 / 绕圈 | `dot.lean.not-hers` / `dot.loop-stopped` |
+| | 不是她的工具 / 写了不是她的文件 / 绕圈 | `dot.lean.not-hers` / `dot.write.not-hers` / `dot.loop-stopped` |
 | 她的手（一件事一个会话） | 系统提示词、交给它的事 | `dot.hands.system`；手机的操作说明 `phone.device` `phone.device.number` `phone.stickers`（没有手的时候任何会话都拿这份，带 `phone.device.wake` / `.no-wake`）；事情前面那句「在哪做」`dot.hands.where.phone` `.where.computer` `.where.web` `.where.host`；接着上一件 `dot.hands.after`；要打的原话 `dot.hands.words` |
 | | 手自己的工具 | `dot.hands.ask-tool`（问她）`dot.hands.done-tool`（收尾）`dot.hands.wait-tool`（等），以及它们的结果 `dot.hands.asked` `.done` `.done-missing` `.done.unsaid` `.done.unsaid-awaiting` `.wait.met` `.wait.timeout` `.wait.waited` |
 | | 代码看到的事，跟在那一步的结果后面 | 同一个错 `dot.hands.same-error`、同一个屏幕 `.same-screen`、打了她没给的字 `.own-words`、她给的话被检查表退回 `.reply-check`；手艺簿 `dot.howto.given` |
 | | 停下要他点头时记的那句 | `dot.gates.him.q` `.ask.q` `.spend.q` |
-| 说话（「说」那次单独的调用） | 照对话说 | `dot.say.dialogue` `.dialogue.unprompted` `.end` `.end.unprompted` `.end.where` `.lead` `.lead.pick` `.about` `.fact` `.fact.running` `.fact.none` `.instead` `.faces` `.stickers` `.stickers.none` |
-| | 照事情簿说 | `dot.say.report` `.report.his` `.report.may` `.report.about` `.report.unprompted`；事情簿写成的平白句子 `dot.plain.*`（刚交出去那件事的说法 `dot.plain.opened.sayings`，一行一个） |
+| 说话（「说」那次单独的调用） | 照对话说 | `dot.say.dialogue` `.dialogue.unprompted` `.end` `.end.unprompted` `.end.where` `.lead` `.about` `.fact` `.fact.running` `.fact.none` `.instead` `.faces` `.stickers` `.stickers.none`；以前怎么回的 `dot.say.past`；卡里没有讲说话的那一节时接在后面的 `dot.say.style` |
+| | 照事情簿说 | `dot.say.report` `.report.his` `.report.may` `.report.about` `.report.unprompted`；事情簿写成的平白句子 `dot.plain.*` |
 | | 退回的理由 | `dot.reply-check` `.phrases` `.stage`（要说出去的话里有 `persona.checks.txt` 列的说法或括号动作） |
 | 插件以自己的名义发给他 | 这一轮出错 / 他的话没接到 | `dot.turn-failed` / `dot.turn-lost` |
 | | 模型额度用完 / 登录或 key 用不了 | `dot.account.quota` / `dot.account.auth`；提供方给了恢复时间时附 `dot.account.until` |
 | | 插件文件在运行中被换 | `dot.drift` |
+| | 对话太长、交接没换成 / 换出来的也装不下 | `dot.turn-overflow` / `dot.turn-overflow.again` |
+| | 人设卡里认不出讲说话的那一节 | `dot.card.no-voice` |
 | 独立模型调用 | 整理记忆（还没了的事、人物） | `memory.extract`（规则，放在最前面）`memory.extract.input`（认识的人在还没了的事前面：前者少变，后者几乎每次都变）`memory.extract.things`（事情簿那一段的标题和状态的说法） |
 | | 事实条 | `memory.facts.write` `memory.facts.pick` |
 | | 每天一次：日记和关于他 / 她自己 | `memory.daily`（固定的说明在前，日子和记录在最后）`memory.daily.bank`（每栏的标题；`owner.full` / `self.full` 是这一栏满了（剩下不到 60 字）时的标题；`off` 是和别的记忆插件共存时那一行） |
@@ -64,4 +66,4 @@
 
 ## 人设（Canon）
 
-`~/dot/interlude/canon.json` 不是提示词文件，但页面上「系统提示词」组第一项就是它：名字、角色设定、关系、回复规则、黑名单、对话范例各一个框，保存直接写回 canon.json（每天第一次保存前自动备份成 `canon.json.bak-YYYYMMDD`），她下一轮就用新的。
+`~/dot/interlude/canon.json` 不是提示词文件，但页面上「系统提示词」组第一项就是它：名字、角色设定、关系、回复规则、黑名单、对话范例各一个框，保存直接写回 canon.json（每天第一次保存前自动备份成 `canon.json.bak-YYYYMMDD`）。她读的是由它生成的 `~/dot/persona.md`：下次启动 dsh 时，卡没被手改过才按新的 canon.json 重新生成（`src/persona/card.js` `syncCard`）；卡改过的，直接改 `persona.md`。
