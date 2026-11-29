@@ -28,8 +28,8 @@ export function dotCommand({ stop, owed = () => 'owed is not available', close =
   };
   return {
     name: 'dot',
-    description: 'dot status; "doctor" checks this machine for her phone and computer (virtualization, disk, memory, ports, downloads); "test" sends a test message to your IM; "memory" / "people" show what she remembers; "prompts" opens the prompt and persona editor page; "howto" shows what she has learned in each app and how many steps it takes her ("howto <app>" her notes for it); "replay <file|latest> [n]" sends a kept request of her conversation again n times and only writes down what came back (dot.replayKeep)',
-    input: { hint: '[stop | owed | close <id> [why] | doctor | test | howto [<app>] | nightcheck [apply] | voicetest <file|regression> [n] | replay <file|latest> [n] | prompts [stop | rebase <id> [--reset]] | memory [now|diary|handoff|recall [backend|key|model|rerank|mirror|rebuild|test]] | people [approve|drop <id> | forget <name>]]' },
+    description: 'dot status; "doctor" checks this machine for her phone and computer (virtualization, disk, memory, ports, downloads); "test" sends a test message to your IM; "memory" / "people" show what she remembers; "prompts" opens the prompt and persona editor page; "howto" shows what she has learned in each app and how many steps it takes her ("howto <app>" her notes for it; "howto trial" the with/without reading, dot.howtoTrial); "replay <file|latest> [n]" sends a kept request of her conversation again n times and only writes down what came back (dot.replayKeep)',
+    input: { hint: '[stop | owed | close <id> [why] | doctor | test | howto [<app> | trial] | nightcheck [apply] | voicetest <file|regression> [n] | replay <file|latest> [n] | prompts [stop | rebase <id> [--reset]] | memory [now|diary|handoff|recall [backend|key|model|rerank|mirror|rebuild|test]] | people [approve|drop <id> | forget <name>]]' },
     handler: async ({ rawInput }) => {
       const arg = String(rawInput ?? '').trim();
       if (arg === 'stop') return ok(stop());
@@ -39,6 +39,8 @@ export function dotCommand({ stop, owed = () => 'owed is not available', close =
       if (cl) return ok(close(cl[1], cl[2] ?? ''));
       // /dot memory … and /dot people … belong to dsh-dot/memory.
       if (/^(memory|people)\b/.test(arg)) { const mem = memory(); return ok(mem ? await mem.command(arg) : 'dsh-dot/memory is not loaded'); }
+      // The with/without trial of the notes (dot.howtoTrial): counts and medians per arm, from the log.
+      if (arg === 'howto trial') return ok(howto.trialText());
       if (/^howto\b/.test(arg)) return ok(book(arg.slice(5).trim()));
       // The voice run again n times on inputs kept in a file, or on the regression set (examples/voice-regression.json),
       // and counted against his replies; nothing is sent.

@@ -19,12 +19,21 @@
 //            task the shortest way that was done is its shortcut, with how many times it was walked — counted by code
 //   recall   the first time her hands are in a place in a thing, its notes come along with the call's result,
 //            with how the tasks there went and their shortcuts — as reference, not instructions
+//   help     each line says whether that place's notes (`notes`) and shortcut (`shortcut`; `route` is the way walked)
+//            were given to the thing's hands: given · none (nothing to give) · review (old notes, being read over) ·
+//            withheld (the trial, below); places whose notes came along where the thing took no step of its own (the
+//            phone itself, beside an app) are in `beside`. A line without `notes` is from before this was written down.
+//   trial    (dot.howtoTrial, 11-25: test with and without before deciding whether the notes and the night's check stay)
+//            a thing is given the notes or not by a coin fixed by its id (`gives`); `/dot howto trial` reads the two arms
+//            from the log (`trialReading`). While it is on, the log is not cut, so its first days are still there to read.
 // The notes are plain files (<home>/her/howto/<place>.md): she, or he, can edit them.
 import { readJson, writeText } from '../fsstore.js';
 import { mkdirSync, readFileSync, readdirSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { wasRefused } from '../refusals.js';
 import { head } from '../cut.js';
+import { yuanText } from '../price.js';
 
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${head(t, n)}…` : t; };
 const read = (f) => { try { return readFileSync(f, 'utf8'); } catch (error) { void error; return ''; } };
@@ -93,11 +102,96 @@ export function howtoTool() {
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : 0; };
 const day = (at) => `${new Date(at).getMonth() + 1}-${new Date(at).getDate()}`;
 
-export function createHowto({ dir, minSteps = 12, maxChars = 800, keepRuns = 400, cooldownMs = 3600000, dailyReflections = 8, now = () => Date.now() } = {}) {
+// The trial's coin: one bit of a hash of the thing's id. The same thing gets the same side however often it is asked
+// (nothing kept), and neighbouring things (t41, t42) fall independently, so no rhythm of his days lines up with it.
+// What it does not separate is the night's check (nightcheck.js): it only changes notes, and without notes there is
+// nothing for it to check — "given" means the notes as the check left them, which is what is to be kept or not.
+export const gives = (thing) => (createHash('sha1').update(String(thing ?? '')).digest()[0] & 1) === 0;
+/** How much help a place's line says came, least to most: a later visit in the same thing can only raise it. */
+const HELP = { none: 0, review: 1, withheld: 2, given: 3 };
+/** Fewer runs than this in an arm and its numbers cannot be told from the other's yet: said so, not tested — he reads counts, not a verdict. */
+export const TRIAL_FEW = 10;
+const ARMS = new Set(['given', 'withheld']);
+
+/**
+ * The trial, read from the log: runs while it was on, at places that had notes then, per arm (given · withheld) — over
+ * things (all of a thing's places together: its outcome, time and cost; its steps and errors added up) and per place
+ * (that place's steps and errors, its share of the cost; the time is the whole thing's). Medians are the middle one
+ * (the upper of two). Lines from before the arm was written down, or with the trial off, are counted apart.
+ * → { things: { given, withheld }, places: [{ app, given, withheld }], outside: { old, off, none, review }, unused: [{ app, runs, withheld, review }], from, to }
+ *   each arm: { n, reached: [done, of those with an outcome], steps, errors, ms, tokens, yuan (null: none known) }
+ * @param noted the places that have notes now (a place never visited is a candidate for removal too)
+ */
+export function trialReading(lines, { noted = [] } = {}) {
+  const marked = lines.filter((r) => typeof r.notes === 'string');
+  const outside = { old: lines.length - marked.length, off: 0, none: 0, review: 0 };
+  const arms = () => ({ given: [], withheld: [] });
+  const byPlace = new Map(), byThing = new Map(), seen = new Map(); // seen: place → { runs, given, withheld, review }
+  const saw = (app, notes) => { if (notes === 'none') return; const s = seen.get(app) ?? { runs: 0, given: 0, withheld: 0, review: 0 }; s.runs++; s[notes]++; seen.set(app, s); };
+  for (const r of marked) {
+    saw(r.app, r.notes);
+    for (const [app, b] of Object.entries(r.beside ?? {})) saw(app, b?.notes);
+    if (!r.trial) { outside.off++; continue; }
+    if (r.notes === 'none' || r.notes === 'review') outside[r.notes]++;
+    const share = typeof r.share === 'number' ? r.share : 1;
+    if (ARMS.has(r.notes)) (byPlace.get(r.app) ?? byPlace.set(r.app, arms()).get(r.app))[r.notes].push({ outcome: r.outcome, steps: r.steps, errors: r.errors, ms: r.ms, tokens: (r.tokens ?? 0) * share, yuan: typeof r.yuan === 'number' ? r.yuan * share : null });
+    if (r.thing) (byThing.get(r.thing) ?? byThing.set(r.thing, []).get(r.thing)).push(r);
+  }
+  const things = arms();
+  for (const rows of byThing.values()) {
+    const helped = rows.flatMap((r) => [r.notes, ...Object.values(r.beside ?? {}).map((b) => b?.notes)]);
+    const arm = helped.includes('given') ? 'given' : helped.includes('withheld') ? 'withheld' : '';
+    if (!arm) continue;
+    const [r] = rows;
+    things[arm].push({ outcome: r.outcome, steps: rows.reduce((n, x) => n + x.steps, 0), errors: rows.reduce((n, x) => n + x.errors, 0), ms: r.ms, tokens: r.tokens ?? 0, yuan: typeof r.yuan === 'number' ? r.yuan : null });
+  }
+  const sum = (runs) => {
+    const ended = runs.filter((x) => x.outcome), ys = runs.map((x) => x.yuan).filter((y) => typeof y === 'number');
+    return { n: runs.length, reached: [ended.filter((x) => x.outcome === 'done').length, ended.length], steps: median(runs.map((x) => x.steps)), errors: median(runs.map((x) => x.errors)), ms: median(runs.map((x) => x.ms ?? 0)), tokens: Math.round(median(runs.map((x) => x.tokens))), yuan: ys.length ? median(ys) : null };
+  };
+  const both = (a) => ({ given: sum(a.given), withheld: sum(a.withheld) });
+  for (const app of noted) if (!seen.has(app)) seen.set(app, { runs: 0, given: 0, withheld: 0, review: 0 });
+  return {
+    things: both(things),
+    places: [...byPlace].map(([app, a]) => ({ app, ...both(a) })).sort((a, b) => b.given.n + b.withheld.n - a.given.n - a.withheld.n),
+    outside,
+    unused: [...seen].filter(([, s]) => !s.given).map(([app, s]) => ({ app, runs: s.runs, withheld: s.withheld, review: s.review })).sort((a, b) => (a.app < b.app ? -1 : a.app > b.app ? 1 : 0)),
+    from: marked.length ? Math.min(...marked.map((x) => x.at)) : null, to: marked.length ? Math.max(...marked.map((x) => x.at)) : null,
+  };
+}
+
+/** The reading as he reads it: counts and medians, and where an arm is too small to say anything, that it is. */
+export function trialText(r, { on = false } = {}) {
+  const word = { given: '给了笔记', withheld: '没给（试验）' };
+  const secs = (ms) => (ms >= 60000 ? `${Math.floor(ms / 60000)} 分 ${Math.round((ms % 60000) / 1000)} 秒` : `${Math.round(ms / 1000)} 秒`);
+  const row = (a, unit = '次') => (a.n ? `${a.n} ${unit} · 做到 ${a.reached[0]}/${a.reached[1]} · 步数 ${a.steps} · 错 ${a.errors} · 用时 ${secs(a.ms)} · 花费 ${Math.round(a.tokens / 1000)}k 折算 token${a.yuan !== null ? `（${yuanText(a.yuan)}）` : ''}${a.n < TRIAL_FEW ? `（不到 ${TRIAL_FEW} ${unit}）` : ''}` : `0 ${unit}`);
+  const out = [`手艺簿有/无对照（dot.howtoTrial ${on ? '开着' : '关着'}）${r.from ? `：记录 ${day(r.from)} 到 ${day(r.to)}` : ''}；下面是中位数`];
+  const { given, withheld } = r.things;
+  if (!given.n && !withheld.n) out.push('试验开着的时候，还没有哪件事到过有笔记的地方');
+  else {
+    out.push('按件（一件事所有地方合起来）：', `  ${word.given}：${row(given, '件')}`, `  ${word.withheld}：${row(withheld, '件')}`);
+    const few = ['given', 'withheld'].filter((k) => r.things[k].n < TRIAL_FEW);
+    if (few.length) out.push(`  （${few.map((k) => word[k]).join('、')}不到 ${TRIAL_FEW} 件：现在这些数还分不出两边有没有差别）`);
+    const shown = r.places.filter((p) => p.given.n + p.withheld.n >= TRIAL_FEW), rest = r.places.length - shown.length;
+    if (shown.length) out.push('按地方（这个地方的步数、错和花费份额；用时是整件事的）：', ...shown.flatMap((p) => [`  ${p.app}`, `    ${word.given}：${row(p.given)}`, `    ${word.withheld}：${row(p.withheld)}`]));
+    if (rest) out.push(`  另有 ${rest} 处合起来不到 ${TRIAL_FEW} 次，没按地方列`);
+  }
+  const o = r.outside, apart = [o.old && `旧记录 ${o.old} 行（那时没记给没给）`, o.off && `试验没开时 ${o.off} 行`, o.none && `到的地方还没有笔记 ${o.none} 行`, o.review && `笔记在等重读 ${o.review} 行`].filter(Boolean);
+  if (apart.length) out.push(`不在对照里：${apart.join(' · ')}`);
+  if (r.unused.length) out.push(`这段记录里笔记一次也没给到手上的地方（无用功的候选）：${r.unused.map((u) => `${u.app}（${u.runs ? `到过 ${u.runs} 次${u.withheld ? `，试验没给 ${u.withheld} 次` : ''}${u.review ? `，等重读 ${u.review} 次` : ''}` : '没到过'}）`).join('、')}`);
+  return out.join('\n');
+}
+
+export function createHowto({ dir, minSteps = 12, maxChars = 800, keepRuns = 400, cooldownMs = 3600000, dailyReflections = 8, trial = false, now = () => Date.now() } = {}) {
   mkdirSync(dir, { recursive: true });
   const logFile = join(dir, '_log.jsonl');
   const runs = new Map();    // session id → Map(place → { steps, errors: [], calls: [], refused })
   const shown = new Map();   // session id → Set(places whose notes it has been given)
+  const help = new Map();    // session id → Map(place → { notes, shortcut }): what its hands were given there (HELP), for the log
+  const mark = (sessionId, app, notes, shortcut) => {
+    const m = help.get(sessionId) ?? help.set(sessionId, new Map()).get(sessionId), was = m.get(app);
+    if (!was || HELP[notes] > HELP[was.notes] || (notes === was.notes && HELP[shortcut] > HELP[was.shortcut])) m.set(app, { notes, shortcut });
+  };
   const lastReflect = new Map(); // place → when
   const lines = () => read(logFile).split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch (error) { void error; return null; } }).filter(Boolean);
   // A log from before things had outcomes said "worked" (the reflection's judgement): read once as an outcome.
@@ -172,16 +266,24 @@ export function createHowto({ dir, minSteps = 12, maxChars = 800, keepRuns = 400
       run.set(app, a);
       return app;
     },
-    /** The first time this session is in `app` and it has notes: them, and how its tasks went; else null. */
-    take(sessionId, app) {
+    /**
+     * The first time this session is in `app` and it has notes: them, and how its tasks went; else null. What was
+     * given — or why not — is marked for the log (help). With the trial on, `thing` (its ledger id) decides by the coin.
+     */
+    take(sessionId, app, { thing = '' } = {}) {
       if (!sessionId || !app) return null;
       const seen = shown.get(sessionId) ?? new Set();
-      if (seen.has(app)) return null;
+      if (seen.has(app) || help.get(sessionId)?.get(app)?.notes === 'withheld') return null; // the coin of a thing does not change
       const notes = api.notes(app);
-      if (!notes) return null; // nothing learned here yet: try again next time
+      if (!notes) { mark(sessionId, app, 'none', 'none'); return null; } // nothing learned here yet: try again next time
       const tasks = api.tasks(app), last = api.recent(app, 3).filter((r) => !r.task);
-      if (api.needsReview(app)) return null;   // old notes, not read over yet: not given as they are
+      // A shortcut is only ever given with the notes, as a line of `said` below: the last six tasks are what would be said.
+      const routed = tasks.slice(-6).some((t) => t.route);
+      if (api.needsReview(app)) { mark(sessionId, app, 'review', routed ? 'review' : 'none'); return null; }   // old notes, not read over yet: not given as they are
+      // Withheld: neither the notes nor the shortcut nor how the tasks went — nothing of the book reaches these hands here.
+      if (trial && !gives(thing)) { mark(sessionId, app, 'withheld', routed ? 'withheld' : 'none'); return null; }
       seen.add(app); shown.set(sessionId, seen);
+      mark(sessionId, app, 'given', routed ? 'given' : 'none');
       const said = [
         ...tasks.slice(-6).map((t) => `「${t.task}」做成 ${t.done}/${t.runs} 次${t.steps.length ? `，步数 ${t.steps.slice(-4).join('→')}` : ''}${t.route ? `；捷径（这样走成过 ${t.walked} 次）：${t.route.join(' → ')}` : ''}`),
         ...last.map((r) => `${day(r.at)} ${r.steps} 步${r.errors ? `、错 ${r.errors} 次` : ''}${r.outcome && r.outcome !== 'done' ? '、没做成' : ''}`),
@@ -196,12 +298,15 @@ export function createHowto({ dir, minSteps = 12, maxChars = 800, keepRuns = 400
      * { id, app, task, outcome, steps, errors, calls, tokens } for the reflection. Worth it: real errors, a run
      * that broke off, or clearly more steps than usual there (≥ minSteps and above 1.5× the median), or a first
      * long run in a place with no notes yet — and the place not reflected on within cooldownMs, and the day's cap not hit.
-     * @param end.task the thing as it was given  @param end.outcome the book's  @param end.ms, end.tokens the whole thing's
+     * @param end.task the thing as it was given  @param end.outcome the book's  @param end.ms, end.tokens, end.yuan the whole thing's
      */
-    end(sessionId, { thing = '', task = '', name = '', outcome = '', ms = 0, tokens = 0 } = {}) {
-      const run = runs.get(sessionId);
-      runs.delete(sessionId); shown.delete(sessionId);
+    end(sessionId, { thing = '', task = '', name = '', outcome = '', ms = 0, tokens = 0, yuan = null } = {}) {
+      const run = runs.get(sessionId), helped = help.get(sessionId) ?? new Map();
+      runs.delete(sessionId); shown.delete(sessionId); help.delete(sessionId);
       if (!run) return [];
+      // What each place's line says its hands were given there; places whose notes came along without a step there, on every line.
+      const beside = Object.fromEntries([...helped].filter(([p]) => !run.has(p)));
+      const given = (app) => ({ ...(helped.has(app) ? helped.get(app) : {}), ...(Object.keys(beside).length ? { beside } : {}), ...(trial ? { trial: true } : {}) });
       const out = [];
       const d = new Date(now()).toDateString();
       if (d !== today) { today = d; reflectedToday = 0; }
@@ -215,12 +320,12 @@ export function createHowto({ dir, minSteps = 12, maxChars = 800, keepRuns = 400
         const reflect = Boolean(long || broke || a.errors.length) && now() - (lastReflect.get(app) ?? 0) >= cooldownMs && reflectedToday < dailyReflections;
         // A run the notes are written from keeps its steps as they were (calls): what the notes say can be held
         // against them later (nightcheck.js) — notes with nothing on record behind them are only someone's say-so.
-        try { appendFileSync(logFile, `${JSON.stringify({ id, at: now(), ...(thing ? { thing } : {}), app, steps: a.steps, errors: a.errors.length, ...(outcome ? { outcome } : {}), ...(name ? { task: clip(noUrls(name), 12) } : {}), ...(outcome === 'done' && a.route.length && a.route.length <= ROUTE_MAX ? { route: a.route } : {}), ms: Math.round(ms), tokens: Math.round(tokens), share, ...(reflect ? { calls: a.kept ?? [] } : {}) })}\n`); } catch (error) { void error; }
+        try { appendFileSync(logFile, `${JSON.stringify({ id, at: now(), ...(thing ? { thing } : {}), app, steps: a.steps, errors: a.errors.length, ...(outcome ? { outcome } : {}), ...(name ? { task: clip(noUrls(name), 12) } : {}), ...(outcome === 'done' && a.route.length && a.route.length <= ROUTE_MAX ? { route: a.route } : {}), ms: Math.round(ms), tokens: Math.round(tokens), ...(typeof yuan === 'number' ? { yuan } : {}), share, ...given(app), ...(reflect ? { calls: a.kept ?? [] } : {}) })}\n`); } catch (error) { void error; }
         if (!reflect) continue;
         lastReflect.set(app, now()); reflectedToday++;
         out.push({ id, app, task: clip(noUrls(task), 160), ...(name ? { name: clip(noUrls(name), 12) } : {}), outcome, steps: a.steps, errors: a.errors, calls: a.calls, tokens: Math.round(tokens * share) });
       }
-      try { const all = read(logFile).split('\n').filter(Boolean); if (all.length > keepRuns) writeAtomic(logFile, `${all.slice(-keepRuns).join('\n')}\n`); } catch (error) { void error; }
+      try { const all = read(logFile).split('\n').filter(Boolean); if (!trial && all.length > keepRuns) writeAtomic(logFile, `${all.slice(-keepRuns).join('\n')}\n`); } catch (error) { void error; }
       return out;
     },
     /** What the reflection reads (the notes as they are when it starts). */
@@ -260,7 +365,10 @@ export function createHowto({ dir, minSteps = 12, maxChars = 800, keepRuns = 400
     },
     /** For the panel: each place, whether it has notes, how its tasks went. */
     summary: () => api.apps().map((app) => ({ app, notes: Boolean(api.notes(app)), tasks: api.tasks(app), last: api.recent(app, 10).map((r) => r.steps) })),
-    forget(sessionId) { runs.delete(sessionId); shown.delete(sessionId); },
+    forget(sessionId) { runs.delete(sessionId); shown.delete(sessionId); help.delete(sessionId); },
+    /** The trial as it stands (trialReading), and as he reads it (/dot howto trial). */
+    trial: () => trialReading(lines(), { noted: api.apps().filter((a) => api.notes(a)) }),
+    trialText: () => trialText(api.trial(), { on: trial }),
   };
   return api;
 }

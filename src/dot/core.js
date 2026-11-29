@@ -127,6 +127,9 @@ export const defaults = {
   howto: true,
   howtoMinSteps: 12,
   howtoMaxChars: 800,
+  // With and without (11-25: tested before it is decided whether the notes and the night's check stay): a thing is given
+  // a place's notes or not by a coin fixed by its id (howto.js gives); everything else goes on as usual. /dot howto trial reads it.
+  howtoTrial: false,
   nightcheck: true,      // when she falls asleep her notes are held against the records and amended (nightcheck.js); false: only on /dot nightcheck
   promptsPort: 7870,    // /dot prompts: the prompt and persona editor page (scripts/prompts.mjs) on 127.0.0.1
   // Liveness: a turn with no session event for turnStallMs is stalled (he is told once).

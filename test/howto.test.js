@@ -192,3 +192,97 @@ test('notes longer than the cap are kept as written, and her hands are given the
   assert.match(got.notes, /后面还有 30 字没给/);
   assert.equal(h.notes('computer'), '甲'.repeat(50));
 });
+
+test('the trial\'s coin is fixed by the thing\'s id and falls about evenly', async () => {
+  const { gives } = await import('../src/dot/howto.js');
+  const ids = Array.from({ length: 4000 }, (_, i) => `t${i + 1}`);
+  assert.ok(ids.every((id) => gives(id) === gives(id)), 'the same thing, the same side');
+  const share = ids.filter(gives).length / ids.length;
+  assert.ok(share > 0.46 && share < 0.54, `about half given (${share})`);
+  // not alternating: runs of neighbours on one side happen as they would by chance
+  assert.ok(ids.slice(0, -1).some((id, i) => gives(id) === gives(ids[i + 1])));
+});
+
+test('howto trial: a withheld thing gets nothing of a place\'s notes, shortcut or tasks; every line says what its hands were given (trial on or off); while on, the log is not cut', async () => {
+  const { gives } = await import('../src/dot/howto.js');
+  const ids = Array.from({ length: 40 }, (_, i) => `t${i + 1}`), yes = ids.filter(gives), no = ids.filter((id) => !gives(id));
+  const dir = dirOf();
+  let t = Date.now();
+  const h = createHowto({ dir, minSteps: 99, keepRuns: 2, trial: true, now: () => t });
+  writeFileSync(join(dir, 'QQ.md'), '## 教训\n- 搜索框要先点\n'); // after: a new folder has nothing to read over
+  const go = (sid, thing, { phone = false } = {}) => {
+    const got = [];
+    for (let i = 0; i < 3; i++) { h.step(sid, 'QQ', `${P}mobile_click_on_screen_at_coordinates`, { x: i, y: 1 }); for (const p of phone ? ['phone', 'QQ'] : ['QQ']) got.push(h.take(sid, p, { thing })); }
+    t += 1000;
+    h.end(sid, { thing, name: '看消息', outcome: 'done', ms: 1000, tokens: 9000, yuan: 0.01 });
+    return got.filter(Boolean);
+  };
+  go('a', yes[0]);   // a done run: QQ now has a shortcut
+  const withheld = go('b', no[0], { phone: true });
+  assert.deepEqual(withheld, [], 'withheld: nothing at all, at any step');
+  const given = go('c', yes[1]);
+  assert.equal(given.length, 1);
+  assert.match(given[0].recent, /捷径/);
+  writeFileSync(join(dir, 'phone.md'), '## 教训\n- 通知栏从最上沿拉\n');
+  const both = go('d', yes[2], { phone: true });
+  assert.deepEqual(both.map((g) => g.app), ['phone', 'QQ']);
+  const log = readFileSync(join(dir, '_log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(log.length, 4, 'the trial on: not cut to keepRuns');
+  assert.deepEqual(log.map(({ thing, notes, shortcut, beside, trial, yuan }) => [thing, notes, shortcut, beside, trial, yuan]), [
+    [yes[0], 'given', 'none', undefined, true, 0.01],
+    [no[0], 'withheld', 'withheld', { phone: { notes: 'none', shortcut: 'none' } }, true, 0.01],
+    [yes[1], 'given', 'given', undefined, true, 0.01],
+    [yes[2], 'given', 'given', { phone: { notes: 'given', shortcut: 'none' } }, true, 0.01],
+  ]);
+  // the trial off: the same thing that was withheld is given, and the line says so, with no trial mark
+  const off = createHowto({ dir: dirOf() });
+  writeFileSync(join(off.dir, 'QQ.md'), '- x\n');
+  off.step('s', 'QQ', `${P}mobile_swipe_on_screen`, {});
+  assert.ok(off.take('s', 'QQ', { thing: no[0] }));
+  off.step('s', '微信', `${P}mobile_swipe_on_screen`, {}); off.take('s', '微信', { thing: no[0] });
+  off.end('s', { thing: no[0], outcome: 'done' });
+  assert.deepEqual(readFileSync(join(off.dir, '_log.jsonl'), 'utf8').trim().split('\n').map((l) => { const { app, notes, shortcut, trial } = JSON.parse(l); return [app, notes, shortcut, trial]; }), [['QQ', 'given', 'none', undefined], ['微信', 'none', 'none', undefined]]);
+  // old notes waiting to be read over: not given, and said so
+  const rv = dirOf();
+  writeFileSync(join(rv, 'QQ.md'), '- old\n');
+  const r = createHowto({ dir: rv, trial: true });
+  r.step('s', 'QQ', `${P}mobile_swipe_on_screen`, {}); assert.equal(r.take('s', 'QQ', { thing: yes[0] }), null);
+  r.end('s', { thing: yes[0], outcome: 'done' });
+  assert.equal(JSON.parse(readFileSync(join(rv, '_log.jsonl'), 'utf8')).notes, 'review');
+});
+
+test('howto trial: the reading — per arm over things and per place, counts and medians; too few said plainly; old and off-trial lines apart; notes never given listed', async () => {
+  const { trialReading, trialText, TRIAL_FEW } = await import('../src/dot/howto.js');
+  const at = new Date(2026, 11, 1).getTime();
+  const line = (n, app, notes, { outcome = 'done', steps = 10, errors = 0, ms = 60000, tokens = 100000, yuan, share = 1, beside, trial = true } = {}) => ({ id: `r${n}`, at: at + n * 60000, thing: `t${n}`, app, steps, errors, outcome, ms, tokens, ...(yuan !== undefined ? { yuan } : {}), share, notes, shortcut: 'none', ...(beside ? { beside } : {}), ...(trial ? { trial } : {}) });
+  const lines = [
+    { id: 'old1', at, thing: 't0', app: 'QQ', steps: 30, errors: 2, outcome: 'done', ms: 1, tokens: 1, share: 1 },         // before the arm was written
+    line(1000, 'QQ', 'given', { trial: false }),                                                                            // trial off
+    ...Array.from({ length: 12 }, (_, i) => line(i + 1, 'QQ', 'given', { steps: 10 + i, errors: i % 2, tokens: 100000 + i * 1000, yuan: 0.1 })),
+    ...Array.from({ length: 11 }, (_, i) => line(i + 20, 'QQ', 'withheld', { steps: 20 + i, outcome: i < 3 ? 'failed' : 'done', ms: 120000 })),
+    line(40, '设置', 'withheld', { beside: { phone: { notes: 'withheld', shortcut: 'none' } } }),
+    { ...line(41, '微信', 'none'), thing: 't40' },                                                                         // the same thing, a place with no notes
+    line(42, '计算器', 'review'),
+  ];
+  const r = trialReading(lines, { noted: ['QQ', '设置', 'phone', '日历'] });
+  assert.deepEqual(r.things.given, { n: 12, reached: [12, 12], steps: 16, errors: 1, ms: 60000, tokens: 106000, yuan: 0.1 });
+  assert.equal(r.things.withheld.n, 12, 'eleven in QQ, and one in 设置 (its 微信 line is part of it)');
+  assert.deepEqual(r.things.withheld.reached, [9, 12]);
+  assert.equal(r.things.withheld.yuan, null, 'none known');
+  assert.deepEqual(r.places.map((p) => [p.app, p.given.n, p.withheld.n]), [['QQ', 12, 11], ['设置', 0, 1]]);
+  assert.deepEqual(r.outside, { old: 1, off: 1, none: 1, review: 1 });
+  assert.deepEqual(r.unused, [{ app: 'phone', runs: 1, withheld: 1, review: 0 }, { app: '日历', runs: 0, withheld: 0, review: 0 }, { app: '计算器', runs: 1, withheld: 0, review: 1 }, { app: '设置', runs: 1, withheld: 1, review: 0 }]);
+  const text = trialText(r, { on: true });
+  assert.match(text, /^手艺簿有\/无对照（dot\.howtoTrial 开着）：记录 12-1 到 12-1；下面是中位数\n按件/);
+  assert.match(text, /给了笔记：12 件 · 做到 12\/12 · 步数 16 · 错 1 · 用时 1 分 0 秒 · 花费 106k 折算 token（¥0.10）\n/);
+  assert.match(text, /\n  QQ\n    给了笔记：12 次 [^\n]*\n    没给（试验）：11 次 · 做到 8\/11 [^\n]*用时 2 分 0 秒/);
+  assert.match(text, /另有 1 处合起来不到 10 次/);
+  assert.match(text, /不在对照里：旧记录 1 行（那时没记给没给） · 试验没开时 1 行 · 到的地方还没有笔记 1 行 · 笔记在等重读 1 行/);
+  assert.match(text, /无用功的候选）：phone（到过 1 次，试验没给 1 次）、日历（没到过）、计算器（到过 1 次，等重读 1 次）、设置/);
+  assert.doesNotMatch(text, /分不出/, 'both arms have enough');
+  // too few: said plainly
+  const few = trialText(trialReading(lines.slice(0, 2 + TRIAL_FEW - 1).concat(lines.slice(14, 16))));
+  assert.match(few, /（给了笔记、没给（试验）不到 10 件：现在这些数还分不出两边有没有差别）/);
+  assert.match(few, /（不到 10 件）/);
+  assert.match(trialText(trialReading([lines[0]])), /试验开着的时候，还没有哪件事到过有笔记的地方\n不在对照里：旧记录 1 行/);
+});

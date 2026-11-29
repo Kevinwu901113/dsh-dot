@@ -93,12 +93,13 @@ export function createHandsWiring(dot) {
   // The phone itself: the home screen, settings, the shade, the keyboard, the system's own dialogs.
   const SYSTEM = /launcher|\.home$|^com\.android\.(systemui|settings|packageinstaller|permissioncontroller|documentsui|intentresolver)$|^com\.google\.android\.(permissioncontroller|packageinstaller|documentsui|inputmethod\..*)$|inputmethod|keyboard/i;
   const labelOf = (pkg) => (!pkg || SYSTEM.test(pkg) ? 'phone' : appLabels[pkg] ?? pkg);
-  const howto = createHowto({ dir: join(home, 'her', 'howto'), minSteps: cfg.howtoMinSteps, maxChars: cfg.howtoMaxChars });
+  const howto = createHowto({ dir: join(home, 'her', 'howto'), minSteps: cfg.howtoMinSteps, maxChars: cfg.howtoMaxChars, trial: cfg.howtoTrial });
   const howtoFor = async (exec, result) => {
     const onPhone = exec.name.startsWith(PHONE_TOOL_PREFIX) || exec.name === PHONE_TYPE_TOOL;
     if (!onPhone && !exec.name.startsWith(VM_TOOL_PREFIX)) return null;
     const s = exec.agent?.session;
-    if (!s?.id || !hands?.thingOf(s.id)) return null; // a late result of a thing that is over
+    const thing = s?.id ? hands?.thingOf(s.id) : null;
+    if (!thing) return null; // a late result of a thing that is over
     const input = exec.arguments ?? exec.input;
     let app = 'computer';
     if (onPhone) {
@@ -110,8 +111,10 @@ export function createHandsWiring(dot) {
     howto.step(s.id, app, exec.name, input, { isError: Boolean(result?.isError), error: contentText(result?.content ?? []) });
     const given = [];
     for (const place of onPhone && app !== 'phone' ? ['phone', app] : [app]) {
-      if (howto.needsReview(place)) { void reflectHowto({ review: true, app: place }); continue; }
-      const got = howto.take(s.id, place);
+      // Old notes are read over first; take() says so on the log (not given: 'review'). This is the one way the book
+      // reaches her hands — with a call's result, here — so the trial's coin (take, by the thing's id) holds for all of it.
+      if (howto.needsReview(place)) void reflectHowto({ review: true, app: place });
+      const got = howto.take(s.id, place, { thing: thing.id });
       if (!got) continue;
       audit('howto-given', { session: s.id, app: place });
       given.push(prompt('dot.howto.given', { app: placeName(place), notes: got.notes, recent: got.recent || '—' }).trim());
@@ -167,7 +170,7 @@ export function createHandsWiring(dot) {
   const learnFrom = (job) => {
     if (!cfg.howto || !job?.session) return;
     const e = dot.ledger.get(job.id);
-    for (const r of howto.end(job.session, { thing: job.id, task: job.task, name: e?.name ?? '', outcome: e?.outcome ?? '', ms: (e?.endedAt ?? Date.now()) - (e?.startedAt ?? e?.openedAt ?? Date.now()), tokens: costOf(e) })) reflectHowto(r);
+    for (const r of howto.end(job.session, { thing: job.id, task: job.task, name: e?.name ?? '', outcome: e?.outcome ?? '', ms: (e?.endedAt ?? Date.now()) - (e?.startedAt ?? e?.openedAt ?? Date.now()), tokens: costOf(e), yuan: e?.yuan ?? null })) reflectHowto(r);
   };
   // One small call per run worth learning from: what she did (her calls and short error types, not the
   // screen's text), her notes for the app, her last runs → the notes rewritten. One app at a time:

@@ -1209,3 +1209,32 @@ test('a place is not a thing to do; her own stop is hers, in his turn too (and k
   void her;
   h.stop();
 });
+
+test('the know-how trial (dot.howtoTrial): a thing the coin withholds from gets nothing of the notes with any call\'s result; the next one is given them; the log says which, and /dot howto trial reads it', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { gives } = await import('../src/dot/howto.js');
+  assert.ok(!gives('t1') && gives('t2'), 'the first two things fall one each way');
+  const h = harness({ howtoTrial: true });
+  h.services.dshPhone = { foreground: async () => 'com.max.xiaoheihe/.Main' };
+  writeFileSync(join(h.home, 'her', 'howto', '小黑盒.md'), '## 教训\n- 搜索框要先点一下\n');
+  writeFileSync(join(h.home, 'her', 'howto', 'phone.md'), '## 教训\n- 通知栏要从屏幕最上沿往下拉\n');
+  const post = (id, name, args) => h.hooks['tools/post-execute']({ callId: String(Math.random()), name, arguments: args, agent: h.agentOf(id) }, { isError: false, content: [] }, async () => ({ kind: 'accept' }));
+  const given = (r) => r.additionalContexts?.map((c) => text(c)).join('\n') ?? '';
+  const thing = async (turn, sid) => {
+    h.emit('s1', 'turn/start', { turn });
+    await h.tools.hands.execute({ device: 'phone', do: '去小黑盒搜浮游世界' }); await tick();
+    h.emit('s1', 'turn/end', { turn }); await tick(30);
+    const got = [];
+    for (const call of [['mcp__dot-phone__mobile_launch_app', { packageName: 'com.max.xiaoheihe' }], ['mcp__dot-phone__mobile_list_elements_on_screen', {}]]) got.push(given(await post(sid, ...call)));
+    await h.tools.done.execute({ summary: '搜到了。', reached: true }); await tick();
+    return got.join('\n');
+  };
+  const withheld = await thing(2, 'h1');
+  assert.doesNotMatch(withheld, /你在|搜索框|通知栏|捷径|做成/, 'nothing of the book');
+  assert.ok(!h.audit.some((e) => e.event === 'howto-given' && e.session === 'h1'));
+  assert.match(await thing(3, 'h2'), /你在这台手机[\s\S]*通知栏[\s\S]*你在小黑盒[\s\S]*搜索框要先点一下/);
+  const log = readFileSync(join(h.home, 'her', 'howto', '_log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(log.map(({ thing: t, app, notes, beside, trial }) => [t, app, notes, beside?.phone?.notes, trial]), [['t1', '小黑盒', 'withheld', 'withheld', true], ['t2', '小黑盒', 'given', 'given', true]]);
+  assert.match((await h.command('howto trial')).text, /^手艺簿有\/无对照（dot\.howtoTrial 开着）[\s\S]*给了笔记：1 件[\s\S]*没给（试验）：1 件[\s\S]*分不出/);
+  h.stop();
+});
