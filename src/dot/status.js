@@ -12,7 +12,11 @@ import { effortFor, outcomeText, statusLine as llmGateLine } from '../llm-gate.j
 import { callModel, modelOf } from '../llm-call.js';
 import { drift } from '../integrity.js';
 import { KINDS } from './gates.js';
-import { createRecorder, replay as replayKept } from './replay.js';
+import { createRecorder, replay as replayKept, sha } from './replay.js';
+import { sayingSystem } from './say.js';
+import { styleFor } from './voice.js';
+import { FAILED, caseInput, measure, table } from './voicecheck.js';
+import { buildText } from '../build.js';
 import { priceLine, routeFor, unitsYuan, yuanText } from '../price.js';
 
 const dshHome = () => process.env.DSH_HOME || join(homedir(), '.dsh');
@@ -76,25 +80,42 @@ export function createStatus(dot) {
   const { turnInfo } = turns;
   // The voice, run again on inputs kept in a file: what it says of the same facts, several times over — how often it
   // says more than the facts do is measured this way, not guessed from one message (11-24: "发了" of a thing just
-  // begun). The file: { times, cases: [{ name, text }] }; what came back is written beside it (.out.json). Nothing is sent.
-  async function voicetest(file) {
-    const f = isAbsolute(file) ? file : join(dshHome(), 'dot-replay', file);
+  // begun). The file: { times, cases }; a case is { name, text } (the input as it is), or what speak() is given —
+  // { name, shape, his, dialogue, facts, about, stickers, must, may, unprompted, past } — composed by say.js's own
+  // builders (voicecheck.js caseInput). The system is the one speak() writes with: the card, and dot.say.style after a
+  // card that does not say how she talks. A case with `want` (his accepted replies) is counted against them
+  // (voicecheck.js) and the answer is the table. `regression`: the set in examples/voice-regression.json. What came back
+  // is written beside the file (.out.json; the set's under <dsh home>/dot-replay), stamped with what made it — model,
+  // effort, build, the card's sha (as the voice reads it) and the inputs' — and the run before it is compared with.
+  // Nothing is sent, and nothing goes into her conversation, her memory or the book.
+  async function voicetest(file, times) {
+    const set = file === 'regression';
+    const f = set ? join(PACKAGE_ROOT, 'examples', 'voice-regression.json') : isAbsolute(file) ? file : join(dshHome(), 'dot-replay', file);
+    const to = set ? join(dshHome(), 'dot-replay', 'voice-regression.out.json') : `${f}.out.json`;
     const spec = JSON.parse(readFileSync(f, 'utf8'));
-    const system = String(ctx.get('dshInterlude')?.cardText?.() ?? '').trim();
+    const card = String(ctx.get('dshInterlude')?.cardText?.() ?? '').trim();
     const { sel, llm } = modelOf(ctx);
-    if (!system || !sel || !llm) return 'no card or no model';
+    if (!card || !sel || !llm) return 'no card or no model';
+    const system = sayingSystem(card, styleFor(card)); // its sha is the card's here: the say-call audit's systemSha
     const effort = cfg.sayEffort ? (await effortFor(ctx, sel, cfg.sayEffort)).effort : sel.reasoningEffort;
-    const out = [];
-    for (const k of spec.cases ?? []) {
-      const said = await Promise.all(Array.from({ length: Math.min(20, spec.times ?? 5) }, async () => {
-        const r = await callModel(ctx, { effort: k.effort || cfg.sayEffort || undefined, system: k.system || system, maxTokens: k.effort ? 4000 : cfg.sayMaxTokens, messages: [createUserMessage({ content: [{ type: 'text', text: k.text }], source: { kind: 'dsh-dot', form: 'say-test' } })] });
-        return r.ok ? r.text : `!! ${outcomeText(r.outcome)}${r.text ? `｜${r.text}` : ''}`; // cut short or nothing back is measured as that
+    const n = Math.max(1, Math.min(20, Number.parseInt(times, 10) || spec.times || 5));
+    const cases = spec.cases ?? [], out = [];
+    for (const k of cases) {
+      const text = caseInput(k);
+      const said = await Promise.all(Array.from({ length: n }, async () => {
+        const r = await callModel(ctx, { effort: k.effort || cfg.sayEffort || undefined, system: k.system || system, maxTokens: k.effort ? 4000 : cfg.sayMaxTokens, messages: [createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'dsh-dot', form: 'say-test' } })] });
+        return r.ok ? r.text : `${FAILED}${outcomeText(r.outcome)}${r.text ? `｜${r.text}` : ''}`; // cut short or nothing back is counted as that
       }));
-      out.push({ name: k.name, said });
+      out.push({ name: k.name, inputSha: sha(k.system ? `${k.system}\n${text}` : text), said, ...(k.want ? { check: measure(k, said) } : {}) });
     }
-    writeFileSync(`${f}.out.json`, `${JSON.stringify({ at: Date.now(), model: `${sel.provider}/${sel.model}`, effort: effort ?? '', out }, null, 1)}\n`);
-    audit('voicetest', { file: f, cases: out.length });
-    return `${out.length} case(s) → ${f}.out.json`;
+    let prev = null;
+    try { prev = JSON.parse(readFileSync(to, 'utf8')); } catch { /* the first run */ }
+    const run = { at: Date.now(), file: f, times: n, model: `${sel.provider}/${sel.model}`, effort: effort ?? '', build: buildText(), cardSha: sha(system), inputsSha: sha(JSON.stringify(out.map((o) => o.inputSha))), out };
+    mkdirSync(dirname(to), { recursive: true });
+    writeFileSync(to, `${JSON.stringify(run, null, 1)}\n`);
+    audit('voicetest', { file: f, cases: out.length, times: n, cardSha: run.cardSha, inputsSha: run.inputsSha });
+    if (!cases.some((k) => k.want)) return `${out.length} case(s) → ${to}`;
+    return `${table({ cases, run, prev: prev?.out ? prev : null })}\n→ ${to}`;
   }
   const replayDir = join(dshHome(), 'dot-replay', 'decide');
   /** The llm/stream observer that keeps her conversation's requests (only made with replayKeep > 0). */

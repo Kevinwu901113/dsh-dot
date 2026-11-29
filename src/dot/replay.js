@@ -29,7 +29,7 @@ export const REPLAY_MAX = 10;
 // it would be one more request of her live conversation to the adapter), or `purpose` (such requests are not kept).
 const FIELDS = ['provider', 'model', 'reasoningEffort', 'temperature', 'maxTokens', 'stop', 'system', 'messages', 'tools', 'toolHistory'];
 
-const sha = (s) => createHash('sha256').update(String(s)).digest('hex').slice(0, 12);
+export const sha = (s) => createHash('sha256').update(String(s)).digest('hex').slice(0, 12);
 
 /** The system text of a request: its `system`, then the leading system-role messages (how the agent loop sends it). */
 export function systemOf(req) {

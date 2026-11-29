@@ -45,7 +45,7 @@ README 讲她是谁、怎么装；这里是装好以后查的东西：组件、�
 ## 命令
 
 ```text
-/dot [stop|doctor|test|howto [<app>]|nightcheck [apply]|replay <文件|latest> [次数]|voicetest <文件>|prompts [stop|rebase <id> [--reset]]]
+/dot [stop|doctor|test|howto [<app>]|nightcheck [apply]|replay <文件|latest> [次数]|voicetest <文件|regression> [次数]|prompts [stop|rebase <id> [--reset]]]
 /dot memory [now|diary|handoff|recall …]
 /dot people [approve <id>|merge <a> <b>|forget <名字>]
 /interlude [preset <code>|canon|doings|feedback [#id] <一句话>|free]
@@ -63,6 +63,33 @@ README 讲她是谁、怎么装；这里是装好以后查的东西：组件、�
 
 - **人设**：`~/dot/persona.md`，按 `## ` 标题分段；哪段给拿主意的读、哪段给说话的读，写在 `~/dot/persona/parts.json`。`/interlude preset <分享码>` 从 [typ0.space](https://typ0.space) 导入社区预设生成它。
 - **提示词**：在 dsh 里发 `/dot prompts`，回一个本机网址（默认 http://127.0.0.1:7870/），打开就能改；`/dot prompts stop` 关掉。她收到的每段话都是 `src/prompts/` 里的纯文本，页面保存到 `~/dot/prompts/` 覆盖内置版本。开发时在仓库里 `npm run prompts` 也行，见 [prompts.md](prompts.md)。
+
+## 改完量一下：说话的回归集
+
+改了人设卡或 `dot.say.*` 提示词以后，在 dsh 里发：
+
+```text
+/dot voicetest regression [次数]
+```
+
+它把 `examples/voice-regression.json` 里的每个场景交给替她说话的那次调用各跑若干次（默认 5，最多 20），只记不发：不进她的对话、记忆和事情簿。花的是 次数 × 场景数 次小调用（现在 9 个场景，默认 45 次），和平时替她说一句话的那种调用一样（`dot.sayEffort`、`dot.sayMaxTokens`）。用的是你此刻装着的人设卡（`~/dot/persona.md`；卡里没有讲说话的一节时，后面接 `dot.say.style`，和平时一样）。每个场景交给模型的那段话由 `say.js` 自己拼（和她平时说话时同一个函数），提示词一改，这里的输入跟着变。
+
+回来的是一张表，一个场景一行：
+
+```text
+开机 「醒啦」 chars 9/2 · over 100% · ask 100% · silent 0% · pic 0%/ref no · msgs 2 · same 0% · FAIL
+```
+
+- `「…」`：你认可的回复（几个都列出来）。
+- `chars 9/2`：她这几次发出去的字数的中位数 / 你那几句里最长的一句的字数（表情包、小表情和 `[不回]` 不算字）。
+- `over`：比你最长那句长出 max(2 倍, 多 6 个字) 的次数占比——「过于回复」。
+- `ask`：最后一句是问句（？/? 结尾，或「吗」结尾）的占比——「经典句末反问」；你认可的回复本身就是问句时不算，记 `—`。
+- `silent`：`[不回]` 的占比；`pic`：带了图的占比，后面是你那句有没有图；`msgs`：发了几条的中位数；`same`：去掉标点、语气词后和你某一句一字不差的占比（只看看，不算过不过）。
+- `over` 和 `ask` 都不超过 20% 算过（`src/dot/voicecheck.js` 开头的两个数，先这么定）。调用失败（截断、空回）单独记 `failed`，不进上面的数。
+- 没过的场景下面各列两次她的原话；最后一行是总数。上一次跑过同一套时，再列每个场景前后的变化，并说两次之间换了什么：人设卡（她读到的系统提示词的 sha，和审计 `say-call` 里的 `systemSha` 是同一个）、输入（各场景拼出来的那段话的 sha）、版本、模型和 effort。
+- 数都是代码数的，没有让模型打分。合不合语境、表情包配不配，代码看不出来，要看原话：结果在 `~/.dsh/dot-replay/voice-regression.out.json`。
+
+加一个场景：照着 `voice-regression.json` 里的写，另存一份放到 `~/.dsh/dot-replay/` 下，发 `/dot voicetest <文件名> [次数]`（结果在旁边的 `.out.json`）。一个场景是她平时说话那次调用拿到的东西：`shape` 是 `reply`（回他的话：`dialogue` 之前的几句、`his` 他这句、`facts`、`about`、`stickers`、`unprompted` 她先开口）、`report`（事情簿的汇报：`his`、`must`、`may`）或 `lead`（刚交给手的事：`his`）；`facts`、`must` 里的一句可以写成提示词 id，如 `{"prompt": "dot.say.fact.none"}`；`want` 是你认可的每一种回复，照她写的样子写（图写成 `[表情包 sticker:编号]`，编号要在 `stickers` 里）；输入是我们替你写的标 `"wording": "ours"`。只有 `{ name, text }` 的旧文件照旧能跑。
 
 ## 数据都在哪
 

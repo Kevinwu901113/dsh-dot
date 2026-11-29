@@ -17,6 +17,9 @@ import { nameOf, titleOf } from './things.js';
 import { atHisWindow, forHim, heSpoke, overQq } from './turns.js';
 import { reachText, voiceHow } from './text.js';
 
+/** What goes after her card in the call that writes her words: nothing when the card says how she talks, else the plugin's few lines on it (dot.say.style). */
+export const styleFor = (card) => (saysHowToTalk(card) ? '' : prompt('dot.say.style'));
+
 /**
  * @param dot  the plugin's parts (core.js apply): ctx, cfg, audit, logger, store, im, sessions, things, turns;
  *             read when used: ledger, arrive (hisUnread)
@@ -143,7 +146,7 @@ export function createVoice(dot) {
         const talks = saysHowToTalk(card);
         if (card && !talks && !noVoiceTold) { noVoiceTold = true; audit('card-no-voice'); void im.send(prompt('dot.card.no-voice').trim(), 'plain'); }
         if (talks) noVoiceTold = false;
-        return talks ? '' : prompt('dot.say.style');
+        return styleFor(card);
       } catch { return ''; }
     },
     // How she answered him before on the same kind of thing (memory.js sayings): dot.sayPast of them, 0 = none.

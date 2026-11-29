@@ -157,6 +157,9 @@ export function leadInput({ his = '', about = '', stickers = null } = {}) {
   return parts.map((p) => p.trim()).join('\n\n');
 }
 
+/** The system of the call that writes her words: her card — how she talks is its 怎么说话 part — and, for a card without one, the plugin's few lines on it after it (voice.js styleFor). */
+export const sayingSystem = (card, style = '') => { const own = String(card ?? '').trim(), extra = String(style ?? '').trim(); return extra ? `${own}\n\n${extra}` : own; };
+
 /**
  * @param {object} deps
  * @param {() => string} deps.card - her card, as she reads it ('' = none: nothing can be said)
@@ -194,9 +197,7 @@ export function createSay({ card, call, recent, stickers, check, unread = () => 
   async function write(input, { has, pictures, pre = (t) => t }) {
     const own = String(card() ?? '').trim();
     if (!own) throw new Error('no persona card');
-    // How she talks is her card's (its 怎么说话 part). A card without one gets the plugin's few lines on it, after it.
-    const extra = typeof style === 'function' ? String(style() ?? '').trim() : String(style ?? '').trim();
-    const system = extra ? `${own}\n\n${extra}` : own;
+    const system = sayingSystem(own, typeof style === 'function' ? style() : style);
     let out = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       const parsed = tidy(parseSaid(pre(await wrote(system, input)), { has, pictures }));

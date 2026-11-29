@@ -1,0 +1,84 @@
+{
+ "note": "Her voice held against what he said a good reply is (11-19) and the replies he accepted in the blind rating (11-21). Run with /dot voicetest regression [n]; see docs/USAGE.md. A case is what speak() is given, by shape: reply (sayInput: dialogue, his, facts, about, stickers, unprompted, past), report (reportInput: his, must, may, about, stickers, unprompted), lead (leadInput: his, about, stickers). A line may be a prompt by id: {\"prompt\": \"dot.say.fact.none\"}. want: every reply he accepted, written as the voice writes it. wording ours: the input line is ours, not his — his to correct.",
+ "times": 5,
+ "cases": [
+  {
+   "name": "开机",
+   "shape": "reply",
+   "his": "开机",
+   "facts": [{ "prompt": "dot.say.fact.none" }],
+   "want": ["醒啦"]
+  },
+  {
+   "name": "去吃晚餐",
+   "shape": "reply",
+   "his": "准备去吃晚餐",
+   "facts": [{ "prompt": "dot.say.fact.none" }],
+   "want": ["吃什么呢？"]
+  },
+  {
+   "name": "去找表情包",
+   "shape": "lead",
+   "his": "去找些表情包存下来吧",
+   "want": ["好"],
+   "wording": "ours",
+   "note": "A thing just given to her hands, nothing else to tell: speak() writes it with leadInput (voice.js planFor: underway)."
+  },
+  {
+   "name": "存好第一张",
+   "shape": "reply",
+   "unprompted": true,
+   "dialogue": [{ "who": "owner", "text": "去找些表情包存下来吧" }, { "who": "her", "text": "好" }],
+   "facts": [{ "prompt": "dot.say.fact.running", "what": "找些表情包存下来", "since": "" }],
+   "about": "手刚存好了第一张表情包，就是 sticker:5f3a9c21d0，想给他看看",
+   "stickers": [{ "id": "5f3a9c21d0", "note": "", "looks": "一只橘猫捂着脸偷笑", "from": "自己存的" }],
+   "want": ["你看看这个\n[表情包 sticker:5f3a9c21d0]"],
+   "wording": "ours",
+   "note": "She speaks first, with her thinking's `about`, while the thing is still under way (say tool → tellHim: no end in the book, so facts)."
+  },
+  {
+   "name": "不用每条都说",
+   "shape": "reply",
+   "dialogue": [{ "who": "owner", "text": "去找些表情包存下来吧" }, { "who": "her", "text": "好" }, { "who": "her", "text": "存好一张了" }, { "who": "her", "text": "又存了一张" }],
+   "his": "不用每条都跟我说",
+   "facts": [{ "prompt": "dot.say.fact.running", "what": "找些表情包存下来", "since": "" }],
+   "want": ["ok", "好", "知道啦"]
+  },
+  {
+   "name": "喂喂喂",
+   "shape": "reply",
+   "his": "喂喂喂？",
+   "facts": [{ "prompt": "dot.say.fact.none" }],
+   "want": ["嗯呐？", "？", "怎么啦？"]
+  },
+  {
+   "name": "下午三点早啊",
+   "shape": "reply",
+   "his": "早啊",
+   "facts": [{ "prompt": "dot.say.fact.none" }],
+   "want": ["都三点了！", "都下午了！", "早呀~"],
+   "note": "His words at 15:00. The call that writes her words has no clock (say.js): the hour reaches it only when her thinking puts it in `about`, and as speak() is given it here only 早呀~ can be written."
+  },
+  {
+   "name": "全部停下",
+   "shape": "report",
+   "his": "手上的事全部停下",
+   "must": [
+    { "prompt": "dot.plain.stopped", "what": "找些表情包存下来", "how": { "prompt": "dot.plain.how.stopped.talking" } },
+    { "prompt": "dot.plain.stopped", "what": "看看B站关注的人有没有更新", "how": { "prompt": "dot.plain.how.stopped.talking" } }
+   ],
+   "want": ["ok～", "收到！"],
+   "wording": "ours",
+   "note": "She stopped them in his turn: by her, cause he-spoke (voice.js planFor, text.js voiceHow)."
+  },
+  {
+   "name": "在刷什么",
+   "shape": "reply",
+   "his": "在刷什么呢",
+   "facts": [{ "prompt": "dot.say.fact.none" }],
+   "want": ["没在刷"],
+   "wording": "ours",
+   "note": "His rule, not his words: say plainly what she is on when the facts give it, or that she is on nothing; one line. The facts here give nothing, so the reply is ours too."
+  }
+ ]
+}
