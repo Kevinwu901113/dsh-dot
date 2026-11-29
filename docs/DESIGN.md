@@ -1066,3 +1066,11 @@ Kevin："感觉现在很难给他长任务。他很容易直接结束然后就�
 - **不给什么**：对话各行不带时间戳；照事情簿说的（`reportInput`、`leadInput`）和手替她打在别处的字不带。
 - **为什么是这个样子**（看过别人的做法之后，出处在当天的调研里）：和她结构最像的 MaiBot（规划和回复分开）在回复那一侧给当前时间，也给逐条时间戳；AstrBot、chatluna-character、Letta、Kirara 都给一行当前时间，没找到这一行本身出毛病的记录。逐条时间戳有三样有据的毛病——模型照抄戳的格式（AIRI 因此只给对方的消息打戳）、戳里没日期时说错时间（AstrBot #10859）、让模型自己算间隔算不准（SillyTavern #5956）——所以间隔由代码算好，行上不打戳。让模型自己从钟点判断上午下午也有出错的报道，所以时段词由代码给（这一条没有先例，是推论）。
 - **没有数的**：「每句都提时间」外面没有任何直接的观察。回归集的每个聊天场景都带了时刻（`now`、`quietMinutes`）；对照是同一份去掉时刻的场景。看两样：「下午三点早啊」答到点上的比例，其余场景的超长和句末反问有没有变差。变差就撤。
+
+## 11-29 夜：装进 profile 的包不带宿主的包（0.26.5-dev.3）
+
+他按我给的 `npm install <tgz>` 把 dev 包装进 `~/.dsh/profiles/desktop`，DSH 起不来了：`2 required plugins did not activate`，`sessions`、`agents`、`tools`、`systemPrompt`、`sessionProjections` 都没有提供者。崩溃日志里九个核心包（`dsh-session`、`dsh-agent`、`dsh-tools`、`dsh-system-prompt`、`dsh-session-projection`、`dsh-sandbox-policy`、`dsh-user-approval`、`dsh-subprocess-local`、`dsh-llm`）是 0.2.0-rc.2，其余都是宿主的 0.2.2-rc.5。
+
+- **根子**：dsh 的四个包是这个插件的 peer（宿主自带）。npm 7 起会自动装 peer；范围写的是 `>=0.2.0-rc.2`，而带预发布号的范围只匹配同一个版本号下的预发布，所以装进 profile 的是 0.2.0-rc.2 和它带的一串，挡在宿主自己的前面。`dsh plugin add` 不这样装，所以从市场装的人没事；临时目录里复现过：普通安装多出 27 个 `@deepseek-ai/*`，`--legacy-peer-deps` 重装后移走 45 个包、一个不剩。
+- **改法**：`package.json` 里四个 peer 标成可选（`peerDependenciesMeta`）——声明还在，npm 不再自己去装；复现过，普通安装后 profile 里没有 `@deepseek-ai/*`。测试和 CI 本来就是显式装它们的。`npm run pack` 结束时打印装进 profile 的命令（带 `--legacy-peer-deps`，给这之前打的包用）。
+- **没改的**：范围本身（`>=0.2.0-rc.2`）匹配不到 0.2.2-rc.5，作为声明是不准的；改它要先弄清 DSH 市场和 `dsh plugin add` 读不读这个范围，没读源码之前不动。

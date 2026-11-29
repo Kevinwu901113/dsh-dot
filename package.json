@@ -1,6 +1,6 @@
 {
   "name": "dsh-dot-life",
-  "version": "0.26.5-dev.2",
+  "version": "0.26.5-dev.3",
   "description": "dot — a character with a persona and a memory who lives her own days, for DeepSeek Harness (dsh): she decides, her hands do things on her own Android phone, an optional microVM computer, the web and this machine (one thing a place, several places at once), and what she says is written from her persona card alone. Her own QQ, a ledger of things kept by code, what needs your yes asked in her words. Lives next to qq-bridge.",
   "type": "module",
   "license": "MIT",
@@ -83,6 +83,20 @@
     "@deepseek-ai/dsh-subprocess-local": ">=0.2.0-rc.2",
     "@deepseek-ai/dsh-llm": ">=0.2.0-rc.2",
     "@deepseek-ai/dsh-mcp-client": ">=0.2.0-rc.2"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-subprocess": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-subprocess-local": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-llm": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-mcp-client": {
+      "optional": true
+    }
   },
   "dependencies": {
     "microsandbox": "0.7.8",
