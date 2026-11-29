@@ -4,10 +4,10 @@
 //   { "_default": { "password": "…", "at": "YYYY-MM-DD" }, "<app>": { "login", "password", "note", "at" } }
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { randomInt } from 'node:crypto';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { dshHome } from '../settings.js';
 
-export const accountsFile = () => join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'dsh-dot-accounts.json');
+export const accountsFile = () => join(dshHome(), 'dsh-dot-accounts.json');
 
 // No 0/O/o, 1/l/I: she reads it off a screen and types it on a phone keyboard.
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';

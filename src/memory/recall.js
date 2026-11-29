@@ -31,7 +31,6 @@
 import { spawn } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { estimateTokens, rejectReason, search } from './store.js';
@@ -39,6 +38,7 @@ import { annotate, dayHeading } from './when.js';
 import { dayMark } from '../clock.js';
 import { prompt } from '../prompts.js';
 import { head } from '../cut.js';
+import { dshHome } from '../settings.js';
 
 export const BACKENDS = ['local', 'siliconflow', 'dashscope', 'off'];
 const MODELS = {
@@ -133,7 +133,6 @@ export function createBm25({ k1 = 1.2, b = 0.75 } = {}) {
   };
 }
 
-const dshHome = () => process.env.DSH_HOME || join(homedir(), '.dsh');
 export const settingsFile = () => join(dshHome(), 'dsh-memory.json');
 const readSettings = () => { try { return existsSync(settingsFile()) ? JSON.parse(readFileSync(settingsFile(), 'utf8')) : {}; } catch { return {}; } };
 // Holds API keys: owner-only, like dsh-qq.json.

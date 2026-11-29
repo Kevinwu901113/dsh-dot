@@ -7,7 +7,6 @@
 // approval/request, tools/post-execute, the device sections of system-prompt/assemble, and the gates of tools/pre-execute.
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
-import { homedir } from 'node:os';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { deny } from '../refusals.js';
 import { HANDS_ASK_TOOL, HANDS_DONE_TOOL, SAY_TOOL, PHONE_TOOL_PREFIX, PHONE_TYPE_TOOL, PHONE_ZOOM_TOOL, VM_TOOL_PREFIX, isHerTool, HANDS_PRESETS, handsPlaceOf, HANDS_WAIT_TOOL, PHONE_LOOK_TOOLS } from '../tool-prefixes.js';
@@ -27,12 +26,12 @@ import { head } from '../cut.js';
 import { screenLines } from '../phone/typing.js';
 import { costOf, sameName, titleOf } from './things.js';
 import { charge, routeFor } from '../price.js';
+import { dshHome } from '../settings.js';
 import { shortTool } from './turns.js';
 import { handsStatus, ownWords, replyCheckText, spokenOf, isOwnerTarget, loopKey, conversationTitle, contentText, ownerInterruptText } from './text.js';
 
 /** Calls that look or scroll: the same call again is how one reads a changing screen, not a loop. */
 export const LOOP_EXEMPT = /(?:mobile_list_elements_on_screen|mobile_take_screenshot|mobile_get_screen_size|mobile_get_orientation|mobile_list_apps|mobile_list_available_devices|mobile_swipe_on_screen|mobile_press_button|browser_snapshot|browser_take_screenshot|browser_scroll|screenshot)$/;
-const dshHome = () => process.env.DSH_HOME || join(homedir(), '.dsh');
 
 /**
  * @param dot  the plugin's parts (core.js apply): ctx, cfg, audit, logger, store, phone, computer, home, sessions,

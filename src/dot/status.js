@@ -4,7 +4,6 @@
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { get as httpGet } from 'node:http';
-import { homedir } from 'node:os';
 import { join, isAbsolute, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
@@ -18,8 +17,8 @@ import { styleFor } from './voice.js';
 import { FAILED, caseInput, measure, table } from './voicecheck.js';
 import { buildText } from '../build.js';
 import { priceLine, routeFor, unitsYuan, yuanText } from '../price.js';
+import { dshHome } from '../settings.js';
 
-const dshHome = () => process.env.DSH_HOME || join(homedir(), '.dsh');
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const answers = (url) => new Promise((r) => {
   const q = httpGet(url, { agent: false, timeout: 1000 }, (res) => { res.resume(); r(res.statusCode === 200); });

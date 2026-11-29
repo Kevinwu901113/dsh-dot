@@ -10,7 +10,7 @@ import { KEYBOARD, createTyping, dumpUi, itemsFromElements, screenLines } from '
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { spawn, execFile } from 'node:child_process';
 import { chmodSync, closeSync, readdirSync, createWriteStream, existsSync, openSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
-import { homedir, platform, arch as osArch } from 'node:os';
+import { platform, arch as osArch } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -22,7 +22,7 @@ import { systemProxyEnv } from '../computer/backends/proxy.js';
 import { mountLiveView, LIVE_VIEW_PATH, pictureType } from './live-view.js';
 import { localUrl, publicUrlOf } from '../web-auth.js';
 import { createShadeWatch, createPolicy, parseShade } from './notifications.js';
-import { fileError, sectionOf, setValues, writeSections } from '../settings.js';
+import { dshHome, fileError, sectionOf, setValues, writeSections } from '../settings.js';
 import { doctorFor, FIXES, report as doctorReport } from '../doctor.js';
 import { prompt } from '../prompts.js';
 import { createAccounts, renderAccount } from './accounts.js';
@@ -92,7 +92,6 @@ const REPO = 'https://dl.google.com/android/repository';
 const LICENSE_URL = 'https://developer.android.com/studio/terms';
 const CHANNELS = { stable: 'channel-0', beta: 'channel-1', dev: 'channel-2', canary: 'channel-3' };
 
-const dshHome = () => process.env.DSH_HOME || join(homedir(), '.dsh');
 export const settingsFile = () => join(dshHome(), 'dsh-phone.json');
 export const auditFile = () => join(dshHome(), 'dsh-phone-audit.jsonl');
 

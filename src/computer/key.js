@@ -6,15 +6,12 @@
 // proxy, the QQ bridge) attaches it; nothing else on the machine can.
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { dshHome } from '../settings.js';
 
 /** Header the image documents for the key; it leaves `Authorization` free for the proxied service. */
 export const KEY_HEADER = 'X-AIO-API-Key';
 
-function dshHome() {
-  return process.env.DSH_HOME || join(homedir(), '.dsh');
-}
 
 export const keyFile = () => join(dshHome(), 'dsh-computer.key');
 

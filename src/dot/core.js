@@ -32,7 +32,7 @@ import { watchBudget } from './budget.js';
 import { createSleep } from './sleep.js';
 import { createCheckup } from './checkup.js';
 import { dotCommand } from './command.js';
-import { sectionOf, setValues } from '../settings.js';
+import { dshHome, sectionOf, setValues } from '../settings.js';
 import { installLlmGate } from '../llm-gate.js';
 import { configure as configurePrompts, prompt } from '../prompts.js';
 import { runPendingReset } from '../reset.js';
@@ -172,7 +172,6 @@ export function setupText(phoneStatus, computerStatus) {
   return lines.length ? prompt('dot.setup', { devices: lines.join('\n') }) : '';
 }
 
-const dshHome = () => process.env.DSH_HOME || join(homedir(), '.dsh');
 
 
 

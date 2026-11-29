@@ -13,13 +13,12 @@
 // gated by qqToolGate; it reaches SnowLuma through a second gateway location, /dsh-dot/onebot/.
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, statSync, rmSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { createAudit } from '../computer/audit.js';
 import { QQ_SERVER, QQ_TOOL_PREFIX } from '../tool-prefixes.js';
 import { createStickers, isSticker, STICKER_MAX_BYTES } from './stickers.js';
 import { createStickerSync } from './sticker-sync.js';
-import { sectionOf, setValues } from '../settings.js';
+import { dshHome, sectionOf, setValues } from '../settings.js';
 import { background, installLlmGate, workEffort } from '../llm-gate.js';
 import { prompt } from '../prompts.js';
 import { runPendingReset } from '../reset.js';
@@ -74,7 +73,6 @@ export const defaults = {
   requestTimeoutMs: 15000,
 };
 
-const dshHome = () => process.env.DSH_HOME || join(homedir(), '.dsh');
 export const settingsFile = () => join(dshHome(), 'dsh-qq.json');
 export const auditFile = () => join(dshHome(), 'dsh-qq-audit.jsonl');
 export function readSettingsFile() { try { return existsSync(settingsFile()) ? JSON.parse(readFileSync(settingsFile(), 'utf8')) : {}; } catch { return {}; } }

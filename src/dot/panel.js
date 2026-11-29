@@ -10,6 +10,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { overrideNotes } from '../prompts.js';
+import { dshHome as dshHomeOf } from '../settings.js';
 import { rejectUnlessOwner } from '../web-auth.js';
 import { createActivity, DEFAULT_SCENES } from './activity.js';
 
@@ -18,7 +19,7 @@ export const PANEL_PATH = '/dsh-dot/panel'; // the phone's live view is /dsh-dot
 // One reader per (DSH_HOME, home): it caches each file's parsed tail until the file changes.
 const readers = new Map();
 function activityOf(dot, opts = {}) {
-  const dshHome = process.env.DSH_HOME || join(homedir(), '.dsh');
+  const dshHome = dshHomeOf();
   const home = dot?.home || join(homedir(), 'dot');
   const key = `${dshHome}\0${home}`;
   if (!readers.has(key)) readers.set(key, createActivity({ dshHome, home }));

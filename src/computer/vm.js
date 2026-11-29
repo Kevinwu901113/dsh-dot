@@ -14,7 +14,7 @@ import { createAudit } from './audit.js';
 import { computerApiKey, keyHeaders, KEY_HEADER } from './key.js';
 import { mountComputerView, LIVE_VIEW_PAGE } from './live-view.js';
 import { localUrl, publicUrlOf } from '../web-auth.js';
-import { sectionOf, setValues, writeSections } from '../settings.js';
+import { dshHome, sectionOf, setValues, writeSections } from '../settings.js';
 
 export const name = 'dot-computer';
 
@@ -58,9 +58,6 @@ export const defaults = {
 
 const PROFILE_DIR = '/home/gem/.config/browser';
 
-function dshHome() {
-  return process.env.DSH_HOME || join(homedir(), '.dsh');
-}
 
 /** Optional user settings file: $DSH_HOME/dsh-computer.json (handy for the desktop app, which has no shell env). */
 export function readSettingsFile() {
