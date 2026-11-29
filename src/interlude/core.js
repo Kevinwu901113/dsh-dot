@@ -32,6 +32,7 @@ import { inHours, lastStart, msLeftInHours } from '../hours.js';
 import { createDoings, tokensOf } from './doings.js';
 import { readCard, readChecks, syncCard } from '../persona/card.js';
 import { cardFor } from '../persona/parts.js';
+import { isImMessage } from '../dot/sessions.js';
 import { head } from '../cut.js';
 import { addYuan, charge, configure as configurePrice, noteRoute, routeFor, yuanText } from '../price.js';
 
@@ -76,9 +77,6 @@ export const defaults = {
   imTarget: '',
 };
 
-/** dsh-im tags messages it relays with an rpcId of `<channel>-<uuid>`; the desktop UI does not. */
-export const IM_RPC = /^(weixin|wechat|qq|feishu|lark|dingtalk|wecom|wework|telegram|discord|slack|whatsapp|email|office)-/i;
-export const isImMessage = (m) => IM_RPC.test(String(m?.source?.rpcId ?? ''));
 const inside = (root, p) => { const r = relative(root, p); return r === '' || (!r.startsWith('..') && !isAbsolute(r)); };
 const dayOf = (d = new Date()) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 const clip = (s, n) => (s.length > n ? `${head(s, n)}…` : s);
@@ -114,11 +112,6 @@ export function freePrompt({ budget, left, place, listing = [], context = {} }, 
   });
 }
 
-/** Text of a message content array (or string). */
-export function contentText(content) {
-  if (typeof content === 'string') return content;
-  return (Array.isArray(content) ? content : []).filter((p) => p?.type === 'text').map((p) => p.text ?? '').join('');
-}
 
 
 export { describeNow };
@@ -129,6 +122,9 @@ function readJson(file, fallback) { return readJsonKept(file, fallback).value; }
 
 // Moved to llm-call.js (it reads any model call's reply, not the interlude's); the name stays here for its importers.
 export { collectReply } from '../llm-call.js';
+// Defined once, where dot reads messages (dot/sessions.js, dot/text.js); the names stay here for this entry's importers.
+export { IM_RPC, isImMessage } from '../dot/sessions.js';
+export { contentText } from '../dot/text.js';
 
 
 /** storyDefaults → the Canon text the model sees (prompt section and interlude rounds). */

@@ -157,6 +157,18 @@ test('scope: an IM-opened session outside home is an act too (canon + context); 
   h.stop();
 });
 
+test('scope: his QQ words relayed by dot (rpcId qq-dot-…) do not make a session outside home an IM bot\'s — one isImMessage for dot and the interlude', async () => {
+  const { isImMessage } = await import('../src/interlude/core.js');
+  const { isImMessage: dots } = await import('../src/dot/core.js');
+  assert.equal(isImMessage, dots);
+  const h = harness({ reply: GOOD });
+  h.emitAs('qd', '/Users/x/elsewhere', 'user/message', { content: [], source: { kind: 'user', rpcId: 'qq-dot-abc' } });
+  assert.equal(h.canonText('qd', '/Users/x/elsewhere'), '');
+  h.emitAs('qb', '/Users/x/elsewhere', 'user/message', { content: [], source: { kind: 'user', rpcId: 'qq-1234abcd-0000' } });
+  assert.match(h.canonText('qb', '/Users/x/elsewhere'), /^# 你是 dot/);
+  h.stop();
+});
+
 test('prompt trim: dsh openers are dropped for the character\'s sessions only; canonOnly keeps canon, rules and MCP', async () => {
   const all = ['harness:identity', 'deployment:persona-prefix', 'interlude:canon', 'dot:rules', 'context:file-reference', 'tool:bash', 'mcp:vm'];
   const h = harness({ reply: GOOD });
