@@ -55,7 +55,8 @@
     "cordis.patch.yml",
     "README.md",
     "LICENSE",
-    "docs"
+    "docs",
+    "!docs/history"
   ],
   "dsh": {
     "bundle": {

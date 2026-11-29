@@ -61,7 +61,7 @@ dot 是一个在自己手机上过日子的角色：有自己的手机、账号�
 - **还欠着的**（`openOf`）：在做的；他的事结束了他还没听到的（`owedToHim`）；问他的还没答的（他下一句话读过就算答了：`askSettled`）；在等别人回的。不因条数或时间被挤掉，了结才离开。其余是历史，留最新 100 件。
 - 她每轮那几行（`things.thingsLines`，最多 `THINGS_LINES_MAX` 8 行）、「说」拿到的事实、面板，都从这里读。`/dot owed` 列欠他的，`/dot close <id> [原因]` 由他关掉。重启时没结束的一律记 `failed`（`restart`），告诉她一次。
 
-**手艺簿**（`dot/howto.js`，`~/dot/her/howto/`）。地方是手机本身、每个 App、电脑。一件事结束按地方各记一行进 `_log.jsonl`（步数、错、事情簿的结局、用时、花费、占这件事的几成）；做成的一次记下走通的路（`route`），同一件事最短的那条是捷径。值得学的地方（有错、没做成、步数明显多于平常且 ≥ `howtoMinSteps`）由一次小调用重写 `<地方>.md`（≤ `howtoMaxChars`）。一件事里第一次到某地方，有笔记才给手（`dot.howto.given`）。她睡着时核对一遍（`dot/nightcheck.js`，`dot.nightcheck`）：去掉教训里的原因推测、去掉和后来在册记录对不上的，改前原样在 `_nightcheck.json`。**手艺簿和夜间核对留不留没定**，等有 / 无对照的结果。
+**手艺簿**（`dot/howto.js`，`~/dot/her/howto/`）。地方是手机本身、每个 App、电脑。一件事结束按地方各记一行进 `_log.jsonl`（步数、错、事情簿的结局、用时、花费、占这件事的几成）；做成的一次记下走通的路（`route`），同一件事最短的那条是捷径。值得学的地方（有错、没做成、步数明显多于平常且 ≥ `howtoMinSteps`）由一次小调用重写 `<地方>.md`（≤ `howtoMaxChars`）。一件事里第一次到某地方，有笔记才给手（`dot.howto.given`）。她睡着时核对一遍（`dot/nightcheck.js`，`dot.nightcheck`）：去掉教训里的原因推测、去掉和后来在册记录对不上的，改前原样在 `_nightcheck.json`。**手艺簿和夜间核对留不留没定**，等有 / 无对照的结果。 每一行记着这件事在这个地方有没有拿到笔记和捷径（`notes` / `shortcut`：given、none、review、withheld）。有 / 无对照：`dot.howtoTrial`（默认关）开着时，到了有笔记的地方给不给由事情 id 的一个哈希位定，`/dot howto trial` 按两边列件数、做到几成、步数、错、用时、花费的中位数，一边不到 10 件就写明还分不出。
 
 ## 要他的事
 
@@ -122,7 +122,7 @@ dot 是一个在自己手机上过日子的角色：有自己的手机、账号�
 - **存储**（`src/fsstore.js`）：写要么完整要么不写（写旁边、刷盘、改名）；读不出的文件先复制成 `<文件>.broken-<时间>` 再开新的，复制不了就不写；JSON 行逐行读，坏行跳过。
 - **审计**：dot 和记忆的事件写进电脑组件的 `~/.dsh/dsh-computer-audit.jsonl`（没有电脑组件时写手机的 `~/.dsh/dsh-phone-audit.jsonl`）；interlude 的只在有电脑组件时写；10 MB 轮转。
 - **构建戳**（`src/build.js`）：`npm run pack` 打的包带 `dsh-dot-build.json`（提交、分支），dot 页面和启动日志显示；`dev` 用 `x.y.z-dev.N`。
-- **量她**：`/dot voicetest <文件>` 把存下的「说」的输入再跑若干次、只记不发；`dot.replayKeep` > 0 时存她对话发给模型的请求（`~/.dsh/dot-replay/decide/`，带 `systemSha` / `toolsSha`），`/dot replay <文件|latest> [次数]` 原样重发、只记不做（`dot/replay.js`）。
+- **量她**：`/dot voicetest <文件> [次数]` 把存下的「说」的输入再跑若干次、只记不发；`/dot voicetest regression [次数]` 跑固定的回归集（`examples/voice-regression.json`：他认可的回复做成用例，输入由 `say.js` 自己的拼法拼出），由代码数超长、句末反问、不回、表情包，并和上一次比（`dot/voicecheck.js`，没有模型当裁判）；`dot.replayKeep` > 0 时存她对话发给模型的请求（`~/.dsh/dot-replay/decide/`，带 `systemSha` / `toolsSha`），`/dot replay <文件|latest> [次数]` 原样重发、只记不做（`dot/replay.js`）。
 - **提示词**：每段话是 `src/prompts/<id>.txt`，`~/dot/prompts/` 同名文件覆盖，按修改时间重读（`src/prompts.js`，`docs/prompts.md`）。
 - **设置**：一个文件 `~/.dsh/dsh-dot.json`，按组件分段（`src/settings.js`；页面上能改的在 `src/settings-schema.js`；`docs/SETTINGS.md`）。
 
@@ -149,19 +149,19 @@ dot 是一个在自己手机上过日子的角色：有自己的手机、账号�
 | `src/dot/howto.js` | 手艺簿 |
 | `src/dot/nightcheck.js` | 手艺簿对着记录核对 |
 | `src/dot/sleep.js` | 作息和夜里那一件事 |
-| `src/dot/status.js`、`command.js`、`replay.js` | `/dot` 的状态行和子命令、voicetest、replay、提示词页 |
+| `src/dot/status.js`、`command.js`、`replay.js`、`voicecheck.js` | `/dot` 的状态行和子命令、voicetest 和回归集的度量、replay、提示词页 |
 | `src/dot/panel.js`、`activity.js` | 右侧栏面板和「最近 30 场」 |
 | `src/dot/budget.js`、`checkup.js`、`text.js` | dsh-budget 的提醒、体检的接线、插件自己的话和消息的小读法 |
 | `src/interlude/core.js` | interlude 组件的接线：她的系统提示词开头和裁剪、`/interlude`、`dshInterlude` 服务 |
-| `src/persona/canon.js`（拆分中） | Canon：读、渲染、从预设站导入 |
-| `src/interlude/owntime.js`（拆分中） | 自己的时间：何时来、`later`、预算 |
+| `src/persona/canon.js` | Canon：读、渲染、从预设站导入 |
+| `src/interlude/owntime.js` | 自己的时间：何时来、`later`、预算 |
 | `src/interlude/doings.js` | 她自己做的事的账（`doings.json`） |
 | `src/persona/card.js` | 人设卡由 canon 生成、检查表、`checkReply` |
 | `src/persona/parts.js` | 卡切成几份、谁读哪份 |
 | `src/memory/memory.js` | 记忆组件：原话库、整理、每天一次、交接、`memory` / `recall` 工具、`dotMemory` 服务 |
 | `src/memory/recall.js`、`facts.js`、`store.js`、`when.js` | 召回、事实条、笔记和人物的数据规则、日子换算 |
 | `src/phone/phone.js` | 手机组件：安装、开机、接管、MCP、通知、`/phone`、`dshPhone` 服务 |
-| `src/phone/apps.js`（拆分中） | `KNOWN_APPS`：她可能装的社交 App |
+| `src/phone/apps.js` | `KNOWN_APPS`：她可能装的社交 App |
 | `src/phone/notifications.js`、`typing.js`、`accounts.js`、`live-view.js`、`mcp-entry.cjs` | 通知事件、输入法打字、账号本、实时画面、mobile-mcp 的入口 |
 | `src/computer/vm.js` | 电脑组件：虚拟机生命周期、共享、`/computer`、`dshComputer` 服务 |
 | `src/computer/backends/` | microsandbox、Docker 两个后端，代理 |
@@ -210,7 +210,7 @@ dot 是一个在自己手机上过日子的角色：有自己的手机、账号�
 
 ## 已知的缺口 / 还没定的
 
-- 手艺簿加夜间核对留不留：等跨天记忆和长流程任务的有 / 无对照。
+- 手艺簿加夜间核对留不留：等 `dot.howtoTrial` 在真实使用里跑出的有 / 无对照（`/dot howto trial`）。
 - 她怎么学：方向是记录和验收由代码固定，学习只走原话召回加她自己记的笔记，她提的改动过了回放才留；正式设计文档没有。现在只有 `sayings.md` 这一个她自己能闭合的回路。
 - 聊天那一种「说」的意思没有核对；`unfounded` 只认数字，拦不住「我看完了」这种话。
 - 凌晨的「明天」两个日子都给她，哪个是他的意思由她判，留着观察。
