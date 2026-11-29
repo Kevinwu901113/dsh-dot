@@ -91,7 +91,7 @@ README 讲她是谁、怎么装；这里是装好以后查的东西：组件、�
 - 没过的场景下面各列两次她的原话；最后一行是总数。上一次跑过同一套时，再列每个场景前后的变化，并说两次之间换了什么：人设卡（她读到的系统提示词的 sha，和审计 `say-call` 里的 `systemSha` 是同一个）、输入（各场景拼出来的那段话的 sha）、版本、模型和 effort。
 - 数都是代码数的，没有让模型打分。合不合语境、表情包配不配，代码看不出来，要看原话：结果在 `~/.dsh/dot-replay/voice-regression.out.json`。
 
-加一个场景：照着 `voice-regression.json` 里的写，另存一份放到 `~/.dsh/dot-replay/` 下，发 `/dot voicetest <文件名> [次数]`（结果在旁边的 `.out.json`）。一个场景是她平时说话那次调用拿到的东西：`shape` 是 `reply`（回他的话：`dialogue` 之前的几句、`his` 他这句、`facts`、`about`、`stickers`、`unprompted` 她先开口）、`report`（事情簿的汇报：`his`、`must`、`may`）或 `lead`（刚交给手的事：`his`）；`facts`、`must` 里的一句可以写成提示词 id，如 `{"prompt": "dot.say.fact.none"}`；`want` 是你认可的每一种回复，照她写的样子写（图写成 `[表情包 sticker:编号]`，编号要在 `stickers` 里）；输入是我们替你写的标 `"wording": "ours"`。只有 `{ name, text }` 的旧文件照旧能跑。
+加一个场景：照着 `voice-regression.json` 里的写，另存一份放到 `~/.dsh/dot-replay/` 下，发 `/dot voicetest <文件名> [次数]`（结果在旁边的 `.out.json`）。一个场景是她平时说话那次调用拿到的东西：`shape` 是 `reply`（回他的话：`dialogue` 之前的几句、`his` 他这句、`facts`、`about`、`stickers`、`unprompted` 她先开口、`now` 写这句话的时刻如 `2026-11-29T15:00`、`quietMinutes` 在这之前安静了多少分钟——不写 `now` 就不带时间）、`report`（事情簿的汇报：`his`、`must`、`may`）或 `lead`（刚交给手的事：`his`）；`facts`、`must` 里的一句可以写成提示词 id，如 `{"prompt": "dot.say.fact.none"}`；`want` 是你认可的每一种回复，照她写的样子写（图写成 `[表情包 sticker:编号]`，编号要在 `stickers` 里）；输入是我们替你写的标 `"wording": "ours"`。只有 `{ name, text }` 的旧文件照旧能跑。
 
 ## 数据都在哪
 

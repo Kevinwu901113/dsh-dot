@@ -32,7 +32,9 @@ export function caseInput(k) {
   if (k.shape === 'lead') return leadInput({ his, about, stickers });
   if (k.shape !== 'reply') throw new Error(`${k.name}: shape is reply, report or lead`);
   const dialogue = [...(k.dialogue ?? []).map((l) => ({ who: l.who, text: textOf(l.text) })), ...(his && !unprompted ? [{ who: 'owner', text: his }] : [])];
-  return sayInput({ dialogue, stickers, facts: texts(k.facts), about, unprompted, past: k.past ?? [] });
+  // `now` ('2026-11-29T15:00', local) is when the reply is written and `quietMinutes` how long it had been quiet before: the clock speak() gives.
+  const now = k.now ? Date.parse(k.now) : 0;
+  return sayInput({ dialogue, stickers, facts: texts(k.facts), about, unprompted, past: k.past ?? [], now, quietSince: now && k.quietMinutes ? now - k.quietMinutes * 60000 : 0 });
 }
 
 /**

@@ -1,7 +1,7 @@
 // dsh-dot/say: what she says is written by a call that is only her card, and leaves by one way.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSay, parseSaid, sayInput } from '../src/dot/say.js';
+import { createSay, parseSaid, quietSinceOf, sayInput, sayNow } from '../src/dot/say.js';
 
 test('say: what the call wrote is what goes out — lines, stickers she has, faces, or nothing', () => {
   const has = (id) => id === '31d44003ce';
@@ -43,7 +43,7 @@ test('say: the call is her card and nothing else; what it writes is sent, checke
   const h = harness({ replies: ['在的\n[表情包 sticker:31d44003ce]'] });
   const r = await h.say.speak({ about: '', facts: ['你手上没有在做的事，这一轮也没有开始做任何事'] });
   assert.deepEqual(h.calls.map((c) => c.system), ['# 你是 小点\n话不多。'], 'the system prompt is the card, whole and alone');
-  assert.match(h.calls[0].text, /他：在吗\n\n（你手上没有在做的事，这一轮也没有开始做任何事）/);
+  assert.match(h.calls[0].text, /他：在吗\n\n（现在 \d{4}-\d\d-\d\d \d\d:\d\d 星期. \S+）\n（你手上没有在做的事，这一轮也没有开始做任何事）/, 'the clock comes with the facts, as code tells it');
   assert.deepEqual(h.sent, [{ to: 'owner', text: '在的', images: ['sticker:31d44003ce'] }]);
   assert.deepEqual(r, { status: 'said', said: ['在的'], images: ['sticker:31d44003ce'] });
   // a line the check catches is written once more; the second goes as it is, with what the check takes out taken out
@@ -205,4 +205,32 @@ test('say: her stickers as the call sees them — her name, what it shows, picke
   });
   await say.speak({ facts: ['x'] });
   assert.deepEqual(log.find(([e]) => e === 'sticker-unknown')?.[1], { ids: ['ffffffffff'] });
+});
+
+test('say: the clock — the time and the part of the day as code tells them, and how long it had been quiet; no stamps on the lines, none for words typed elsewhere', async () => {
+  const now = new Date(2026, 10, 29, 15, 0).getTime(), h = 3600000;
+  assert.equal(sayNow(now, now - 3 * h - 12 * 60000), '（现在 2026-11-29 15:00 星期日 下午，在这之前你们 3 小时 12 分没说话）');
+  assert.equal(sayNow(now), '（现在 2026-11-29 15:00 星期日 下午）', 'no line before this, or one under a minute ago: only the time');
+  assert.equal(sayNow(now, now - 20000), '（现在 2026-11-29 15:00 星期日 下午）');
+  assert.equal(sayNow(0), '', 'no time, no line');
+  // what was quiet: before his words that are being answered (several in a row are one coming), or, when she speaks first, since the last line
+  const lines = [{ who: 'her', text: '晚安', at: 100 }, { who: 'owner', text: '早啊', at: 200 }, { who: 'owner', text: '在吗', at: 300 }];
+  assert.equal(quietSinceOf(lines), 100);
+  assert.equal(quietSinceOf(lines, true), 300);
+  assert.equal(quietSinceOf([{ who: 'owner', text: '早啊', at: 200 }]), 0, 'nothing before his words: unknown');
+  assert.equal(quietSinceOf([]), 0);
+  const text = sayInput({ dialogue: [{ who: 'her', text: '晚安', at: now - 9 * h }, { who: 'owner', text: '早啊', at: now }], stickers: [], facts: ['x'], now, quietSince: now - 9 * h });
+  assert.match(text, /你：晚安\n他：早啊\n\n（现在 2026-11-29 15:00 星期日 下午，在这之前你们 9 小时没说话）\n（x）\n/, 'one line among the facts; the lines of the conversation as they were said');
+  assert.doesNotMatch(sayInput({ about: '路过', where: '一条帖子的评论框', now, quietSince: now - h }), /（现在 \d/, 'words her hands type somewhere are not a line of this conversation');
+  assert.doesNotMatch(sayInput({ dialogue: [{ who: 'owner', text: '好' }], stickers: [], facts: ['x'] }), /（现在 \d/, 'a caller that gives no time gets the input as before');
+  // speak() gives it: her clock, and the quiet read off the lines she is shown
+  const calls = [];
+  const say = createSay({
+    card: () => '# 你是 小点', call: async (o) => { calls.push(o); return '都三点了！'; },
+    recent: () => [{ who: 'her', text: '晚安', at: now - 9 * h }, { who: 'owner', text: '早啊', at: now - 5000 }],
+    stickers: () => [], check: (t) => ({ lines: [t], hits: [] }), send: async (m) => ({ said: [m.text], images: [] }), clock: () => now,
+  });
+  await say.speak({ facts: ['x'] });
+  assert.match(calls[0].text, /（现在 2026-11-29 15:00 星期日 下午，在这之前你们 9 小时没说话）/);
+  assert.equal(calls[0].system, '# 你是 小点', 'the system prompt is still her card alone');
 });

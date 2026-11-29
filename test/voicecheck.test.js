@@ -52,6 +52,7 @@ test('voicecheck: a case passes while over and the tail question each stay at or
 test('voicecheck: a case is composed by the builder speak() uses for its shape; a line may be a prompt by id', () => {
   const none = prompt('dot.say.fact.none').trim();
   assert.equal(caseInput({ shape: 'reply', his: '开机', facts: [{ prompt: 'dot.say.fact.none' }] }), sayInput({ dialogue: [{ who: 'owner', text: '开机' }], stickers: [], facts: [none] }));
+  assert.match(caseInput({ shape: 'reply', his: '早啊', now: '2026-11-29T15:00', quietMinutes: 840 }), /（现在 2026-11-29 15:00 星期日 下午，在这之前你们 14 小时没说话）/, 'a case names its clock: when, and how long it had been quiet');
   assert.equal(caseInput({ shape: 'lead', his: '去找些表情包' }), leadInput({ his: '去找些表情包', stickers: [] }));
   const must = { prompt: 'dot.plain.stopped', what: 'x', how: { prompt: 'dot.plain.how.stopped.talking' } };
   assert.equal(caseInput({ shape: 'report', his: '停', must: [must] }), reportInput({ his: '停', must: [`「x」停下了：${prompt('dot.plain.how.stopped.talking').trim()}。`], stickers: [] }));
@@ -82,7 +83,7 @@ test('voicetest regression: the set through voicetest with a fake model — inpu
     assert.equal(sentReq.length, SET.cases.length * 2, 'n × cases calls');
     // the input is say.js's, and the system is what speak() writes with: a card that does not say how she talks gets dot.say.style
     const open = sentReq.find((o) => o.messages[0].content[0].text.includes('他：开机'));
-    assert.equal(open.messages[0].content[0].text, sayInput({ dialogue: [{ who: 'owner', text: '开机' }], stickers: [], facts: [prompt('dot.say.fact.none').trim()] }));
+    { const now = Date.parse('2026-11-29T09:20'); assert.equal(open.messages[0].content[0].text, sayInput({ dialogue: [{ who: 'owner', text: '开机' }], stickers: [], facts: [prompt('dot.say.fact.none').trim()], now, quietSince: now - 560 * 60000 }), 'with the clock the case names, as speak() gives it'); }
     assert.equal(open.system, `${card}\n\n${prompt('dot.say.style').trim()}`);
     assert.deepEqual([open.maxTokens, open.reasoningEffort], [600, 'low']);
     const file = join(home, 'dot-replay', 'voice-regression.out.json');

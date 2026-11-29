@@ -191,7 +191,7 @@ test('what she writes in her conversation goes to no one; what she says is writt
   const call = h.llmCalls[0];
   assert.equal(call.system, '# 你是 小点\n## 怎么说话\n话不多。', 'the system prompt is her card and nothing else');
   assert.ok(!('tools' in call) && call.reasoningEffort === 'off' && !('sessionId' in call), 'no tools, no thinking, nobody\'s session');
-  assert.match(call.messages[0].content[0].text, /^（你的表情包夹里现在有：sticker:31d44003ce 开心猫[\s\S]*他：在干嘛呀\n\n（你手上没有在做的事，这一轮也没有开始做任何事）\n（你自己想说的意思：刚把余额提醒脚本写好了）\n（下面写你这次发给他的消息/);
+  assert.match(call.messages[0].content[0].text, /^（你的表情包夹里现在有：sticker:31d44003ce 开心猫[\s\S]*他：在干嘛呀\n\n（现在 \d{4}-\d\d-\d\d \d\d:\d\d 星期. \S+?）\n（你手上没有在做的事，这一轮也没有开始做任何事）\n（你自己想说的意思：刚把余额提醒脚本写好了）\n（下面写你这次发给他的消息/);
   assert.match(h.shown('say', r), /^说出去了：\n在整你交代的那个余额的事\n\[sticker:31d44003ce\]$/);
   h.emit('s1', 'turn/end', { turn: 2 });
   await tick(30);

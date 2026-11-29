@@ -2,9 +2,10 @@
 //
 // She thinks in her conversation — with her tools, her rules, what she remembers — and what she writes there is
 // read by no one. What she says is written by a call of its own that is nothing but her: the system prompt is her
-// card, there are no tools, no working rules, no clock. It is given what a person has in front of them when they
-// type a line: the last of the conversation, what she is in the middle of, what she knows that bears on it (said by
-// her thinking, in a line, or nothing), and the stickers she has. What it writes is what goes out — text, a sticker
+// card, there are no tools and no working rules. It is given what a person has in front of them when they type a
+// line: the last of the conversation, what time it is and how long it had been quiet (sayNow: until 11-29 it had no
+// clock, and 「早啊」 said at three in the afternoon could only be answered as a morning's), what she is in the middle of,
+// what she knows that bears on it (said by her thinking, in a line, or nothing), and the stickers she has. What it writes is what goes out — text, a sticker
 // or a face by a marker on a line of its own, or nothing at all ([不回]).
 //
 // Until 11-21 her words left by eight ways (the answer of a turn of his, qq_send, the QQ backend's own send, a
@@ -14,7 +15,8 @@
 //
 // What she is in the middle of comes from the code (her hands' own state), never from what her thinking says it
 // is doing: "我去翻翻" with nothing in her hands was 19 of 25 replays, and a call told only "这就去找" will say so.
-import { prompt } from '../prompts.js';
+import { fill, prompt, table } from '../prompts.js';
+import { ago, describeNow } from '../clock.js';
 import { outcomeText } from '../llm-gate.js';
 
 const STICKER = /\[表情包?\s*sticker:([a-f0-9]{6,12})[^\]]*\]/gi;
@@ -83,7 +85,22 @@ export function tidy(parsed) {
   return { lines, images, silent: parsed.silent || (!lines.length && !images.length), ...(parsed.unknown ? { unknown: parsed.unknown } : {}) };
 }
 
-export function sayInput({ dialogue = [], stickers = null, facts = [], about = '', where = '', unprompted = false, past = [] } = {}) {
+/**
+ * The clock as the voice is given it, one line among the facts: the time her words are written at — date, weekday and
+ * the part of the day, named by code (a model left to tell morning from afternoon by the hour gets it wrong) — and how
+ * long it had been quiet before this, worked out here and not left to her to subtract. The lines of the conversation
+ * carry no stamps: a stamp on her own lines is a pattern she would write out again. '' without a time.
+ * @param {number} now when it is (ms)  @param {number} quietSince when the last line before this was said (ms; 0 = unknown)
+ */
+export function sayNow(now, quietSince = 0) {
+  if (!now) return '';
+  const t = table('dot.say.now'), since = ago(quietSince, now);
+  return fill(t.line, { now: describeNow(new Date(now)), since: since ? fill(t.since, { ago: since }) : '' }).trim();
+}
+/** When the last line before this was said: before his words that are being answered (the ones at the end), or, when she speaks first, the last line there is. */
+export const quietSinceOf = (dialogue, unprompted = false) => { let i = dialogue.length; if (!unprompted) while (i > 0 && dialogue[i - 1].who === 'owner') i--; return Number(dialogue[i - 1]?.at) || 0; };
+
+export function sayInput({ dialogue = [], stickers = null, facts = [], about = '', where = '', unprompted = false, past = [], now = 0, quietSince = 0 } = {}) {
   const parts = [];
   if (stickers) parts.push(stickers.length ? prompt('dot.say.stickers', { list: stickers.map(stickerLine).join('；'), faces: prompt('dot.say.faces').trim() }) : prompt('dot.say.stickers.none', { faces: prompt('dot.say.faces').trim() }));
   // How she answered him before on the same kind of thing: hers to look at, not to copy (memory.js sayings).
@@ -92,6 +109,8 @@ export function sayInput({ dialogue = [], stickers = null, facts = [], about = '
   const said = dialogue.filter((l) => String(l.text ?? '').trim()).map((l) => `${l.who === 'her' ? '你' : '他'}：${String(l.text).replace(/\s*\n+\s*/g, ' / ')}`);
   if (said.length && !where) parts.push(`${prompt(unprompted ? 'dot.say.dialogue.unprompted' : 'dot.say.dialogue').trim()}\n${said.join('\n')}`);
   const notes = [];
+  const clock = where ? '' : sayNow(now, quietSince); // words her hands type somewhere are not a line of this conversation
+  if (clock) notes.push(clock);
   for (const f of [].concat(facts ?? []).map((x) => String(x ?? '').trim()).filter(Boolean)) notes.push(prompt('dot.say.fact', { fact: f }).trim());
   if (String(about).trim()) notes.push(prompt('dot.say.about', { about: String(about).trim() }).trim());
   notes.push(prompt(where ? 'dot.say.end.where' : unprompted ? 'dot.say.end.unprompted' : 'dot.say.end', { where }).trim());
@@ -170,6 +189,7 @@ export const sayingSystem = (card, style = '') => { const own = String(card ?? '
  * @param {number} [deps.pastWaitMs] - how long the call waits for them
  * @param {(o: { said: string[], past: object[] }) => void} [deps.used] - a reply that went out and the exchanges it was written with (sayings.js record)
  * @param {string | (() => string)} [deps.style] - put after her card: how to talk, for a card that does not say
+ * @param {() => number} [deps.clock] - when it is (ms): given to the voice with a reply (sayNow)
  * @param {() => string} deps.state - what is in her hands right now, as a line
  * @param {() => { id: string, note: string }[]} deps.stickers - the stickers she has
  * @param {(text: string) => { lines: string[], hits: string[] }} deps.check - her card's check of what she says
@@ -178,7 +198,7 @@ export const sayingSystem = (card, style = '') => { const own = String(card ?? '
  */
 const UNSENT_KEPT_MS = 15 * 60000; // how long words that did not go out are kept to be sent again as they were
 
-export function createSay({ card, call, recent, stickers, check, unread = () => false, send, audit = () => {}, lines: historyLines = 12, past = async () => [], pastWaitMs = 1500, style = '', used = () => {} }) {
+export function createSay({ card, call, recent, stickers, check, unread = () => false, send, audit = () => {}, lines: historyLines = 12, past = async () => [], pastWaitMs = 1500, style = '', used = () => {}, clock = () => Date.now() }) {
   let unsent = null; // { to, out, at }: what was written last and did not go out (speak's again)
   // What one call wrote. A call that brought back no words (the model returned nothing, or spent all of its output on
   // thinking) is not her choosing to say nothing — that is "[不回]", written: it is asked once more, and the second
@@ -269,7 +289,7 @@ export function createSay({ card, call, recent, stickers, check, unread = () => 
             if (before.length) audit('say-past', { n: before.length, ats: before.map((x) => x.at) });
           }
           looked = before;
-          const input = sayInput({ dialogue, stickers: mine, facts: his ? facts : [], about: [context, about].filter(Boolean).join('\n'), unprompted, past: before });
+          const input = sayInput({ dialogue, stickers: mine, facts: his ? facts : [], about: [context, about].filter(Boolean).join('\n'), unprompted, past: before, now: clock(), quietSince: quietSinceOf(dialogue, unprompted) });
           out = await write(input, { has, pictures: true });
         }
         const pictures = [...out.images, ...[].concat(images ?? []).filter(Boolean)];

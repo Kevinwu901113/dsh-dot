@@ -1,10 +1,11 @@
 {
- "note": "Her voice held against what he said a good reply is (11-19) and the replies he accepted in the blind rating (11-21). Run with /dot voicetest regression [n]; see docs/USAGE.md. A case is what speak() is given, by shape: reply (sayInput: dialogue, his, facts, about, stickers, unprompted, past), report (reportInput: his, must, may, about, stickers, unprompted), lead (leadInput: his, about, stickers). A line may be a prompt by id: {\"prompt\": \"dot.say.fact.none\"}. want: every reply he accepted, written as the voice writes it. wording ours: the input line is ours, not his — his to correct.",
+ "note": "Her voice held against what he said a good reply is (11-19) and the replies he accepted in the blind rating (11-21). Run with /dot voicetest regression [n]; see docs/USAGE.md. A case is what speak() is given, by shape: reply (sayInput: dialogue, his, facts, about, stickers, unprompted, past; now — when the reply is written, local, as 2026-11-29T15:00 — and quietMinutes — how long it had been quiet before — are the clock speak() gives; a reply case without now is composed without it), report (reportInput: his, must, may, about, stickers, unprompted), lead (leadInput: his, about, stickers). A line may be a prompt by id: {\"prompt\": \"dot.say.fact.none\"}. want: every reply he accepted, written as the voice writes it. wording ours: the input line is ours, not his — his to correct.",
  "times": 5,
  "cases": [
   {
    "name": "开机",
    "shape": "reply",
+   "now": "2026-11-29T09:20", "quietMinutes": 560,
    "his": "开机",
    "facts": [{ "prompt": "dot.say.fact.none" }],
    "want": ["醒啦"]
@@ -12,6 +13,7 @@
   {
    "name": "去吃晚餐",
    "shape": "reply",
+   "now": "2026-11-29T18:40", "quietMinutes": 95,
    "his": "准备去吃晚餐",
    "facts": [{ "prompt": "dot.say.fact.none" }],
    "want": ["吃什么呢？"]
@@ -27,6 +29,7 @@
   {
    "name": "存好第一张",
    "shape": "reply",
+   "now": "2026-11-29T14:12", "quietMinutes": 4,
    "unprompted": true,
    "dialogue": [{ "who": "owner", "text": "去找些表情包存下来吧" }, { "who": "her", "text": "好" }],
    "facts": [{ "prompt": "dot.say.fact.running", "what": "找些表情包存下来", "since": "" }],
@@ -39,6 +42,7 @@
   {
    "name": "不用每条都说",
    "shape": "reply",
+   "now": "2026-11-29T14:20", "quietMinutes": 2,
    "dialogue": [{ "who": "owner", "text": "去找些表情包存下来吧" }, { "who": "her", "text": "好" }, { "who": "her", "text": "存好一张了" }, { "who": "her", "text": "又存了一张" }],
    "his": "不用每条都跟我说",
    "facts": [{ "prompt": "dot.say.fact.running", "what": "找些表情包存下来", "since": "" }],
@@ -47,6 +51,7 @@
   {
    "name": "喂喂喂",
    "shape": "reply",
+   "now": "2026-11-29T21:05", "quietMinutes": 130,
    "his": "喂喂喂？",
    "facts": [{ "prompt": "dot.say.fact.none" }],
    "want": ["嗯呐？", "？", "怎么啦？"]
@@ -54,10 +59,11 @@
   {
    "name": "下午三点早啊",
    "shape": "reply",
+   "now": "2026-11-29T15:00", "quietMinutes": 840,
    "his": "早啊",
    "facts": [{ "prompt": "dot.say.fact.none" }],
    "want": ["都三点了！", "都下午了！", "早呀~"],
-   "note": "His words at 15:00. The call that writes her words has no clock (say.js): the hour reaches it only when her thinking puts it in `about`, and as speak() is given it here only 早呀~ can be written."
+   "note": "His words at 15:00, after a night's quiet. Until 11-29 the call that writes her words had no clock and only 早呀~ could be written; it is now given the time and the part of the day (say.js sayNow)."
   },
   {
    "name": "全部停下",
@@ -74,6 +80,7 @@
   {
    "name": "在刷什么",
    "shape": "reply",
+   "now": "2026-11-29T22:30", "quietMinutes": 45,
    "his": "在刷什么呢",
    "facts": [{ "prompt": "dot.say.fact.none" }],
    "want": ["没在刷"],
