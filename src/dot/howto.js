@@ -216,6 +216,18 @@ export function createHowto({ dir, minSteps = 12, maxChars = 800, keepRuns = 400
     notes: (app) => read(join(dir, fileOf(app))).trim(),
     /** Whether the notes for `app` are still to be read over (see above). */
     needsReview: (app) => meta.review.includes(fileOf(app).slice(0, -3)),
+    /**
+     * Whether a reading over of `app`'s old notes may start now, at the reflection's own pace: a place once in cooldownMs
+     * and the day's cap, counted with the reflections — a reading over that failed is not asked again at her hands' next step there.
+     */
+    reviewDue(app) {
+      if (!api.needsReview(app) || now() - (lastReflect.get(app) ?? 0) < cooldownMs) return false;
+      const d = new Date(now()).toDateString();
+      if (d !== today) { today = d; reflectedToday = 0; }
+      if (reflectedToday >= dailyReflections) return false;
+      lastReflect.set(app, now()); reflectedToday++;
+      return true;
+    },
     /** How each task named in `app` went, oldest first: [{ task, runs, done, steps: [n, …], tokens: [n, …] }] (steps and cost of the runs that were done). */
     tasks(app) {
       const by = new Map();

@@ -112,7 +112,7 @@ export function createHandsWiring(dot) {
     for (const place of onPhone && app !== 'phone' ? ['phone', app] : [app]) {
       // Old notes are read over first; take() says so on the log (not given: 'review'). This is the one way the book
       // reaches her hands — with a call's result, here — so the trial's coin (take, by the thing's id) holds for all of it.
-      if (howto.needsReview(place)) void reflectHowto({ review: true, app: place });
+      if (howto.reviewDue(place)) void reflectHowto({ review: true, app: place });
       const got = howto.take(s.id, place, { thing: thing.id });
       if (!got) continue;
       audit('howto-given', { session: s.id, app: place });

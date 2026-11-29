@@ -286,3 +286,23 @@ test('howto trial: the reading — per arm over things and per place, counts and
   assert.match(few, /（不到 10 件）/);
   assert.match(trialText(trialReading([lines[0]])), /试验开着的时候，还没有哪件事到过有笔记的地方\n不在对照里：旧记录 1 行/);
 });
+
+test('howto: old notes are read over at the reflection\'s pace — a place once a cooldown and within the day\'s cap, not again at every step when the reading over failed', () => {
+  const dir = dirOf();
+  writeFileSync(join(dir, 'QQ.md'), '## 教训\n- 旧的\n');
+  writeFileSync(join(dir, '微博.md'), '## 教训\n- 旧的\n');
+  writeFileSync(join(dir, '知乎.md'), '## 教训\n- 旧的\n');
+  let t = new Date(2026, 10, 29, 10, 0, 0).getTime();
+  const h = createHowto({ dir, cooldownMs: 1000, dailyReflections: 2, now: () => t });
+  assert.ok(h.needsReview('QQ') && h.needsReview('微博') && h.needsReview('知乎'));
+  assert.equal(h.reviewDue('QQ'), true, 'the first step there starts it');
+  assert.equal(h.reviewDue('QQ'), false, 'the next step does not: it failed or is still going, either way not asked again yet');
+  t += 1000;
+  assert.equal(h.reviewDue('QQ'), true, 'after the cooldown, once more');
+  assert.equal(h.reviewDue('微博'), false, 'the day\'s cap is the reflections\' and is used up');
+  t += 24 * 3600000;
+  assert.equal(h.reviewDue('微博'), true, 'a new day');
+  h.keep('知乎', { notes: '## 教训\n\n## 捷径' });
+  assert.equal(h.reviewDue('知乎'), false, 'read over: nothing to start');
+  assert.equal(h.reviewDue('小黑盒'), false, 'no old notes there');
+});
