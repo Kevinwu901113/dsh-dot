@@ -11,7 +11,7 @@ README 讲她是谁、怎么装；这里是装好以后查的东西：组件、�
 | 组件 | 是什么 | 依赖 | 关掉 |
 |---|---|---|---|
 | **`interlude`** 🌙 | 人设卡和说话检查表、自己的时间、她自己做过的事的账 · [文档](interlude.md) | — | `DSH_DOT_INTERLUDE=off` |
-| **`memory`** 🧠 | 原话库 + 自动召回（本机 multilingual-e5-small，可切 SiliconFlow / DashScope）；三栏笔记（关于你 / 她自己 / 还没了的事）；人物卡；日记；对话太长时交班 · [文档](memory.md) | — | `DSH_DOT_MEMORY=off` |
+| **`memory`** 🧠 | 原话库 + 自动召回（本机 multilingual-e5-small，可切 SiliconFlow / DashScope）；三栏笔记（关于你 / 她自己 / 还没了的事）；对象卡（认识的人和去过的群，带他交代过的原话）；日记；对话太长时交班 · [文档](memory.md) | — | `DSH_DOT_MEMORY=off` |
 | **`dot`** ◎ | 联系人层：她的对话（只有插件为她开的那一个）、什么叫醒她（一个 30 秒的时钟）、她的手（手机、电脑、查资料、本机四个地方，各一次一件、不同地方同时做，每个地方自带只做事的预设）、事情簿、手艺簿、要你点头的事（代码分四档，在聊天里问你）、替她说话的那次调用、出错和额度用完时以插件名义告诉你、定时结果 → IM、右侧栏状态面板 | [dsh-im](https://github.com/xmanrui/dsh-im) | `DSH_DOT_CONTACT=off` |
 
 **她的东西**
@@ -47,7 +47,7 @@ README 讲她是谁、怎么装；这里是装好以后查的东西：组件、�
 ```text
 /dot [stop|owed|close <id> [原因]|doctor|test|howto [<app>|trial]|nightcheck [apply]|replay <文件|latest> [次数]|voicetest <文件|regression> [次数]|prompts [stop|rebase <id> [--reset]]]
 /dot memory [now|diary|handoff|recall …]
-/dot people [approve <id>|merge <a> <b>|forget <名字>]
+/dot people [approve <id>|merge <a> <b>|forget <名字或句柄>]
 /interlude [preset <code>|canon|doings|feedback [#id] <一句话>|free]
 /phone [on|off|doctor [fix <id>]|accept [GB]|size <GB>|number <号码>|restart|retry|screenshot|notifications|notify [mute|wake <包名>]]
 /computer [on|off]
@@ -118,7 +118,7 @@ README 讲她是谁、怎么装；这里是装好以后查的东西：组件、�
 
 - **电脑组件开着时会改全局设置**：subprocess provider 换成虚拟机里的、`sandbox-policy` 设为 `danger-full-access`（虚拟机才是隔离边界）、权限预设改写成 `computer` / `computer-auto`。所以不要同时装别的沙箱 / subprocess / 权限预设插件；要用就 `DSH_DOT_COMPUTER=off`。
 - **MCP 工具名有命名空间**：`mcp__dot-vm__*`、`mcp__dot-phone__*`，前缀定义在 `src/tool-prefixes.js`。
-- **记忆共存**：`DSH_DOT_MEMORY_COEXIST` 默认 `auto`，发现 `hermesMemory` / `autoMemory` / `dshMemory` / `memoryBank` 等就切到 `people-only`，只保留人物卡、还没了的事、日记和召回。`full` / `people-only` 可强制。
+- **记忆共存**：`DSH_DOT_MEMORY_COEXIST` 默认 `auto`，发现 `hermesMemory` / `autoMemory` / `dshMemory` / `memoryBank` 等就切到 `people-only`，只保留对象卡（人和群）、还没了的事、日记和召回。`full` / `people-only` 可强制。
 - **一个 QQ 号只能有一个应答者**：不要在她的号上再跑别的 OneBot 机器人。
 - **[qq-bridge](https://github.com/Derpyu520/qq-bridge)**：自动认出并共处，见 [qq-bridge.md](qq-bridge.md)——它的会话里不出现 dot 的工具，它的目录不进她的虚拟机，它的机器人号她不回；它 closed-agent 模式的管理员私聊能用她的手机和电脑。
 - **`bash` 也过电脑闸门**：别的插件再给 `bash` 加审批，同一条命令会问两次。
