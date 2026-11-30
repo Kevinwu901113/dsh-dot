@@ -239,7 +239,8 @@ export function kindOf(handle) {
   if (h.startsWith('site:')) return 'site';
   return 'person';
 }
-const cardKind = (p) => p.kind ?? 'person'; // a card from before kinds is a person's: nothing else was kept
+/** What a card is: its kind, or a person's for a card from before kinds (nothing else was kept). */
+export const cardKind = (p) => p?.kind ?? 'person';
 /** A person's handle by a number the app gives (stable), not by a name anyone can take. */
 const isIdHandle = (h) => Boolean(h) && kindOf(h) === 'person' && !nameOfHandle(h);
 
@@ -285,20 +286,22 @@ export function resolvePerson(people, { handles = [], platform = '', name = '' }
  */
 export function findCard(people, ref) {
   const key = String(ref ?? '').trim();
-  if (!key) return { error: '没说是谁' };
+  if (!key) return { error: 'no card named' };
   if (people[key]) return { card: people[key] };
   const h = byHandle(people, key);
   if (h) return { card: h };
   const name = nameOfHandle(key) || key;
   const hits = Object.values(people).filter((p) => p.names.includes(name));
   if (hits.length === 1) return { card: hits[0] };
-  if (hits.length > 1) return { error: `叫「${name}」的有 ${hits.length} 个：${hits.map((p) => `${p.id}（${p.handles.join('、')}）`).join('；')}。用 id 或句柄说是哪个` };
-  return { error: `不认识 ${key}` };
+  if (hits.length > 1) return { error: `${hits.length} cards go by "${name}": ${hits.map((p) => `${p.id} (${p.handles.join(', ')})`).join('; ')} — name one by its id or a handle`, ambiguous: true };
+  return { error: `no card for ${key}` };
 }
 /** findCard's card, or null. */
 export const findPerson = (people, ref) => findCard(people, ref).card ?? null;
 
 export const ownerOf = (people) => Object.values(people).find((p) => p.tier === 'owner') ?? null;
+/** Every name he goes by (his card's names and name handles): a message under one of them from a number not his is not him. */
+export const ownerNames = (people) => { const o = ownerOf(people); return o ? [...new Set([...o.names, ...o.handles.map(nameOfHandle)].filter(Boolean))] : []; };
 
 function newPerson(memory, { handles, name, tier, at }) {
   const id = `u${String((memory.useq = (memory.useq ?? 0) + 1)).padStart(4, '0')}`;
@@ -477,16 +480,16 @@ function mergeSaid(a, b) {
  * here). Changes the card. → { ok, entry?, note? } or { ok: false, error } (said to her as it is).
  */
 export function saidOp(card, op, { words = [], now = Date.now() } = {}) {
-  if (!card) return { ok: false, error: '没有这张卡' };
-  if (card.tier === 'owner') return { ok: false, error: '他自己的事记在 target=owner' };
+  if (!card) return { ok: false, error: 'no such card' };
+  if (card.tier === 'owner') return { ok: false, error: 'his own card has no said: what is about him goes in target=owner' };
   const list = card.said ?? [];
   const action = String(op?.action ?? '');
   const find = () => {
     const old = String(op?.oldText ?? '').trim();
-    if (!old) return { error: 'oldText 要写那条里的一小段' };
+    if (!old) return { error: 'oldText is required (a piece of the line)' };
     const hits = list.map((s, i) => (s.text.includes(old) ? i : -1)).filter((i) => i >= 0);
-    if (!hits.length) return { error: `没有哪条含「${old}」` };
-    if (hits.length > 1) return { error: `「${old}」对上了 ${hits.length} 条，写长一点` };
+    if (!hits.length) return { error: `no line contains "${old}"` };
+    if (hits.length > 1) return { error: `"${old}" matches ${hits.length} lines; use a longer piece` };
     return { index: hits[0] };
   };
   if (action === 'remove') {
@@ -495,20 +498,20 @@ export function saidOp(card, op, { words = [], now = Date.now() } = {}) {
     return { ok: true };
   }
   if (action !== 'add' && action !== 'replace') return { ok: false, error: `unknown action ${action}` };
-  if (!squash(op?.quote)) return { ok: false, error: 'quote 要写他的原话' };
+  if (!squash(op?.quote)) return { ok: false, error: 'quote is required: his words, as he wrote them' };
   const mine = [].concat(words ?? []);
   const w = hisWordsWith(op.quote, mine.filter((x) => !x?.place || card.handles.includes(x.place)));
   if (!w) {
     const there = hisWordsWith(op.quote, mine);
-    return { ok: false, error: there ? `这句是他在 ${there.place} 里说的，只记在那张卡上` : '这句不是他这一轮说的原话：照他的话原样摘连着的一段，不改字、不拼接' };
+    return { ok: false, error: there ? `he said this in ${there.place}: it goes on that card only` : 'not his words from this turn: quote one stretch of one message of his as he wrote it — no words changed, nothing joined' };
   }
   const text = stretchOf(w.text, op.quote);
-  if (text.length > SAID_LIMITS.chars) return { ok: false, error: `这段有 ${text.length} 字，一条最多 ${SAID_LIMITS.chars} 字：从他这句里选连着的一段，会标成摘录` };
-  if (rejectReason(text) === 'secret') return { ok: false, error: '里面有密码或密钥，不记' };
+  if (text.length > SAID_LIMITS.chars) return { ok: false, error: `${text.length} characters; a line is at most ${SAID_LIMITS.chars}: quote one stretch of it (kept marked as an excerpt)` };
+  if (rejectReason(text) === 'secret') return { ok: false, error: 'not kept (secret)' };
   const entry = { text, at: w.at ?? now, from: { channel: w.channel ?? '', ...(w.messageId ? { messageId: String(w.messageId) } : {}), ...(w.place ? { place: w.place } : {}) }, ...(squash(text) !== squash(w.text) ? { excerpt: true } : {}) };
   if (action === 'add') {
     if (list.some((s) => squash(s.text) === squash(text))) return { ok: true, note: 'already there' };
-    if (list.length >= SAID_LIMITS.entries) return { ok: false, error: `这里已经记了 ${list.length} 条他的话（最多 ${SAID_LIMITS.entries}）：先 replace 或 remove 一条` };
+    if (list.length >= SAID_LIMITS.entries) return { ok: false, error: `${list.length} lines of his are kept here (at most ${SAID_LIMITS.entries}): replace or remove one first` };
     card.said = [...list, entry];
   } else {
     const f = find(); if (f.error) return { ok: false, error: f.error };

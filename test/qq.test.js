@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
-import { apply, selfMessage, segmentsToText, groupWanted, parseTarget, onebotConfig, imageSource, publicHttpUrl, urlRefusal, assertSafeQQ, assertSafePort, scorePrompt, parseScore, markerOf, typedImages, imageMarker, sentRef, imageType, sendGate, sendReport, inputStatus, parseIgnore, createLoopBreaker } from '../src/qq/qq.js';
+import { apply, selfMessage, segmentsToText, groupWanted, mentionedSelf, parseTarget, onebotConfig, imageSource, publicHttpUrl, urlRefusal, assertSafeQQ, assertSafePort, scorePrompt, parseScore, markerOf, typedImages, imageMarker, sentRef, imageType, sendGate, sendReport, inputStatus, parseIgnore, createLoopBreaker } from '../src/qq/qq.js';
 
 test('segmentsToText, groupWanted, parseTarget, onebotConfig', () => {
   assert.equal(segmentsToText([{ type: 'at', data: { qq: '111' } }, { type: 'text', data: { text: ' 在吗' } }, { type: 'image', data: {} }], '111'), '@我 在吗[图片]');
@@ -12,6 +12,7 @@ test('segmentsToText, groupWanted, parseTarget, onebotConfig', () => {
   assert.ok(groupWanted({ message: [{ type: 'at', data: { qq: '111' } }] }, 'mention', '111'));
   assert.ok(!groupWanted({ message: [{ type: 'text', data: { text: 'hi' } }] }, 'mention', '111'));
   assert.ok(groupWanted({ message: [] }, 'all', '111') && !groupWanted({ message: [] }, 'none', '111'));
+  for (const message of [[{ type: 'at', data: { qq: '111' } }], [{ type: 'at', data: { qq: '222' } }], [{ type: 'text', data: { text: '@111' } }], 'plain']) assert.equal(mentionedSelf({ message }, '111'), groupWanted({ message }, 'mention', '111') === true, JSON.stringify(message));
   assert.deepEqual(parseTarget('user:12345', ''), { user_id: 12345 });
   assert.deepEqual(parseTarget('group:67890', ''), { group_id: 67890 });
   assert.deepEqual(parseTarget('owner', '555555'), { user_id: 555555 });
@@ -82,6 +83,18 @@ test('qq: boots with the computer — configures, starts NapCat, connects throug
   await h.cmd().handler({ rawInput: 'owner 20002' });
   sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'private', user_id: 20002, self_id: 10001, message: [{ type: 'text', data: { text: '是我' } }], sender: { nickname: '宽' } }));
   assert.equal(got.at(-1).fromOwner, true, 'the owner, once set, is marked');
+  assert.equal(got.at(-1).owner, true);
+  assert.ok(h.ctx.dshQq.isOwner('20002') && h.ctx.dshQq.isOwner(20002) && !h.ctx.dshQq.isOwner('30003'));
+  // in a group his number is still his: a group message (not his main line), marked as his, with what it @-ed and its id
+  sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'group', group_id: 777, user_id: 20002, message_id: 9001, self_id: 10001, message: [{ type: 'at', data: { qq: '10001' } }, { type: 'text', data: { text: ' 别说话' } }], sender: { card: '宽' } }));
+  assert.deepEqual([got.at(-1).kind, got.at(-1).fromOwner, got.at(-1).owner, got.at(-1).mentioned, got.at(-1).messageId], ['group', false, true, true, 9001]);
+  // someone else with his name in that group: not his
+  sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'group', group_id: 777, user_id: 30004, self_id: 10001, message: [{ type: 'at', data: { qq: '10001' } }, { type: 'text', data: { text: ' 是我' } }], sender: { card: '宽' } }));
+  assert.deepEqual([got.at(-1).who, got.at(-1).owner], ['宽', false]);
+  // un-mentioned, he does not wake her in a group either (groupPolicy mention)
+  const before = got.length;
+  sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'group', group_id: 777, user_id: 20002, self_id: 10001, message: [{ type: 'text', data: { text: '随便聊聊' } }], sender: { card: '宽' } }));
+  assert.equal(got.length, before);
   got.splice(1);
   // own messages and un-mentioned group chatter are ignored; an @ wakes
   sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'private', user_id: 10001, self_id: 10001, message: [{ type: 'text', data: { text: 'me' } }] }));

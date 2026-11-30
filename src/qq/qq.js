@@ -324,12 +324,13 @@ export function parseScore(text) {
   return /^(10|[0-9])$/.test(s) ? Number(s) : 0;
 }
 
+/** Does this group message @ her? */
+export const mentionedSelf = (ev, selfId) => (Array.isArray(ev.message) ? ev.message : []).some((s) => s?.type === 'at' && String(s.data?.qq) === String(selfId));
 /** Does a group message count, under the policy? */
 export function groupWanted(ev, policy, selfId) {
   if (policy === 'all') return true;
   if (policy === 'none') return false;
-  const mentioned = (Array.isArray(ev.message) ? ev.message : []).some((s) => s?.type === 'at' && String(s.data?.qq) === String(selfId));
-  return mentioned ? true : policy === 'score' ? 'score' : false;
+  return mentionedSelf(ev, selfId) ? true : policy === 'score' ? 'score' : false;
 }
 
 /** NapCat's OneBot 11 config for this account: one WebSocket server on loopback, token required. */
@@ -596,6 +597,8 @@ export function apply(ctx, config = {}, deps = {}) {
   // When he last said something: a send to him stops between bubbles once he has spoken since it began.
   let lastOwnerAt = 0;
   qq.ownerSaidSince = (ts) => lastOwnerAt > ts;
+  /** Is this number his? In a group as in a private chat: the number is what is checked, never a name. */
+  qq.isOwner = (userId) => Boolean(qq.owner) && String(userId ?? '') === String(qq.owner);
   qq.status = () => ({ state: qq.state, connected: qq.connected, qq: qq.qq, owner: qq.owner, selfId: qq.selfId, error: qq.error, wsPort: cfg.wsPort, backend: cfg.backend });
   const setState = (state, error) => { if (qq.state !== state || qq.error !== error) { qq.state = state; qq.error = error; audit({ kind: 'status', state, error }); } if (state === 'connected') void mountMcp(); };
   // ---- SnowLuma's MCP server (backend snowluma): her 219 OneBot actions as mcp__dot-qq__* ----
@@ -1016,7 +1019,7 @@ export function apply(ctx, config = {}, deps = {}) {
     const isGroup = ev.message_type === 'group';
     const chat = isGroup ? `group:${ev.group_id}` : `user:${ev.user_id}`;
     // Another bot's words: not hers to answer (an owner message is never ignored).
-    if (!(qq.owner && String(ev.user_id) === String(qq.owner))) {
+    if (!qq.isOwner(ev.user_id)) {
       const why = ignored(ev.user_id);
       if (why) { audit({ kind: 'ignored', why, from: String(ev.user_id), chat }); return; }
       const cooling = loop.heard(chat, String(ev.user_id));
@@ -1042,8 +1045,11 @@ export function apply(ctx, config = {}, deps = {}) {
       g.push(`${who}：${text.slice(0, 120)}`); while (g.length > 8) g.shift(); groupLines.set(String(ev.group_id), g);
     }
     if (!wanted) return;
-    const fromOwner = !isGroup && Boolean(qq.owner) && String(ev.user_id) === String(qq.owner);
-    const msg = { kind: isGroup ? 'group' : 'private', userId: String(ev.user_id), groupId: isGroup ? String(ev.group_id) : '', who, text, fromOwner, at: new Date().toISOString(), messageId: ev.message_id };
+    // `fromOwner`: his words in her main line (private only). `owner`: the number is his, wherever it was said — in a
+    // group it stays a group message, marked as his.
+    const owner = qq.isOwner(ev.user_id), fromOwner = !isGroup && owner;
+    const msg = { kind: isGroup ? 'group' : 'private', userId: String(ev.user_id), groupId: isGroup ? String(ev.group_id) : '', who, text, fromOwner, owner, at: new Date().toISOString(), messageId: ev.message_id,
+      ...(isGroup ? { mentioned: mentionedSelf(ev, selfId), ...(ev.group_name ? { groupName: String(ev.group_name) } : {}) } : {}) };
     if (fromOwner) lastOwnerAt = Date.now();
     recent.set(isGroup ? `group:${msg.groupId}` : `user:${msg.userId}`, Date.now());
     if (recent.size > 500) recent.delete(recent.keys().next().value);

@@ -153,8 +153,9 @@ export function groupNotifications(items) {
   for (const n of items) {
     const title = conversationTitle(n.title);
     const id = n.key || `${n.pkg}|${title}`;
-    const g = groups.get(id) ?? { pkg: n.pkg, title, texts: [] };
-    const text = String(n.text ?? '').trim();
+    const g = groups.get(id) ?? { pkg: n.pkg, title, texts: [], ...(n.speaker !== undefined ? { speakers: true } : {}) };
+    // A group's lines each name who said it (and whether that is him, checked by number): the title is the group.
+    const text = String(n.text ?? '').trim() && (n.speaker !== undefined ? `${n.speaker}：${String(n.text).trim()}` : String(n.text).trim());
     // The same words twice in a row are one line, unless they carry a picture (two [图片] are two pictures).
     if (text && (g.texts.at(-1) !== text || n.images?.length)) g.texts.push(text);
     groups.set(id, g);
@@ -168,7 +169,7 @@ export function notificationText(list, { whileBusy = false, now = Date.now() } =
   const groups = groupNotifications(items);
   const render = (g) => {
     const who = `${appName(g.pkg)}${g.title ? ` · ${g.title}` : ''}`;
-    if (g.texts.length <= 1) return `${who}：${g.texts[0] || '（无内容）'}`;
+    if (g.texts.length <= 1) return `${who}${g.speakers && g.texts.length ? ' · ' : '：'}${g.texts[0] || '（无内容）'}`;
     return `${who}：\n${g.texts.map((t) => `- ${t}`).join('\n')}`;
   };
   const messages = groups.length === 1 ? render(groups[0]) : `${prompt('dot.notification.many', { count: groups.length })}\n${groups.map((g) => `· ${render(g)}`).join('\n')}`;
@@ -182,7 +183,7 @@ export function pushesText(items) {
   const lines = groupNotifications(items).map((g) => `· ${appName(g.pkg)}${g.title ? ` · ${g.title}` : ''}：${g.texts.slice(-3).join(' / ') || '（无内容）'}`);
   return lines.length ? prompt('dot.pushes', { list: lines.join('\n') }) : '';
 }
-/** The whole message that wakes her: the notifications, the people she remembers in them, the unverified-name warning. */
+/** The whole message that wakes her: the notifications, the people and places she remembers in them, the unverified-name warning. */
 export function wakeText(items, { whileBusy = false, cards = '', now = Date.now() } = {}) {
   const text = `${notificationText(items, { whileBusy, now })}${cards ? `\n${prompt('dot.notification.cards', { cards })}` : ''}`;
   return items.some((n) => n.unverifiedOwner) ? `${text}\n${prompt('dot.notification.unverified')}` : text;

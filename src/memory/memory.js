@@ -25,7 +25,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import {
   DEFAULT_LIMITS, bankOp, noteChange, bankSize, bankUsage, bankFull, emptyMemory, findPerson, normalizeMemory, openOp, expireOpen, openView, renderItem, setImpression,
   handleOf, renderPerson, renderStanding, search, touchPerson, rejectReason, wordOp,
-  resolvePerson, setOwner, ownerOf, proposeMerge, approveMerge, mergePeople, syncFriends,
+  resolvePerson, setOwner, ownerOf, ownerNames, proposeMerge, approveMerge, mergePeople, syncFriends, cardKind, findCard,
 } from './store.js';
 import { createRecall, factLines } from './recall.js';
 import { createFacts } from './facts.js';
@@ -216,6 +216,7 @@ export function applyExtraction(memory, out, { limits = DEFAULT_LIMITS, now = Da
   for (const u of [].concat(out?.people ?? [])) {
     if (!u || typeof u !== 'object') continue;
     let p = findPerson(memory.people, u.id) ?? resolvePerson(memory.people, { platform: u.platform, name: u.name });
+    if (p && cardKind(p) !== 'person') continue; // groups, apps and sites are not the consolidation's: only she writes on them
     if (!p && u.name && u.platform) {
       // Someone new she met in an app: a card, tier as the model saw it (never owner).
       const tier = u.tier === 'seen' ? 'seen' : 'talked';
@@ -347,7 +348,8 @@ export function apply(ctx, config = {}) {
     } catch (err) { logger.warn(`memory save failed: ${err.message}`); }
   }
   function renderMarkdown() {
-    const people = Object.values(memory.people).sort((a, b) => (b.lastSeen ?? 0) - (a.lastSeen ?? 0));
+    const cards = Object.values(memory.people).sort((a, b) => (b.lastSeen ?? 0) - (a.lastSeen ?? 0));
+    const people = cards.filter((p) => cardKind(p) === 'person'), places = cards.filter((p) => cardKind(p) !== 'person');
     const usage = (items, limit) => `${items.reduce((n, x) => n + x.text.length + 1, 0)}/${limit} chars`;
     return [
       `# 她记得的（第 ${memory.gen} 段，整理过 ${memory.consolidations} 次）`, '',
@@ -355,6 +357,7 @@ export function apply(ctx, config = {}) {
       `## 她自己记下的（${bankUsage(memory.self, cfg.limits.self)}）`, ...memory.self.map((e) => `- ${e}`), '',
       `## 还没了的事（${usage(memory.open, cfg.limits.open)}）`, ...memory.open.map((x) => `- ${x.id} ${renderItem(x)}`), '',
       `## 认识的人（${people.length}）`, ...people.map((p) => renderPerson(p)), '',
+      `## 去过的群（${places.length}）`, ...places.map((p) => renderPerson(p)), '',
       `## 待确认的合并（${memory.merges.length}）`, ...memory.merges.map((m) => `- ${m.id} · ${m.a} + ${m.b}：${m.why}`), '',
     ].join('\n');
   }
@@ -568,7 +571,7 @@ export function apply(ctx, config = {}) {
   }
   async function consolidateOnce(fresh, { reason }) {
     const text = fresh.map(transcriptLine).join('\n');
-    const known = Object.values(memory.people).filter((p) => p.tier !== 'contact').map((p) => `${p.id} · ${p.names.join('/') || '(无名)'} · ${p.handles.join(', ')} · ${p.tier}${p.impression ? ` · ${p.impression}` : ''}`).join('\n');
+    const known = Object.values(memory.people).filter((p) => cardKind(p) === 'person' && p.tier !== 'contact').map((p) => `${p.id} · ${p.names.join('/') || '(无名)'} · ${p.handles.join(', ')} · ${p.tier}${p.impression ? ` · ${p.impression}` : ''}`).join('\n');
     // The items she is shown, in her order (not every stored one: those are many and go by themselves).
     const view = openView(memory, { limits: cfg.limits, ...keep });
     let things = ''; try { things = thingsSection(dot()?.things?.(20) ?? [], fresh[0]?.at ?? 0); } catch (error) { void error; }
@@ -940,12 +943,18 @@ export function apply(ctx, config = {}) {
     /** When the last thing was said in her conversation (his words or hers) before `before`; 0 when nothing. */
     lastSaidAt(before = Date.now()) { for (let i = lines.length - 1; i >= 0; i--) { const l = lines[i]; if (l.at < before && (l.who === 'owner' || l.who === 'her')) return l.at; } return 0; },
     syncFriends(platform, friends) { const r = syncFriends(memory, platform, friends); save(); audit('friends-synced', { platform, friends: friends?.length ?? 0, ...r }); return r; },
-    /** Cards for the people in a batch of wake items (their `handles`), deduplicated; the owner is left out. */
+    /**
+     * Cards for a batch of wake items, deduplicated, the owner left out: where each was said first (`places`, looked
+     * up apart — a lookup returns the first card it finds), then who said it (`by`; older items: their `handles`).
+     */
     cardsFor(items) {
-      const seen = new Set();
-      return [].concat(items ?? []).map((n) => resolvePerson(memory.people, { handles: n?.handles ?? (n?.from ? [n.from] : []), platform: n?.platform, name: n?.name }))
-        .filter((p) => p && p.tier !== 'owner' && !seen.has(p.id) && seen.add(p.id)).map((p) => renderPerson(p)).join('\n');
+      const seen = new Set(), list = [].concat(items ?? []).filter(Boolean);
+      const places = list.flatMap((n) => n.places ?? []).map((h) => resolvePerson(memory.people, { handles: [h] }));
+      const people = list.map((n) => resolvePerson(memory.people, { handles: n.by ? [n.by] : n.handles ?? (n.from ? [n.from] : []), platform: n.platform, name: n.name }));
+      return [...places, ...people].filter((p) => p && p.tier !== 'owner' && !seen.has(p.id) && seen.add(p.id)).map((p) => renderPerson(p)).join('\n');
     },
+    /** Every name he goes by: a message under one of them from anyone but his number is flagged, not his. */
+    ownerNames() { return ownerNames(memory.people); },
     /** For the interlude: her own notes — what she does these days and has learned. Her life is built around these. */
     herLife() { return [...memory.self]; },
     recall,
@@ -956,13 +965,14 @@ export function apply(ctx, config = {}) {
       const id = dot()?.session?.();
       const d = dayLabel(new Date()).slice(0, 10);
       let entries = [];
+      const cards = Object.values(memory.people), persons = cards.filter((p) => cardKind(p) === 'person'); // people and places counted apart
       try { entries = readFileSync(files.diary, 'utf8').split(/^## /m).filter((x) => x.trim()).map((x) => { const [head, ...body] = x.split('\n'); return { day: head.trim(), text: body.join('\n').trim() }; }).reverse().slice(0, 14); } catch (error) { void error; }
       return {
         gen: memory.gen, consolidations: memory.consolidations,
         owner: { entries: memory.owner, chars: memory.owner.reduce((n, e) => n + e.length + 1, 0), limit: cfg.limits.owner },
         self: { entries: memory.self, chars: memory.self.reduce((n, e) => n + e.length + 1, 0), limit: cfg.limits.self },
         open: { entries: memory.open.map((x) => renderItem(x)), chars: memory.open.reduce((n, x) => n + x.text.length + 1, 0), limit: cfg.limits.open },
-        people: Object.values(memory.people).filter((p) => p.tier !== 'contact').length, contacts: Object.values(memory.people).filter((p) => p.tier === 'contact').length,
+        people: persons.filter((p) => p.tier !== 'contact').length, contacts: persons.filter((p) => p.tier === 'contact').length, places: cards.length - persons.length,
         merges: memory.merges.length, sinceCursor: sinceCursor().length, consolidateEvery: cfg.consolidateEveryLines,
         ledger: memory.ledger?.day === d ? memory.ledger : { day: d, in: 0, out: 0, calls: 0 },
         conversation: { session: id || '', tokens: id ? await measure(id) : 0, handoffAt: cfg.handoffTokens },
@@ -976,10 +986,11 @@ export function apply(ctx, config = {}) {
       if (verb === 'people') {
         if (sub === 'approve' && rest[0]) { const r = approveMerge(memory, rest[0]); if (r.ok) save(); return r.ok ? `merged → ${r.id}` : r.error; }
         if (sub === 'merge' && rest[1]) { const r = mergePeople(memory, rest[0], rest[1], { why: 'manual' }); if (r.ok) save(); return r.ok ? `merged → ${r.id}` : r.error; }
-        if (sub === 'forget' && rest[0]) { const p = findPerson(memory.people, [rest[0], ...rest.slice(1)].join(' ')); if (!p || p.tier === 'owner') return 'no such person (or it is you)'; delete memory.people[p.id]; save(); return `forgot ${p.id}`; }
-        const all = Object.values(memory.people);
-        const people = all.filter((p) => p.tier !== 'contact').sort((a, b) => (b.lastSeen ?? 0) - (a.lastSeen ?? 0));
-        return [`people: ${people.length} (+${all.length - people.length} friends never talked to) · merges to confirm: ${memory.merges.length}`, ...people.slice(0, 30).map((p) => renderPerson(p)), ...(memory.merges.length ? ['merges to confirm (/dot people approve <m…>):', ...memory.merges.map((m) => `  ${m.id} · ${renderPerson(memory.people[m.a]).split('\n')[0]}  +  ${renderPerson(memory.people[m.b]).split('\n')[0]}：${m.why}`)] : [])].join('\n');
+        if (sub === 'forget' && rest[0]) { const p = findPerson(memory.people, [rest[0], ...rest.slice(1)].join(' ')); if (!p || p.tier === 'owner') return 'no such card (or it is you)'; delete memory.people[p.id]; save(); return `forgot ${p.id}`; }
+        const recent = (a, b) => (b.lastSeen ?? 0) - (a.lastSeen ?? 0);
+        const all = Object.values(memory.people), persons = all.filter((p) => cardKind(p) === 'person'), places = all.filter((p) => cardKind(p) !== 'person').sort(recent);
+        const people = persons.filter((p) => p.tier !== 'contact').sort(recent);
+        return [`people: ${people.length} (+${persons.length - people.length} friends never talked to) · groups: ${places.length} · merges to confirm: ${memory.merges.length}`, ...people.slice(0, 30).map((p) => renderPerson(p)), ...(places.length ? ['groups:', ...places.slice(0, 30).map((p) => renderPerson(p))] : []), ...(memory.merges.length ? ['merges to confirm (/dot people approve <m…>):', ...memory.merges.map((m) => `  ${m.id} · ${renderPerson(memory.people[m.a]).split('\n')[0]}  +  ${renderPerson(memory.people[m.b]).split('\n')[0]}：${m.why}`)] : [])].join('\n');
       }
       if (sub === 'recall') return recall.command(rest);
       if (sub === 'now') { const r = await consolidate({ reason: 'manual' }); return r.ok ? `consolidated: ${JSON.stringify(r.report)}` : `not run: ${r.skipped ?? r.error}`; }

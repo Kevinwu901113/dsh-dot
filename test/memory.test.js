@@ -496,6 +496,35 @@ test('people cards for the people who wake her; owner excluded', () => {
   mem.setOwner('qq:7', '宽');
   assert.match(mem.cardsFor([{ handles: ['qq:42'] }, { handles: ['qq:42'] }, { handles: ['qq:7'] }]), /^阿满（qq:42）：聊过；群里说话 1 次/);
   assert.ok(!mem.cardsFor([{ handles: ['qq:7'] }]));
+  // where it was said comes first, then who said it; his card never; a group named like a person stays a group
+  mem.touch({ handles: ['qq:group:9'], platform: 'qq', name: '阿满', kind: null });
+  const cards = mem.cardsFor([{ by: 'qq:42', places: ['qq:group:9'], handles: ['qq:42'] }, { by: 'qq:7', places: ['qq:group:9'] }]).split('\n');
+  assert.match(cards[0], /^阿满（qq:group:9）：一个群/);
+  assert.match(cards[1], /^阿满（qq:42）：聊过/);
+  assert.equal(cards.length, 2);
+  assert.deepEqual(mem.ownerNames(), ['宽']);
+});
+
+test('people and groups counted apart: the panel, /dot people, the consolidation\'s list and what it may write', async () => {
+  const h = harness();
+  apply(h.ctx, { home: h.home });
+  const mem = h.services.dotMemory;
+  mem.touch({ handles: ['qq:42'], platform: 'qq', name: '阿满', tier: 'talked', kind: 'group' });
+  mem.touch({ handles: ['qq:group:9'], platform: 'qq', name: '周末跑团', kind: null });
+  mem.syncFriends('qq', [{ uid: '5', nickname: '老同学' }]);
+  const p = await mem.panel();
+  assert.deepEqual([p.people, p.contacts, p.places], [1, 1, 1]);
+  const out = await mem.command('people');
+  assert.match(out, /^people: 1 \(\+1 friends never talked to\) · groups: 1 ·/);
+  assert.match(out, /\ngroups:\n周末跑团（qq:group:9）：一个群/);
+  // the consolidation reads people only, and does not write on a group even when it names one
+  const m = emptyMemory();
+  const run = touchPerson(m, { handles: ['qq:group:9'], platform: 'qq', name: '周末跑团', kind: null });
+  const r = applyExtraction(m, { people: [{ id: run.id, impression: '很吵的群' }, { platform: 'qq', name: '周末跑团', impression: '群里有个人也叫这个名字，爱聊跑步' }] });
+  assert.equal(run.impression, '');
+  assert.equal(r.people, 1, 'the second is someone new by that name, a person');
+  assert.equal(Object.values(m.people).filter((x) => x.kind === 'place').length, 1);
+  assert.deepEqual(run.said, []);
 });
 
 test('one registry across apps: a phone name and a QQ number become one person through the friend list; the owner is recognised on any channel', () => {
@@ -578,9 +607,9 @@ test('object cards: her tools find a card by id, handle, or a name no other card
   touchPerson(m, { handles: ['qq:group:456'], platform: 'qq', name: '小林', kind: 'seen' });
   const two = findCard(m.people, '小林');
   assert.equal(two.card, undefined);
-  assert.match(two.error, /^叫「小林」的有 2 个：u\d{4}（qq:42）；u\d{4}（qq:group:456）。用 id 或句柄说是哪个$/);
+  assert.match(two.error, /^2 cards go by "小林": u\d{4} \(qq:42\); u\d{4} \(qq:group:456\) — name one by its id or a handle$/);
   assert.equal(findPerson(m.people, '小林'), null);
-  assert.match(findCard(m.people, '谁').error, /不认识 谁/);
+  assert.match(findCard(m.people, '谁').error, /no card for 谁/);
 });
 
 test('his words on a card: only a stretch of one message of his this turn, as he wrote it; group words on that group only; 200 characters a line, never cut; five she adds; only a secret refused', () => {
@@ -601,15 +630,15 @@ test('his words on a card: only a stretch of one message of his this turn, as he
   assert.ok(r.ok);
   assert.deepEqual(run.said, [{ text: '这个群里没我允许\n不准说话，被@也不行', at: words[0].at, from: { channel: 'qq-group', messageId: '88123', place: 'qq:group:123' } }], 'his words as he wrote them, with where they came from');
   assert.equal(saidOp(run, { action: 'add', quote: '这个群里没我允许 不准说话，被@也不行' }, { words }).note, 'already there');
-  assert.match(saidOp(aman, { action: 'add', quote: '不准说话' }, { words }).error, /他在 qq:group:123 里说的，只记在那张卡上/);
-  assert.match(saidOp(aman, { action: 'add', quote: '别跟阿满提钱的事' }, { words }).error, /不是他这一轮说的原话/, 'her version of it is not his');
+  assert.match(saidOp(aman, { action: 'add', quote: '不准说话' }, { words }).error, /he said this in qq:group:123: it goes on that card only/);
+  assert.match(saidOp(aman, { action: 'add', quote: '别跟阿满提钱的事' }, { words }).error, /not his words from this turn/, 'her version of it is not his');
   assert.ok(saidOp(aman, { action: 'add', quote: '别跟他提钱的事' }, { words }).entry.excerpt, 'a stretch of a longer message is marked');
   assert.ok(saidOp(aman, { action: 'add', quote: '别说话' }, { words: [{ text: '别说话', channel: 'qq' }] }).ok, 'short, and his: kept');
-  assert.match(saidOp(aman, { action: 'add', quote: '我QQ密码是abc123' }, { words: [{ text: '我QQ密码是abc123', channel: 'qq' }] }).error, /密码或密钥/);
+  assert.match(saidOp(aman, { action: 'add', quote: '我QQ密码是abc123' }, { words: [{ text: '我QQ密码是abc123', channel: 'qq' }] }).error, /not kept \(secret\)/);
   // over 200: not cut — she picks a stretch, kept as an excerpt
   const long = [{ text: `${'甲'.repeat(150)}${'乙'.repeat(100)}`, channel: 'qq', at: 1 }];
   const before = aman.said.length;
-  assert.match(saidOp(aman, { action: 'add', quote: long[0].text }, { words: long }).error, /这段有 250 字，一条最多 200 字/);
+  assert.match(saidOp(aman, { action: 'add', quote: long[0].text }, { words: long }).error, /250 characters; a line is at most 200/);
   assert.equal(aman.said.length, before);
   r = saidOp(aman, { action: 'add', quote: '乙'.repeat(100) }, { words: long });
   assert.equal(r.entry.text, '乙'.repeat(100)); assert.equal(r.entry.excerpt, true);
@@ -617,11 +646,11 @@ test('his words on a card: only a stretch of one message of his this turn, as he
   const more = [{ text: '周三之前把书还给阿满', channel: 'desk' }, { text: '我还欠阿满一顿饭', channel: 'desk' }, { text: '阿满生日是五月', channel: 'desk' }];
   for (const x of more.slice(0, 2)) assert.ok(saidOp(aman, { action: 'add', quote: x.text }, { words: more }).ok);
   assert.equal(aman.said.length, SAID_LIMITS.entries);
-  assert.match(saidOp(aman, { action: 'add', quote: more[2].text }, { words: more }).error, /已经记了 5 条他的话（最多 5）/);
+  assert.match(saidOp(aman, { action: 'add', quote: more[2].text }, { words: more }).error, /5 lines of his are kept here \(at most 5\)/);
   assert.ok(saidOp(aman, { action: 'replace', oldText: '周三', quote: more[2].text }, { words: more }).ok);
   assert.ok(aman.said.some((s) => s.text === '阿满生日是五月') && !aman.said.some((s) => s.text.includes('周三')));
   assert.ok(saidOp(aman, { action: 'remove', oldText: '生日' }).ok);
-  assert.match(saidOp(aman, { action: 'remove', oldText: '生日' }).error, /没有哪条含「生日」/);
+  assert.match(saidOp(aman, { action: 'remove', oldText: '生日' }).error, /no line contains "生日"/);
   const owner = setOwner(m, 'qq:919', '宽');
   assert.match(saidOp(owner, { action: 'add', quote: '别说话' }, { words: [{ text: '别说话', channel: 'qq' }] }).error, /target=owner/);
   // on the card she is shown: the group, its counts, his words

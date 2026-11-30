@@ -277,25 +277,30 @@ export function createArrive(dot) {
     seenNotes.push({ at: Date.now(), pkg: String(n?.pkg ?? ''), title: String(n?.title ?? ''), text: String(n?.text ?? '') }); if (seenNotes.length > 60) seenNotes.shift();
     // Her QQ on the computer delivers the same messages as events; the phone's QQ notifications would double them.
     if (n.pkg === 'com.tencent.mobileqq' && ctx.get('dshQq')?.connected) { audit('notification-held', { pkg: n.pkg, why: 'qq channel connected' }); return; }
-    // Who this is: one registry for every channel (dsh-dot/memory). Her computer QQ gives the
-    // number, and only the owner's number (set by hand with /qq owner) makes a message his own words.
-    // A chat app's notification shows only a display name — anyone can choose one — so a phone-side
-    // message is never his, whatever the name resolves to; a name that resolves to his card is not
-    // recorded on it either (that would turn the name into one of his handles).
+    // Who this is: one registry for every channel (dsh-dot/memory). Only his number makes a message his: her computer
+    // QQ checks it (`owner`, in a private chat and in a group alike; set by hand with /qq owner), and only a private
+    // one is his own words in her main line (`fromOwner`) — in a group he is a speaker in that group, marked as him.
+    // A name is anyone's to choose: a message under one of his names from a number not his, or from a channel that
+    // shows only a name (a chat app's notification), is a plain message, flagged, and never counted on his card.
     if (!n.handles && conversationPlatform[n.pkg] && conversationTitle(n.title)) {
-      const name = conversationTitle(n.title);
-      n = { ...n, platform: conversationPlatform[n.pkg], name, handles: [`${conversationPlatform[n.pkg]}:name:${name}`], via: 'phone', fromOwner: false };
+      const name = conversationTitle(n.title), h = `${conversationPlatform[n.pkg]}:name:${name}`;
+      n = { ...n, platform: conversationPlatform[n.pkg], name, handles: [h], by: h, places: [], via: 'phone', fromOwner: false };
     }
     if (n.handles) {
       const mem = ctx.get('dotMemory');
-      const known = mem?.resolve?.({ handles: n.handles, platform: n.platform, name: n.name });
-      if (known?.tier === 'owner' && !n.fromOwner) {
-        // Looks like him, cannot be verified: a plain message, flagged, and his card untouched.
-        n = { ...n, unverifiedOwner: true, title: `${n.title}（未验证身份）` };
-        audit('owner-name-unverified', { pkg: n.pkg, name: n.name, via: n.via });
-      } else {
-        mem?.touch?.({ handles: n.handles, platform: n.platform, name: n.name, tier: n.fromOwner ? 'owner' : 'talked', kind: n.kind === 'group' ? 'group' : 'dm' });
+      const numbered = !n.via && n.platform === 'qq'; // her computer QQ: every message carries the sender's number
+      const unverified = !n.owner && Boolean(n.name) && (mem?.ownerNames?.() ?? []).includes(n.name);
+      const mark = n.owner && !n.fromOwner ? '（他本人，号码已核对）' : unverified ? '（未验证身份）' : '';
+      if (unverified) {
+        audit('owner-name-unverified', { pkg: n.pkg, name: n.name, via: n.via ?? (numbered ? 'qq' : '') });
+        n = { ...n, unverifiedOwner: true, ...(n.speaker === undefined ? { title: `${n.title}（未验证身份）` } : {}) };
       }
+      // A number is its own card whatever the name; a name alone that is his is not recorded anywhere (that would
+      // count it on his card, or make the name one of his handles).
+      if (!unverified || numbered) mem?.touch?.({ handles: n.handles, platform: n.platform, name: n.name, tier: n.fromOwner ? 'owner' : 'talked', kind: n.kind === 'group' ? 'group' : 'dm' });
+      // The group it was said in has a card of its own (made the first time it wakes her, if nothing made it before).
+      for (const h of n.places ?? []) mem?.touch?.({ handles: [h], platform: n.platform, name: n.groupName ?? '', kind: null });
+      if (n.speaker !== undefined) n = { ...n, speaker: `${n.speaker}${mark}` };
     }
     // The answer a thing was waiting for (see `awaited`): it wakes her whatever kind of notification carries it, as
     // that thing's — and as his business when the thing was his.
@@ -326,11 +331,19 @@ export function createArrive(dot) {
     arrive({ kind: 'person', for: n.forHim ? 'him' : 'her', thing: n.answers, external: true, ...said });
   };
   // QQ messages (NapCat in the computer) take the same road as phone notifications: batch, hold while busy, group.
-  const qqMessage = (m) => wake({
-    key: `qq:${m.kind}:${m.groupId || m.userId}`, pkg: 'qq', title: m.kind === 'group' ? `群 ${m.groupId} · ${m.who}` : `${m.who}（${m.userId}）`, text: m.text, at: m.at, postedAt: Date.parse(m.at), fromOwner: Boolean(m.fromOwner),
-    ...(m.images?.length ? { images: m.images } : {}),
-    handles: [`qq:${m.userId}`], platform: 'qq', name: m.who, kind: m.kind,
-  });
+  // Who said it (`by`) and where (`places`: the group, none in a private chat), as handles; `at` stays the time. In a
+  // group the title is the group alone and each line names its speaker (several people in one batch stay apart).
+  const qqMessage = (m) => {
+    const group = m.kind === 'group', place = group ? `qq:group:${m.groupId}` : '';
+    const groupName = group ? m.groupName || ctx.get('dotMemory')?.resolve?.({ handles: [place] })?.names?.[0] || '' : '';
+    return wake({
+      key: `qq:${m.kind}:${m.groupId || m.userId}`, pkg: 'qq', title: group ? `群 ${groupName ? `${groupName}（${m.groupId}）` : m.groupId}` : `${m.who}（${m.userId}）`, text: m.text, at: m.at, postedAt: Date.parse(m.at), fromOwner: Boolean(m.fromOwner), owner: Boolean(m.owner || m.fromOwner),
+      ...(m.images?.length ? { images: m.images } : {}),
+      by: `qq:${m.userId}`, places: group ? [place] : [], handles: [`qq:${m.userId}`], platform: 'qq', name: m.who, kind: m.kind,
+      ...(group ? { groupId: m.groupId, speaker: m.who, ...(m.groupName ? { groupName: m.groupName } : {}) } : {}),
+      ...(m.messageId !== undefined && m.messageId !== null ? { messageId: String(m.messageId) } : {}),
+    });
+  };
   // Her phone's pushes held since she was last up (see wake): once, with whatever woke her (turn note dot:pushes).
   const pushesNote = ({ agent }) => {
     if (!all('push').length || agent.session.id !== sessions.last()) return '';
