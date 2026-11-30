@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import {
   bankOp, bankUsage, emptyMemory, touchPerson, setImpression, openOp, expireOpen, openView, renderStanding, DEFAULT_LIMITS, renderPerson, rejectReason, jaccard, search,
   resolvePerson, setOwner, syncFriends, proposeMerge, approveMerge, normalizeMemory, findPerson, cleanDue, touchShare, TOUCH_MIN, dueSaid,
+  kindOf, findCard, mergePeople, hisWordsWith, saidOp, SAID_LIMITS,
 } from '../src/memory/store.js';
 import { apply, applyExtraction, parseLooseJson, renderHandoff, transcriptLine, takeChunk, extractPrompt, dailyPrompt, dayLabel, thingsSection } from '../src/memory/memory.js';
 import { dayMark } from '../src/clock.js';
@@ -527,6 +528,148 @@ test('one registry across apps: a phone name and a QQ number become one person t
   assert.notEqual(resolvePerson(m.people, { handles: ['wechat:name:K'] }).tier, 'owner');
   assert.ok(approveMerge(m, pend.pending).ok);
   assert.equal(resolvePerson(m.people, { handles: ['wechat:name:K'] }).tier, 'owner');
+});
+
+test('object cards: the handle says the kind; a card from before kinds is a person; a number never falls back on a name; places go by handle alone and are never merged', () => {
+  assert.deepEqual(['qq:group:123', 'app:com.tencent.mm', 'site:example.com', 'qq:42', 'qq:name:阿满', 'qq:name:group:1'].map(kindOf), ['place', 'app', 'site', 'person', 'person', 'person']);
+  const m = emptyMemory();
+  const phoneAman = touchPerson(m, { handles: ['qq:name:阿满'], platform: 'qq', name: '阿满', kind: 'dm' });
+  assert.equal(phoneAman.kind, 'person');
+  assert.deepEqual(phoneAman.said, []);
+  // a new number in a group calling itself 阿满 is someone new: not hung on the 阿满 she knows from her phone
+  const newcomer = touchPerson(m, { handles: ['qq:777'], platform: 'qq', name: '阿满', kind: 'group' });
+  assert.notEqual(newcomer, phoneAman);
+  assert.ok(!phoneAman.handles.includes('qq:777'));
+  assert.equal(resolvePerson(m.people, { handles: ['qq:778'], platform: 'qq', name: '阿满' }), null, 'a number on no card: nobody, whatever the name');
+  assert.equal(resolvePerson(m.people, { platform: 'qq', name: '阿满' }), null, 'two 阿满 on QQ now: a name alone finds nobody');
+  // a name alone still finds the one person who has it
+  const lin = touchPerson(m, { handles: ['qq:42'], platform: 'qq', name: '小林', kind: 'dm' });
+  assert.equal(resolvePerson(m.people, { handles: ['qq:name:小林'], platform: 'qq', name: '小林' }), lin);
+  // a group named like a person: a card of its own, found by its handle only, never by the name
+  const group = touchPerson(m, { handles: ['qq:group:123'], platform: 'qq', name: '小林', kind: 'seen' });
+  assert.equal(group.kind, 'place');
+  assert.equal('tier' in group, false, 'a place has no tier');
+  assert.notEqual(group, lin);
+  assert.equal(resolvePerson(m.people, { handles: ['qq:name:小林'], platform: 'qq', name: '小林' }), lin, 'the name still finds the person');
+  assert.equal(resolvePerson(m.people, { handles: ['qq:group:123'] }), group);
+  assert.equal(resolvePerson(m.people, { handles: ['qq:group:999'], platform: 'qq', name: '小林' }), null, 'a place by handle alone');
+  // one card is one kind: a group handle is never added to a person, nor a person's to a group
+  touchPerson(m, { handles: ['qq:42', 'qq:group:5'], platform: 'qq', kind: 'dm' });
+  assert.deepEqual(lin.handles, ['qq:42']);
+  assert.equal(resolvePerson(m.people, { handles: ['qq:group:5'] }), null);
+  assert.equal(setOwner(m, 'qq:group:123'), null, 'a group is never the owner');
+  // never merged, by hand or by anyone noticing
+  assert.match(mergePeople(m, lin.id, group.id).error, /is a place, not a person/);
+  assert.match(proposeMerge(m, group.id, lin.id).error, /is a place, not a person/);
+  assert.ok(m.people[group.id] && m.people[lin.id]);
+  // a card from before kinds: read as a person, by name too
+  m.people.u0099 = { id: 'u0099', handles: ['wechat:name:老王'], names: ['老王'], tier: 'talked', firstSeen: 1, lastSeen: 1, counts: {}, impression: '' };
+  assert.equal(resolvePerson(m.people, { platform: 'wechat', name: '老王' }).id, 'u0099');
+  assert.match(renderPerson(m.people.u0099), /^老王（wechat:name:老王）：聊过/);
+});
+
+test('object cards: her tools find a card by id, handle, or a name no other card has (people and groups alike); a shared name is an error naming the cards', () => {
+  const m = emptyMemory();
+  const lin = touchPerson(m, { handles: ['qq:42'], platform: 'qq', name: '小林' });
+  const run = touchPerson(m, { handles: ['qq:group:123'], platform: 'qq', name: '周末跑团', kind: 'seen' });
+  assert.equal(findCard(m.people, lin.id).card, lin);
+  assert.equal(findCard(m.people, 'qq:group:123').card, run);
+  assert.equal(findCard(m.people, '周末跑团').card, run, 'a group by its name');
+  touchPerson(m, { handles: ['qq:group:456'], platform: 'qq', name: '小林', kind: 'seen' });
+  const two = findCard(m.people, '小林');
+  assert.equal(two.card, undefined);
+  assert.match(two.error, /^叫「小林」的有 2 个：u\d{4}（qq:42）；u\d{4}（qq:group:456）。用 id 或句柄说是哪个$/);
+  assert.equal(findPerson(m.people, '小林'), null);
+  assert.match(findCard(m.people, '谁').error, /不认识 谁/);
+});
+
+test('his words on a card: only a stretch of one message of his this turn, as he wrote it; group words on that group only; 200 characters a line, never cut; five she adds; only a secret refused', () => {
+  const words = [
+    { text: '这个群里没我允许\n不准说话，被@也不行', channel: 'qq-group', messageId: 88123, place: 'qq:group:123', at: new Date(2026, 10, 30, 9).getTime() },
+    { text: '阿满是我大学室友，别跟他提钱的事', channel: 'qq', at: new Date(2026, 10, 30, 10).getTime() },
+  ];
+  assert.equal(hisWordsWith('不准说话', words), words[0]);
+  assert.equal(hisWordsWith('没我允许 不准说话', words), words[0], 'whitespace aside');
+  assert.equal(hisWordsWith('别提钱', words), null, 'not as he said it');
+  assert.equal(hisWordsWith('被@也不行阿满是我', words), null, 'two messages joined');
+  assert.equal(hisWordsWith('不', words), null, 'one character is in nearly anything');
+  const m = emptyMemory();
+  const run = touchPerson(m, { handles: ['qq:group:123'], platform: 'qq', name: '周末跑团', kind: 'seen' });
+  touchPerson(m, { handles: ['qq:group:123'], kind: 'seen' }); touchPerson(m, { handles: ['qq:group:123'], kind: 'mention' });
+  const aman = touchPerson(m, { handles: ['qq:42'], platform: 'qq', name: '阿满' });
+  let r = saidOp(run, { action: 'add', quote: '这个群里没我允许不准说话，被@也不行' }, { words });
+  assert.ok(r.ok);
+  assert.deepEqual(run.said, [{ text: '这个群里没我允许\n不准说话，被@也不行', at: words[0].at, from: { channel: 'qq-group', messageId: '88123', place: 'qq:group:123' } }], 'his words as he wrote them, with where they came from');
+  assert.equal(saidOp(run, { action: 'add', quote: '这个群里没我允许 不准说话，被@也不行' }, { words }).note, 'already there');
+  assert.match(saidOp(aman, { action: 'add', quote: '不准说话' }, { words }).error, /他在 qq:group:123 里说的，只记在那张卡上/);
+  assert.match(saidOp(aman, { action: 'add', quote: '别跟阿满提钱的事' }, { words }).error, /不是他这一轮说的原话/, 'her version of it is not his');
+  assert.ok(saidOp(aman, { action: 'add', quote: '别跟他提钱的事' }, { words }).entry.excerpt, 'a stretch of a longer message is marked');
+  assert.ok(saidOp(aman, { action: 'add', quote: '别说话' }, { words: [{ text: '别说话', channel: 'qq' }] }).ok, 'short, and his: kept');
+  assert.match(saidOp(aman, { action: 'add', quote: '我QQ密码是abc123' }, { words: [{ text: '我QQ密码是abc123', channel: 'qq' }] }).error, /密码或密钥/);
+  // over 200: not cut — she picks a stretch, kept as an excerpt
+  const long = [{ text: `${'甲'.repeat(150)}${'乙'.repeat(100)}`, channel: 'qq', at: 1 }];
+  const before = aman.said.length;
+  assert.match(saidOp(aman, { action: 'add', quote: long[0].text }, { words: long }).error, /这段有 250 字，一条最多 200 字/);
+  assert.equal(aman.said.length, before);
+  r = saidOp(aman, { action: 'add', quote: '乙'.repeat(100) }, { words: long });
+  assert.equal(r.entry.text, '乙'.repeat(100)); assert.equal(r.entry.excerpt, true);
+  // five she adds; a sixth waits for a replace or a remove
+  const more = [{ text: '周三之前把书还给阿满', channel: 'desk' }, { text: '我还欠阿满一顿饭', channel: 'desk' }, { text: '阿满生日是五月', channel: 'desk' }];
+  for (const x of more.slice(0, 2)) assert.ok(saidOp(aman, { action: 'add', quote: x.text }, { words: more }).ok);
+  assert.equal(aman.said.length, SAID_LIMITS.entries);
+  assert.match(saidOp(aman, { action: 'add', quote: more[2].text }, { words: more }).error, /已经记了 5 条他的话（最多 5）/);
+  assert.ok(saidOp(aman, { action: 'replace', oldText: '周三', quote: more[2].text }, { words: more }).ok);
+  assert.ok(aman.said.some((s) => s.text === '阿满生日是五月') && !aman.said.some((s) => s.text.includes('周三')));
+  assert.ok(saidOp(aman, { action: 'remove', oldText: '生日' }).ok);
+  assert.match(saidOp(aman, { action: 'remove', oldText: '生日' }).error, /没有哪条含「生日」/);
+  const owner = setOwner(m, 'qq:919', '宽');
+  assert.match(saidOp(owner, { action: 'add', quote: '别说话' }, { words: [{ text: '别说话', channel: 'qq' }] }).error, /target=owner/);
+  // on the card she is shown: the group, its counts, his words
+  const now = new Date(2026, 10, 30, 12).getTime();
+  assert.match(renderPerson(run, now), /^周末跑团（qq:group:123）：一个群；看到群里说话 2 次，有人 @ 你 1 次；上次 /);
+  assert.match(renderPerson(run, now), /\n  他交代过（11-30，在群里）：这个群里没我允许 \/ 不准说话，被@也不行$/);
+  assert.match(renderPerson(aman, now), /\n  他交代过（11-30，QQ 私聊，摘录）：别跟他提钱的事\n/);
+  // kept as they are through a load
+  const back = normalizeMemory(JSON.parse(JSON.stringify(m)));
+  assert.deepEqual(back.people[run.id].said, run.said);
+  assert.equal(back.people[run.id].kind, 'place');
+});
+
+test('merging two cards of one person: his words on both go with it, each once, none dropped past five', () => {
+  const m = emptyMemory();
+  const phone = touchPerson(m, { handles: ['qq:name:小王'], platform: 'qq', name: '小王' });
+  const qq = touchPerson(m, { handles: ['qq:31'], platform: 'qq', name: 'wang' });
+  const w = (text, at) => [{ text, channel: 'qq', messageId: `m${at}`, at }];
+  for (let i = 1; i <= 5; i++) assert.ok(saidOp(qq, { action: 'add', quote: `第${i}件事别跟小王说` }, { words: w(`第${i}件事别跟小王说`, i * 10) }).ok);
+  assert.ok(saidOp(phone, { action: 'add', quote: '小王借的书记得要回来' }, { words: w('小王借的书记得要回来', 15) }).ok);
+  assert.ok(saidOp(phone, { action: 'add', quote: '第1件事别跟小王说' }, { words: w('第1件事别跟小王说', 10) }).ok, 'the same message on both cards');
+  assert.ok(mergePeople(m, qq.id, phone.id).ok);
+  assert.deepEqual(qq.said.map((s) => s.at), [10, 15, 20, 30, 40, 50], 'six, in the order he said them; the shared one once');
+  assert.equal(m.people[phone.id], undefined);
+});
+
+test('friend list: a remark two numbers share ties neither; a card that already has another number is never merged into or given this one', () => {
+  const m = emptyMemory();
+  syncFriends(m, 'qq', [{ uid: '1', nickname: 'a', remark: '小王' }]);
+  const first = resolvePerson(m.people, { handles: ['qq:1'] });
+  assert.ok(first.handles.includes('qq:name:小王'));
+  // another friend remarked 小王 (the first one is off the list this time): a card of its own, not a second number on the first
+  syncFriends(m, 'qq', [{ uid: '2', nickname: 'b', remark: '小王' }]);
+  const second = resolvePerson(m.people, { handles: ['qq:2'] });
+  assert.notEqual(second, first);
+  assert.deepEqual(first.handles.filter((h) => /^qq:\d+$/.test(h)), ['qq:1']);
+  // a number met in a group first, then on the list under a remark another card's name handle holds: no merge
+  const third = touchPerson(m, { handles: ['qq:3'], platform: 'qq', name: 'c', kind: 'group' });
+  const r = syncFriends(m, 'qq', [{ uid: '3', nickname: 'c', remark: '小王' }]);
+  assert.equal(r.merged, 0);
+  assert.ok(m.people[third.id] && m.people[first.id]);
+  // both on the list under one remark: still two cards
+  assert.equal(syncFriends(m, 'qq', [{ uid: '1', remark: '小王' }, { uid: '2', remark: '小王' }]).merged, 0);
+  assert.equal(Object.values(m.people).filter((p) => p.handles.some((h) => /^qq:[12]$/.test(h))).length, 2);
+  // a card from a phone name alone still gets its number
+  const phone = touchPerson(m, { handles: ['qq:name:阿满'], platform: 'qq', name: '阿满' });
+  syncFriends(m, 'qq', [{ uid: '42', nickname: '阿满', remark: '' }]);
+  assert.ok(phone.handles.includes('qq:42'));
 });
 
 test('old memory (people keyed by handle) migrates to the registry; pending facts are archived', () => {

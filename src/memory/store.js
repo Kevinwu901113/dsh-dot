@@ -11,11 +11,13 @@
 //                the rest go by themselves: a few days past the due date, or long untouched without
 //                one (the words stay in the transcript and the recall index). All live items are
 //                kept; the budget only limits how many are shown, and what is due comes first.
-//   people     — one registry for everyone she meets in any app; a person has many handles. Counts
-//                and "last seen" are written by code from real events, a one-line impression by the
-//                model. Tiers: owner, talked (exchanged messages), seen (only their posts), contact
-//                (on a friend list, never talked to). What someone said or did is in the words, not
-//                on the card.
+//   people     — one registry for everyone and everywhere she meets in any app (object cards): a card
+//                is a person, a place (a group), an app or a site, told by its handles (kindOf), and has
+//                many handles. Counts and "last seen" are written by code from real events, a one-line
+//                impression by the model. People have tiers: owner, talked (exchanged messages), seen
+//                (only their posts), contact (on a friend list, never talked to). What someone said or
+//                did is in the words, not on the card — except what he said about them (`said`): his
+//                own words, a stretch of one message of his, kept as he wrote them.
 // Text similarity is whale's (dsh-whale-inurqq, FABAGV, MIT): normalised characters, 3-gram Jaccard.
 import { table } from '../prompts.js';
 import { dayMark } from '../clock.js';
@@ -226,6 +228,21 @@ export function handleOf(platform, { uid = '', name = '' } = {}) {
 const platformOf = (handle) => String(handle).split(':')[0];
 const nameOfHandle = (handle) => { const m = /^[^:]+:name:(.+)$/.exec(String(handle)); return m ? m[1] : ''; };
 
+/**
+ * What a handle names — the one place this is decided: "<platform>:group:<n>" a place, "app:<package>" an app,
+ * "site:<host>" a site, anything else a person ("<platform>:<uid>", "<platform>:name:<name>").
+ */
+export function kindOf(handle) {
+  const h = String(handle ?? '');
+  if (/^[^:]+:group:./.test(h)) return 'place';
+  if (h.startsWith('app:')) return 'app';
+  if (h.startsWith('site:')) return 'site';
+  return 'person';
+}
+const cardKind = (p) => p.kind ?? 'person'; // a card from before kinds is a person's: nothing else was kept
+/** A person's handle by a number the app gives (stable), not by a name anyone can take. */
+const isIdHandle = (h) => Boolean(h) && kindOf(h) === 'person' && !nameOfHandle(h);
+
 /** Bring old memory (people keyed by handle, one handle each) to the registry shape. */
 function migratePeople(memory) {
   const out = {};
@@ -247,41 +264,53 @@ function byHandle(people, handle) {
 }
 
 /**
- * Who is this: exact handles first (any of them), then — within the platform — a unique person
- * known by this display name. Ambiguous names resolve to nobody.
+ * Who (or where) this is, as something arrives: exact handles first (any of them, on a card of their kind). A
+ * number that is on no card is someone new, whatever name comes with it — a name can be anyone's, and a new member
+ * of a group called 阿满 is not the 阿满 she knows. Only without a number: a unique person known by this display
+ * name within the platform. Places, apps and sites go by their handle alone. Ambiguous names resolve to nobody.
  */
 export function resolvePerson(people, { handles = [], platform = '', name = '' } = {}) {
-  for (const h of handles) { const p = byHandle(people, h); if (p) return p; }
+  for (const h of handles) { const p = byHandle(people, h); if (p && cardKind(p) === kindOf(h)) return p; }
+  if (handles.some((h) => isIdHandle(h) || kindOf(h) !== 'person')) return null;
   const n = String(name ?? '').trim();
   if (!n) return null;
   const plat = String(platform || platformOf(handles[0] ?? '')).toLowerCase();
-  const hits = Object.values(people).filter((p) => p.names.includes(n) && (!plat || p.handles.some((h) => platformOf(h) === plat)));
+  const hits = Object.values(people).filter((p) => cardKind(p) === 'person' && p.names.includes(n) && (!plat || p.handles.some((h) => platformOf(h) === plat)));
   return hits.length === 1 ? hits[0] : null;
 }
 
-/** Find a person by internal id, by handle, or by a unique name (any platform). */
-export function findPerson(people, ref) {
+/**
+ * A card as her tools name it: internal id, handle, or a name no other card has (any kind, any platform).
+ * → { card } or { error } — not known, or a name several cards share (their ids and handles, for her to pick).
+ */
+export function findCard(people, ref) {
   const key = String(ref ?? '').trim();
-  if (!key) return null;
-  if (people[key]) return people[key];
+  if (!key) return { error: '没说是谁' };
+  if (people[key]) return { card: people[key] };
   const h = byHandle(people, key);
-  if (h) return h;
+  if (h) return { card: h };
   const name = nameOfHandle(key) || key;
-  const byName = Object.values(people).filter((p) => p.names.includes(name));
-  return byName.length === 1 ? byName[0] : null;
+  const hits = Object.values(people).filter((p) => p.names.includes(name));
+  if (hits.length === 1) return { card: hits[0] };
+  if (hits.length > 1) return { error: `叫「${name}」的有 ${hits.length} 个：${hits.map((p) => `${p.id}（${p.handles.join('、')}）`).join('；')}。用 id 或句柄说是哪个` };
+  return { error: `不认识 ${key}` };
 }
+/** findCard's card, or null. */
+export const findPerson = (people, ref) => findCard(people, ref).card ?? null;
 
 export const ownerOf = (people) => Object.values(people).find((p) => p.tier === 'owner') ?? null;
 
 function newPerson(memory, { handles, name, tier, at }) {
   const id = `u${String((memory.useq = (memory.useq ?? 0) + 1)).padStart(4, '0')}`;
+  const kind = kindOf(handles[0]);
   const names = [...new Set([String(name ?? '').trim(), ...handles.map(nameOfHandle)].filter(Boolean))];
-  return (memory.people[id] = { id, handles: [...new Set(handles)], names, tier, firstSeen: at, lastSeen: at, counts: {}, impression: '' });
+  return (memory.people[id] = { id, kind, handles: [...new Set(handles)], names, ...(kind === 'person' ? { tier } : {}), firstSeen: at, lastSeen: at, counts: {}, impression: '', said: [] });
 }
 
-/** Give a person another handle; a handle held by someone else is not taken (that is a merge). */
+/** Give a card another handle of its kind; a handle held by someone else is not taken (that is a merge). */
 function addHandle(memory, p, handle) {
   if (!handle || p.handles.includes(handle)) return true;
+  if (kindOf(handle) !== cardKind(p)) return false;
   const other = byHandle(memory.people, handle);
   if (other && other !== p) return false;
   p.handles.push(handle);
@@ -296,40 +325,49 @@ function addHandle(memory, p, handle) {
  * like | follow | sent | mention | null (no count: a friend-list sync).
  */
 export function touchPerson(memory, { handles = [], platform = '', name = '', tier = 'talked', kind = 'dm', at = Date.now() }) {
-  const hs = [...new Set(handles.filter(Boolean))];
+  // One card is one kind of thing: the first handle says which; handles of another kind are not this card's.
+  const first = handles.find(Boolean);
+  const hs = [...new Set(handles.filter((h) => h && kindOf(h) === kindOf(first)))];
   if (!hs.length) return null;
   let p = resolvePerson(memory.people, { handles: hs, platform, name });
   if (!p) p = newPerson(memory, { handles: hs, name, tier, at });
   for (const h of hs) addHandle(memory, p, h);
   const n = String(name ?? '').trim();
   if (n && !p.names.includes(n)) p.names = [n, ...p.names].slice(0, 8);
-  p.tier = higherTier(tier, p.tier);
+  if (cardKind(p) === 'person') p.tier = higherTier(tier, p.tier);
   if (kind) { p.counts[kind] = (p.counts[kind] ?? 0) + 1; p.lastSeen = Math.max(p.lastSeen ?? 0, at); }
   return p;
 }
 
 /** Mark one person as the owner (the person this handle belongs to; created if needed). */
 export function setOwner(memory, handle, name = '') {
-  if (!handle) return null;
+  if (!handle || kindOf(handle) !== 'person') return null;
   for (const p of Object.values(memory.people)) if (p.tier === 'owner' && !p.handles.includes(handle)) p.tier = 'talked';
   const p = touchPerson(memory, { handles: [handle], name, tier: 'owner', kind: null });
   p.tier = 'owner';
   return p;
 }
 
+/** Only people are ever one and the same: a group, an app or a site is its handle. → '' or why not. */
+const notMerged = (a, b) => [a, b].filter((p) => cardKind(p) !== 'person').map((p) => `${p.id} is a ${cardKind(p)}, not a person`).join('; ');
+
 /**
  * Two cards are one person: everything moves onto `keep` (handles, names, counts, the impression
- * when it has none, the earlier first-seen, the later last-seen, the higher tier); `drop` is removed.
+ * when it has none, the earlier first-seen, the later last-seen, the higher tier, his words on
+ * both); `drop` is removed.
  */
 export function mergePeople(memory, keepRef, dropRef, { why = '' } = {}) {
   let keep = findPerson(memory.people, keepRef), drop = findPerson(memory.people, dropRef);
   if (!keep || !drop) return { ok: false, error: `no such person: ${!keep ? keepRef : dropRef}` };
   if (keep === drop) return { ok: true, id: keep.id, noop: true };
+  if (notMerged(keep, drop)) return { ok: false, error: notMerged(keep, drop) };
   if ((TIER_RANK[drop.tier] ?? 0) > (TIER_RANK[keep.tier] ?? 0)) [keep, drop] = [drop, keep];
   keep.handles = [...new Set([...keep.handles, ...drop.handles])];
   keep.names = [...new Set([...keep.names, ...drop.names])].slice(0, 8);
   for (const [k, v] of Object.entries(drop.counts)) keep.counts[k] = (keep.counts[k] ?? 0) + v;
   keep.impression ||= drop.impression;
+  const said = mergeSaid(keep.said, drop.said);
+  if (said.length) keep.said = said;
   keep.firstSeen = Math.min(keep.firstSeen ?? Infinity, drop.firstSeen ?? Infinity);
   keep.lastSeen = Math.max(keep.lastSeen ?? 0, drop.lastSeen ?? 0);
   keep.tier = higherTier(keep.tier, drop.tier);
@@ -345,6 +383,7 @@ export function mergePeople(memory, keepRef, dropRef, { why = '' } = {}) {
 export function proposeMerge(memory, a, b, { why = '' } = {}) {
   const pa = findPerson(memory.people, a), pb = findPerson(memory.people, b);
   if (!pa || !pb || pa === pb) return { ok: false, error: 'nothing to merge' };
+  if (notMerged(pa, pb)) return { ok: false, error: notMerged(pa, pb) };
   if (pa.tier === 'owner' || pb.tier === 'owner') {
     const dup = memory.merges.find((m) => [m.a, m.b].sort().join() === [pa.id, pb.id].sort().join());
     if (dup) return { ok: true, pending: dup.id };
@@ -370,29 +409,121 @@ export function approveMerge(memory, id) {
  */
 export function syncFriends(memory, platform, friends, { at = Date.now() } = {}) {
   let merged = 0, linked = 0;
+  const shownOf = (f) => [f?.remark, f?.nickname].map((x) => String(x ?? '').trim()).filter(Boolean);
   for (const f of friends ?? []) {
     const uid = String(f?.uid ?? f?.user_id ?? '').trim();
     if (!uid) continue;
-    const shown = [f.remark, f.nickname].map((x) => String(x ?? '').trim()).filter(Boolean);
+    const shown = shownOf(f);
     const idHandle = handleOf(platform, { uid });
-    const nameHandles = shown.map((n) => handleOf(platform, { name: n }));
+    // A name says who this is only when no one else on the list goes by it (two friends both remarked "小王"
+    // share none) — checked before any card is looked up by it, not after.
+    const nameHandles = shown.filter((n) => (friends ?? []).filter((g) => shownOf(g).includes(n)).length === 1).map((n) => handleOf(platform, { name: n }));
     const byId = byHandle(memory.people, idHandle);
-    const byName = nameHandles.map((h) => byHandle(memory.people, h)).find(Boolean) ?? null;
+    // A card found by name is this friend's only when it has no other number on this platform: two numbers are two people.
+    const byName = nameHandles.map((h) => byHandle(memory.people, h)).find((p) => p && !p.handles.some((h) => h !== idHandle && isIdHandle(h) && platformOf(h) === platformOf(idHandle))) ?? null;
     if (byId && byName && byId !== byName) { mergePeople(memory, byId.id, byName.id, { why: `${platform} 好友列表：${shown.join('/')} 就是 ${uid}` }); merged++; }
     const p = byHandle(memory.people, idHandle) ?? byName ?? newPerson(memory, { handles: [idHandle], name: shown[0], tier: 'contact', at });
     if (!p.handles.includes(idHandle)) { addHandle(memory, p, idHandle); linked++; }
-    // Name handles only when unambiguous within this list (two friends both remarked "小王" share none).
-    for (const [i, h] of nameHandles.entries()) {
-      const same = (friends ?? []).filter((g) => [g?.remark, g?.nickname].map((x) => String(x ?? '').trim()).includes(shown[i])).length;
-      if (same === 1) addHandle(memory, p, h);
-    }
+    for (const h of nameHandles) addHandle(memory, p, h);
     for (const n of shown) if (!p.names.includes(n)) p.names.push(n);
   }
   return { merged, linked };
 }
 
-const COUNT_LABEL = { dm: '私聊', group: '群里说话', sent: '你发给他', reply: '回复', comment: '评论', like: '点赞', follow: '关注', mention: '提到' };
+// ── what he said about someone or somewhere (said) ──────────────────────────────
+//
+// His own words, on the card they are about: what she is to keep in mind there ("这个群里没我允许不准说话").
+// Only she writes them (her memory tool), only from what he said in the turn she writes in, and only as he said
+// it: a stretch of one message of his, never her version of it — a line put in her words is a line he did not
+// say. Nothing on the way out reads them as rules; they are put in front of her and of her voice, and the rest
+// is hers.
+
+export const SAID_LIMITS = Object.freeze({ chars: 200, entries: 5 });
+const squash = (s) => String(s ?? '').replace(/\s+/g, '');
+
+/** The stretch of `text` that `quote` is (whitespace aside), as `text` has it — its own spacing and line breaks; '' when it is not in it. */
+function stretchOf(text, quote) {
+  const t = String(text ?? ''), pos = [];
+  let flat = '';
+  for (let i = 0; i < t.length; i++) if (!/\s/.test(t[i])) { flat += t[i]; pos.push(i); }
+  const q = squash(quote), k = q ? flat.indexOf(q) : -1;
+  return k < 0 ? '' : t.slice(pos[k], pos[k + q.length - 1] + 1);
+}
+
+/**
+ * Which of his words `quote` is a stretch of, as he wrote it (whitespace aside): the latest that holds it, or null.
+ * `words`: his verified words of this turn, [{ text, channel, messageId?, place?, at? }]. A quote that joins two
+ * of them, or says one in other words, is in none. At least two characters: one is in nearly anything.
+ */
+export function hisWordsWith(quote, words) {
+  if (squash(quote).length < 2) return null;
+  return [...(words ?? [])].reverse().find((w) => stretchOf(w?.text, quote)) ?? null;
+}
+
+/** His words on two cards that are one: each kept once (same message, same words), none dropped — the limit is on what she adds. */
+function mergeSaid(a, b) {
+  const key = (s) => `${s.from?.channel ?? ''}|${s.from?.messageId ?? ''}|${squash(s.text)}`;
+  const out = [];
+  for (const s of [...(a ?? []), ...(b ?? [])]) if (!out.some((x) => key(x) === key(s))) out.push(s);
+  return out.sort((x, y) => (x.at ?? 0) - (y.at ?? 0));
+}
+
+/**
+ * One operation of hers on a card's `said`: add { quote } · replace { oldText, quote } · remove { oldText } (oldText a
+ * piece of the line, unique). `quote` must be a stretch of one of `words` (hisWordsWith); what he said in a group goes
+ * on that group's card only. A line is at most SAID_LIMITS.chars: a longer one is not cut — she picks a stretch of it,
+ * kept marked as an excerpt; she adds at most SAID_LIMITS.entries. Of what it says only a secret is refused ("别说话"
+ * is short, and his). That there are words of his in this turn at all is the caller's to check (a remove needs none
+ * here). Changes the card. → { ok, entry?, note? } or { ok: false, error } (said to her as it is).
+ */
+export function saidOp(card, op, { words = [], now = Date.now() } = {}) {
+  if (!card) return { ok: false, error: '没有这张卡' };
+  if (card.tier === 'owner') return { ok: false, error: '他自己的事记在 target=owner' };
+  const list = card.said ?? [];
+  const action = String(op?.action ?? '');
+  const find = () => {
+    const old = String(op?.oldText ?? '').trim();
+    if (!old) return { error: 'oldText 要写那条里的一小段' };
+    const hits = list.map((s, i) => (s.text.includes(old) ? i : -1)).filter((i) => i >= 0);
+    if (!hits.length) return { error: `没有哪条含「${old}」` };
+    if (hits.length > 1) return { error: `「${old}」对上了 ${hits.length} 条，写长一点` };
+    return { index: hits[0] };
+  };
+  if (action === 'remove') {
+    const f = find(); if (f.error) return { ok: false, error: f.error };
+    card.said = list.filter((_, i) => i !== f.index);
+    return { ok: true };
+  }
+  if (action !== 'add' && action !== 'replace') return { ok: false, error: `unknown action ${action}` };
+  if (!squash(op?.quote)) return { ok: false, error: 'quote 要写他的原话' };
+  const mine = [].concat(words ?? []);
+  const w = hisWordsWith(op.quote, mine.filter((x) => !x?.place || card.handles.includes(x.place)));
+  if (!w) {
+    const there = hisWordsWith(op.quote, mine);
+    return { ok: false, error: there ? `这句是他在 ${there.place} 里说的，只记在那张卡上` : '这句不是他这一轮说的原话：照他的话原样摘连着的一段，不改字、不拼接' };
+  }
+  const text = stretchOf(w.text, op.quote);
+  if (text.length > SAID_LIMITS.chars) return { ok: false, error: `这段有 ${text.length} 字，一条最多 ${SAID_LIMITS.chars} 字：从他这句里选连着的一段，会标成摘录` };
+  if (rejectReason(text) === 'secret') return { ok: false, error: '里面有密码或密钥，不记' };
+  const entry = { text, at: w.at ?? now, from: { channel: w.channel ?? '', ...(w.messageId ? { messageId: String(w.messageId) } : {}), ...(w.place ? { place: w.place } : {}) }, ...(squash(text) !== squash(w.text) ? { excerpt: true } : {}) };
+  if (action === 'add') {
+    if (list.some((s) => squash(s.text) === squash(text))) return { ok: true, note: 'already there' };
+    if (list.length >= SAID_LIMITS.entries) return { ok: false, error: `这里已经记了 ${list.length} 条他的话（最多 ${SAID_LIMITS.entries}）：先 replace 或 remove 一条` };
+    card.said = [...list, entry];
+  } else {
+    const f = find(); if (f.error) return { ok: false, error: f.error };
+    card.said = list.map((s, i) => (i === f.index ? entry : s));
+  }
+  return { ok: true, entry };
+}
+
+const COUNT_LABEL = {
+  person: { dm: '私聊', group: '群里说话', sent: '你发给他', reply: '回复', comment: '评论', like: '点赞', follow: '关注', mention: '提到' },
+  place: { seen: '看到群里说话', mention: '有人 @ 你', sent: '你在群里说' },
+};
 const TIER_LABEL = { owner: '是他', talked: '聊过', seen: '只在帖子里打过交道', contact: '在好友列表里，没怎么说过话' };
+const KIND_LABEL = { place: '一个群', app: '一个 App', site: '一个网站' };
+const FROM_LABEL = { qq: 'QQ 私聊', desk: '窗口里', 'qq-group': '在群里' };
 
 function ago(ms) {
   const d = Math.floor(ms / 86400000);
@@ -401,14 +532,17 @@ function ago(ms) {
   return h >= 1 ? `${h} 小时前` : '刚才';
 }
 
-/** One person, as she remembers them (used in the message that wakes her about them). */
+/** One card, as she remembers it (used in the message that wakes her about them): who or what, the impression, his words about it. */
 export function renderPerson(p, now = Date.now()) {
   if (!p) return '';
+  const kind = cardKind(p), labels = COUNT_LABEL[kind] ?? {};
   const name = p.names[0] || p.handles[0] || p.id;
-  const counts = Object.entries(p.counts).filter(([, v]) => v > 0).map(([k, v]) => `${COUNT_LABEL[k] ?? k} ${v} 次`).join('，');
+  const counts = Object.entries(p.counts).filter(([, v]) => v > 0).map(([k, v]) => `${labels[k] ?? k} ${v} 次`).join('，');
   const also = p.names.length > 1 ? `，也叫 ${p.names.slice(1).join('/')}` : '';
-  const head = `${name}（${p.handles.join('、')}${also}）：${TIER_LABEL[p.tier] ?? p.tier}${counts ? `；${counts}` : ''}${p.lastSeen ? `；上次 ${ago(now - p.lastSeen)}` : ''}`;
-  return p.impression ? `${head}\n  印象：${p.impression}` : head;
+  const what = kind === 'person' ? TIER_LABEL[p.tier] ?? p.tier : KIND_LABEL[kind];
+  const head = `${name}（${p.handles.join('、')}${also}）：${what}${counts ? `；${counts}` : ''}${p.lastSeen ? `；上次 ${ago(now - p.lastSeen)}` : ''}`;
+  const said = (p.said ?? []).map((s) => `  他交代过（${[s.at ? dayMark(s.at, now) : '', FROM_LABEL[s.from?.channel] ?? s.from?.channel ?? '', s.excerpt ? '摘录' : ''].filter(Boolean).join('，')}）：${String(s.text).replace(/\s*\n+\s*/g, ' / ')}`);
+  return [head, ...(p.impression ? [`  印象：${p.impression}`] : []), ...said].join('\n');
 }
 
 /** The model's (or her own) one line about a person. The owner has no card line: he has his bank. */
