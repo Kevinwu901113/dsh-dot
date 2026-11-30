@@ -591,6 +591,10 @@ export function apply(ctx, config = {}, deps = {}) {
     }, cfg.selfSettleMs);
     timer.unref?.();
   };
+  // Every group message that gets past the ignore list and the loop breaker, woken for or not: { groupId, userId,
+  // mentioned, at } — what memory counts on the group's card. No words: what is said there is not kept unless it wakes her.
+  const seenListeners = new Set();
+  qq.onGroupSeen = (fn) => { seenListeners.add(fn); return () => seenListeners.delete(fn); };
   // "He is typing" (NapCat input_status notices, his private chat only): { userId, fromOwner, typing }.
   const typingListeners = new Set();
   qq.onTyping = (fn) => { typingListeners.add(fn); return () => typingListeners.delete(fn); };
@@ -1044,6 +1048,7 @@ export function apply(ctx, config = {}, deps = {}) {
       const g = groupLines.get(String(ev.group_id)) ?? [];
       g.push(`${who}：${text.slice(0, 120)}`); while (g.length > 8) g.shift(); groupLines.set(String(ev.group_id), g);
     }
+    if (isGroup) for (const fn of seenListeners) { try { fn({ groupId: String(ev.group_id), userId: String(ev.user_id), mentioned: mentionedSelf(ev, selfId), at: Date.now() }); } catch (err) { logger.warn(`qq group-seen listener: ${err.message}`); } }
     if (!wanted) return;
     // `fromOwner`: his words in her main line (private only). `owner`: the number is his, wherever it was said — in a
     // group it stays a group message, marked as his.

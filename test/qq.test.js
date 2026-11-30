@@ -96,12 +96,14 @@ test('qq: boots with the computer — configures, starts NapCat, connects throug
   sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'group', group_id: 777, user_id: 20002, self_id: 10001, message: [{ type: 'text', data: { text: '随便聊聊' } }], sender: { card: '宽' } }));
   assert.equal(got.length, before);
   got.splice(1);
-  // own messages and un-mentioned group chatter are ignored; an @ wakes
+  // own messages and un-mentioned group chatter are ignored; an @ wakes; every group message is told as seen, words left out
+  const seen = []; h.ctx.dshQq.onGroupSeen((e) => seen.push(e));
   sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'private', user_id: 10001, self_id: 10001, message: [{ type: 'text', data: { text: 'me' } }] }));
   sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'group', group_id: 777, user_id: 30003, self_id: 10001, message: [{ type: 'text', data: { text: 'noise' } }], sender: { card: '路人' } }));
   sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'group', group_id: 777, user_id: 30003, self_id: 10001, message: [{ type: 'at', data: { qq: '10001' } }, { type: 'text', data: { text: ' 来看这个' } }], sender: { card: '路人' } }));
   assert.equal(got.length, 2);
   assert.deepEqual([got[1].kind, got[1].groupId, got[1].text], ['group', '777', '@我 来看这个']);
+  assert.deepEqual(seen.map((e) => [e.groupId, e.userId, e.mentioned, Object.keys(e).sort().join()]), [['777', '30003', false, 'at,groupId,mentioned,userId'], ['777', '30003', true, 'at,groupId,mentioned,userId']]);
   // sending: the tool → OneBot action with echo; bubbles split
   const tool = h.tools.find((t) => t.name === 'qq_send');
   const p = tool.execute({ to: 'owner', text: '在\n刚看到' });
@@ -659,6 +661,7 @@ test('qq: ignore list — hers to skip: the setting, and qq-bridge\'s bot from c
   const compat = { ignoredUins: () => ['30003'] };
   const get = h.ctx.get; h.ctx.get = (n) => (n === 'dshDotCompat' ? compat : get(n));
   const got = []; h.ctx.dshQq.onMessage((m) => got.push(m));
+  const seen = []; h.ctx.dshQq.onGroupSeen((e) => seen.push(e));
   h.ready(); await tick(30);
   const sock = FakeSocket.last;
   sock.emit('message', JSON.stringify({ post_type: 'meta_event', meta_event_type: 'lifecycle', sub_type: 'connect', self_id: 10001 }));
@@ -668,6 +671,7 @@ test('qq: ignore list — hers to skip: the setting, and qq-bridge\'s bot from c
   at(40004, 'a person');
   sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'private', user_id: 30003, self_id: 10001, message: [{ type: 'text', data: { text: 'pm' } }] }));
   assert.deepEqual(got.map((m) => m.userId), ['40004']);
+  assert.deepEqual(seen.map((e) => e.userId), ['40004'], 'an ignored number is not counted as seen either');
   const status = await h.cmd().handler({ rawInput: '' });
   assert.match(status.text, /not answered: 30003 \(30003: qq-bridge's bot\)/);
   h.stop();

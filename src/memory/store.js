@@ -327,7 +327,7 @@ function addHandle(memory, p, handle) {
  * handles seen, the name, the tier, and count the event. kind: dm | group | reply | comment |
  * like | follow | sent | mention | null (no count: a friend-list sync).
  */
-export function touchPerson(memory, { handles = [], platform = '', name = '', tier = 'talked', kind = 'dm', at = Date.now() }) {
+export function touchPerson(memory, { handles = [], platform = '', name = '', tier = 'talked', kind = 'dm', at = Date.now(), times = 1 }) {
   // One card is one kind of thing: the first handle says which; handles of another kind are not this card's.
   const first = handles.find(Boolean);
   const hs = [...new Set(handles.filter((h) => h && kindOf(h) === kindOf(first)))];
@@ -338,7 +338,7 @@ export function touchPerson(memory, { handles = [], platform = '', name = '', ti
   const n = String(name ?? '').trim();
   if (n && !p.names.includes(n)) p.names = [n, ...p.names].slice(0, 8);
   if (cardKind(p) === 'person') p.tier = higherTier(tier, p.tier);
-  if (kind) { p.counts[kind] = (p.counts[kind] ?? 0) + 1; p.lastSeen = Math.max(p.lastSeen ?? 0, at); }
+  if (kind) { p.counts[kind] = (p.counts[kind] ?? 0) + times; p.lastSeen = Math.max(p.lastSeen ?? 0, at); }
   return p;
 }
 
@@ -431,6 +431,23 @@ export function syncFriends(memory, platform, friends, { at = Date.now() } = {})
     for (const n of shown) if (!p.names.includes(n)) p.names.push(n);
   }
   return { merged, linked };
+}
+
+/**
+ * The groups she is in, as the app lists them ([{ gid, name }]): each has its card (made the first time it is listed, if
+ * nothing made it before), its name as it is now first and the old ones kept. No count: being listed is not an event.
+ */
+export function syncGroups(memory, platform, groups, { at = Date.now() } = {}) {
+  let made = 0;
+  for (const g of groups ?? []) {
+    const gid = String(g?.gid ?? g?.group_id ?? '').trim(), name = String(g?.name ?? g?.group_name ?? '').trim();
+    if (!gid) continue;
+    const h = `${platform}:group:${gid}`;
+    if (!byHandle(memory.people, h)) made++;
+    const p = touchPerson(memory, { handles: [h], platform, name, kind: null, at });
+    if (name && p.names[0] !== name) p.names = [name, ...p.names.filter((n) => n !== name)].slice(0, 8); // renamed back: the name it has now first
+  }
+  return { made };
 }
 
 // ── what he said about someone or somewhere (said) ──────────────────────────────

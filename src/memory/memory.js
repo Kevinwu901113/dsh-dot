@@ -25,7 +25,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import {
   DEFAULT_LIMITS, bankOp, noteChange, bankSize, bankUsage, bankFull, emptyMemory, findPerson, normalizeMemory, openOp, expireOpen, openView, renderItem, setImpression,
   handleOf, renderPerson, renderStanding, search, touchPerson, rejectReason, wordOp,
-  resolvePerson, setOwner, ownerOf, ownerNames, proposeMerge, approveMerge, mergePeople, syncFriends, cardKind, findCard,
+  resolvePerson, setOwner, ownerOf, ownerNames, proposeMerge, approveMerge, mergePeople, syncFriends, syncGroups, cardKind, findCard,
 } from './store.js';
 import { createRecall, factLines } from './recall.js';
 import { createFacts } from './facts.js';
@@ -99,6 +99,8 @@ export const defaults = {
   recallDashscopeUrl: 'https://dashscope.aliyuncs.com', // a workspace host (https://<ws>.cn-beijing.maas.aliyuncs.com) works too
 };
 
+/** How often what is counted from her groups is written down at most (a group may say a lot; each line need not touch the disk). */
+const SEEN_SAVE_MS = 60_000;
 // Messages that wake her and are worth remembering against: his, QQ / phone notifications, schedules.
 const RECALL_WAKES = (src) => src.kind === 'user' || src.kind === 'schedule' || (src.kind === 'dsh-dot' && src.form === 'phone-notification');
 
@@ -469,6 +471,13 @@ export function apply(ctx, config = {}) {
     if (typeof d?.hers === 'function') return Boolean(d.hers(id, cwd));
     return Boolean(cwd && inside(home, cwd)) || (Boolean(id) && id === d?.session?.());
   };
+  /** What she said reached `to` (a QQ target: "user:<n>" or "group:<n>"): counted on that card, `times` messages. → the card, or null. */
+  const sentTo = (to, times = 1) => {
+    const m = /^(user|group):(\d+)$/.exec(String(to ?? ''));
+    if (!m) return null;
+    return m[1] === 'user' ? touchPerson(memory, { handles: [`qq:${m[2]}`], platform: 'qq', tier: 'talked', kind: 'sent' })
+      : touchPerson(memory, { handles: [`qq:group:${m[2]}`], platform: 'qq', kind: 'sent', times });
+  };
   // What she says is on record where it goes out, never worked out from what kind of turn it was: QQ at the moment
   // it has been sent (dshQq.onSent — her qq_send and the relayed answer of a turn alike), every other way out by
   // whoever sends it (api.herSaid: the desktop, another IM, her phone's QQ).
@@ -478,9 +487,23 @@ export function apply(ctx, config = {}) {
     const session = dot()?.session?.() ?? '';
     record({ at: m.at, who: 'her', session, to: m.toOwner ? 'owner' : m.to, text });
     if (!running.has(session)) recall.said();
-    const n = /^user:(\d+)$/.exec(String(m.to ?? ''));
-    if (n) { touchPerson(memory, { handles: [`qq:${n[1]}`], platform: 'qq', tier: 'talked', kind: 'sent' }); save(); }
+    // On the card of whom or where it went: a group counts the messages that reached it (each bubble and picture is one there).
+    if (sentTo(m.to, Math.max(1, (m.said ?? []).length + (m.images ?? []).length))) save();
   }) ?? (() => {}), 'dsh-dot/memory: her qq words'));
+  // Every group message she could see, woken for or not (dshQq.onGroupSeen): the group's card counts it, and the ones that
+  // @ her. Many and cheap: kept in memory and written to disk at most once a minute (or with whatever is saved first).
+  let seenTimer = null;
+  const seenSave = () => { clearTimeout(seenTimer); seenTimer = null; save(); };
+  ctx.inject?.(['dshQq'], (c) => c.effect(() => {
+    const off = (c.dshQq ?? ctx.get('dshQq'))?.onGroupSeen?.((e) => {
+      if (!e?.groupId) return;
+      const h = `qq:group:${e.groupId}`, at = Number(e.at) || Date.now();
+      const p = touchPerson(memory, { handles: [h], platform: 'qq', kind: 'seen', at });
+      if (p && e.mentioned) p.counts.mention = (p.counts.mention ?? 0) + 1;
+      if (!seenTimer) { seenTimer = setTimeout(seenSave, SEEN_SAVE_MS); seenTimer.unref?.(); }
+    }) ?? (() => {});
+    return () => { off(); if (seenTimer) seenSave(); };
+  }, 'dsh-dot/memory: what is said in her groups, counted'));
   ctx.on('session/event', (session, event) => {
     const id = session?.id;
     if (!id || !event || !isConversation(id, session?.header?.cwd)) return;
@@ -929,8 +952,7 @@ export function apply(ctx, config = {}) {
       if (!String(text ?? '').trim()) return;
       record({ ...(at ? { at } : {}), who: 'her', session, ...(to ? { to: String(to) } : {}), text: String(text) });
       if (!running.has(session)) recall.said();
-      const m = /^user:(\d+)$/.exec(String(to ?? ''));
-      if (m) { touchPerson(memory, { handles: [`qq:${m[1]}`], platform: 'qq', tier: 'talked', kind: 'sent' }); save(); }
+      if (sentTo(to)) save();
     },
     /** A real event with someone, from any channel: { handles, platform, name, tier, kind }. Returns the person. */
     touch(e) { const p = touchPerson(memory, e); if (p) save(); return p; },
@@ -943,6 +965,7 @@ export function apply(ctx, config = {}) {
     /** When the last thing was said in her conversation (his words or hers) before `before`; 0 when nothing. */
     lastSaidAt(before = Date.now()) { for (let i = lines.length - 1; i >= 0; i--) { const l = lines[i]; if (l.at < before && (l.who === 'owner' || l.who === 'her')) return l.at; } return 0; },
     syncFriends(platform, friends) { const r = syncFriends(memory, platform, friends); save(); audit('friends-synced', { platform, friends: friends?.length ?? 0, ...r }); return r; },
+    syncGroups(platform, groups) { const r = syncGroups(memory, platform, groups); save(); audit('groups-synced', { platform, groups: groups?.length ?? 0, ...r }); return r; },
     /**
      * Cards for a batch of wake items, deduplicated, the owner left out: where each was said first (`places`, looked
      * up apart — a lookup returns the first card it finds), then who said it (`by`; older items: their `handles`).
@@ -1017,6 +1040,7 @@ export function apply(ctx, config = {}) {
     if (!q.connected || typeof q.friends !== 'function' || Date.now() - lastFriendSync < 6 * 3600000) return;
     lastFriendSync = Date.now();
     try { api.syncFriends('qq', await q.friends()); } catch (err) { lastFriendSync = 0; logger.warn(`friend list sync failed: ${err.message}`); }
+    if (typeof q.groups === 'function') { try { api.syncGroups('qq', await q.groups()); } catch (err) { logger.warn(`group list sync failed: ${err.message}`); } }
   }
   ctx.effect(() => { const first = setTimeout(() => { void syncQq(); }, 20000); const t = setInterval(() => { void syncQq(); }, 5 * 60000); first.unref?.(); t.unref?.(); return () => { clearTimeout(first); clearInterval(t); }; }, 'dsh-dot/memory: qq identities');
 

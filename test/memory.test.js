@@ -340,7 +340,7 @@ function harness({ llmReply = '{}', recall = false } = {}) {
   writeFileSync(join(process.env.DSH_HOME, 'dsh-memory.json'), JSON.stringify({ recall: { backend: recall ? 'local' : 'off' } }));
   const home = join(mkdtempSync(join(tmpdir(), 'home-')), 'dot');
   const listeners = [], contexts = [], tools = {}, effects = [], injected = [], archived = [], audit = [];
-  const qqSent = new Set(), pendingSends = new Map(), turn = new Map(); // stand-ins for dsh-dot/qq and dsh-dot/dot, who say what went out
+  const qqSent = new Set(), groupSeen = new Set(), pendingSends = new Map(), turn = new Map(); // stand-ins for dsh-dot/qq and dsh-dot/dot, who say what went out
   let session = 's1'; let tokens = 1000; let frozen = 0, released = 0;
   const agents = new Map();
   const agentFor = (id) => agents.get(id) ?? agents.set(id, { session: { id }, inject: (m) => injected.push({ id, m }) }).get(id);
@@ -350,7 +350,7 @@ function harness({ llmReply = '{}', recall = false } = {}) {
     workspaceRegistry: { archiveSession: async (id) => { archived.push(id); } },
     agents: { get: (id) => agentFor(id) },
     tokenMeter: { measure: () => ({ totalTokens: tokens }) },
-    dshQq: { owner: '7', onSent: (fn) => { qqSent.add(fn); return () => qqSent.delete(fn); } },
+    dshQq: { owner: '7', onSent: (fn) => { qqSent.add(fn); return () => qqSent.delete(fn); }, onGroupSeen: (fn) => { groupSeen.add(fn); return () => groupSeen.delete(fn); } },
     dshComputer: { audit: (e) => audit.push(e) },
   };
   const calls = [], warns = [];
@@ -383,7 +383,7 @@ function harness({ llmReply = '{}', recall = false } = {}) {
     if (type === 'assistant/message') turn.set(id, { ...st, last: data?.message?.content?.[0]?.text ?? '' });
     if (type === 'turn/end') { turn.delete(id); if (st.desktop && !st.sent && st.last && !/^DOT_SILENT/.test(st.last) && id !== 'errand') services.dotMemory?.herSaid?.({ session: id, text: st.last }); }
   };
-  return { ctx, home, services, contexts, tools, injected, archived, audit, calls, warns, emit, effects, recallEmbedder: charEmbedder, get session() { return session; }, set tokens(n) { tokens = n; }, get frozen() { return [frozen, released]; } };
+  return { ctx, home, services, contexts, tools, injected, archived, audit, calls, warns, emit, effects, groupSeen: (e) => groupSeen.forEach((fn) => fn(e)), qqSent: (m) => qqSent.forEach((fn) => fn(m)), recallEmbedder: charEmbedder, get session() { return session; }, set tokens(n) { tokens = n; }, get frozen() { return [frozen, released]; } };
 }
 const msg = (text) => ({ message: { content: [{ type: 'text', text }] } });
 const say = (h, text) => { h.emit('s1', 'turn/start', {}); h.emit('s1', 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text }] }, { surfaceOp: 'append' }); h.emit('s1', 'assistant/message', msg('嗯')); h.emit('s1', 'turn/end', {}); };
@@ -503,6 +503,31 @@ test('people cards for the people who wake her; owner excluded', () => {
   assert.match(cards[1], /^阿满（qq:42）：聊过/);
   assert.equal(cards.length, 2);
   assert.deepEqual(mem.ownerNames(), ['宽']);
+});
+
+test('a group as she sees it: every message counted (and the ones that @ her), written down at most once a minute; what she sent there counted by the messages that arrived; the group list names them', async () => {
+  const h = harness();
+  apply(h.ctx, { home: h.home });
+  const mem = h.services.dotMemory;
+  const file = join(h.home, 'memory', 'memory.json');
+  const onDisk = () => Object.values(JSON.parse(readFileSync(file, 'utf8')).people).find((p) => p.handles.includes('qq:group:9'));
+  const t0 = Date.now();
+  for (let i = 0; i < 5; i++) h.groupSeen({ groupId: '9', userId: String(40 + i), mentioned: i === 3, at: t0 + i });
+  assert.match(mem.card('qq:group:9'), /^qq:group:9（qq:group:9）：一个群；看到群里说话 5 次，有人 @ 你 1 次；上次 刚才/);
+  assert.equal(existsSync(file) ? onDisk() : undefined, undefined, 'not written for each line');
+  assert.equal(mem.resolve({ handles: ['qq:40'] }), null, 'no card for the people who only talked there');
+  // what she sent: her qq_send (each bubble and picture a message there), and another way out (herSaid)
+  h.qqSent({ to: 'group:9', said: ['好', '我看看'], images: ['face:14'], at: t0 + 10 });
+  mem.herSaid({ session: 's1', text: '来了', to: 'group:9' });
+  assert.match(mem.card('qq:group:9'), /你在群里说 4 次/);
+  assert.equal(onDisk().counts.seen, 5, 'written with the next save');
+  // the group list: a card for each, the name as it is now first, the old one kept
+  mem.syncGroups('qq', [{ gid: '9', name: '周末跑团' }, { gid: '10', name: '公司群' }]);
+  mem.syncGroups('qq', [{ gid: '9', name: '周末跑团（新）' }]);
+  mem.syncGroups('qq', [{ gid: '9', name: '周末跑团' }]);
+  assert.deepEqual(mem.resolve({ handles: ['qq:group:9'] }).names, ['周末跑团', '周末跑团（新）']);
+  assert.equal(mem.resolve({ handles: ['qq:group:10'] }).counts.seen, undefined, 'being listed is not seen');
+  for (const d of h.effects) if (typeof d === 'function') d();
 });
 
 test('people and groups counted apart: the panel, /dot people, the consolidation\'s list and what it may write', async () => {
