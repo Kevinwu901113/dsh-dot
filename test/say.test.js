@@ -234,3 +234,12 @@ test('say: the clock — the time and the part of the day as code tells them, an
   assert.match(calls[0].text, /（现在 2026-11-29 15:00 星期日 下午，在这之前你们 9 小时没说话）/);
   assert.equal(calls[0].system, '# 你是 小点', 'the system prompt is still her card alone');
 });
+
+test('say: what he is in is a fact beside a report, never one of its sentences — a thing stopped with him there, a thing just begun', async () => {
+  const { reportInput, leadInput } = await import('../src/dot/say.js');
+  const text = reportInput({ his: '那个别弄了，去查天气', must: ['「发短信」做完了。结果：发了。'], stickers: [], lead: { stopped: true, opened: true } });
+  assert.match(text, /（他刚说：[^\n]*）\n（另外：手上的事你已经停下了；他在场，知道这回事。）\n（另外：他要的另一件事你已经交给自己的手去做了，刚开始，还没有任何东西回来[^\n]*）\n（把下面【】里的话[^\n]*\n【「发短信」做完了。结果：发了。】$/);
+  assert.doesNotMatch(reportInput({ his: 'x', must: ['「发短信」做完了。'], stickers: [] }), /另外/, 'nothing beside it: as before');
+  // nothing to tell: her line to his words, with the same two facts
+  assert.match(leadInput({ his: '别弄了', stickers: [], opened: false, stopped: true }), /（他刚说：别弄了）\n（手上的事你已经停下了；他在场，知道这回事。[^\n]*\[不回\]。）$/);
+});

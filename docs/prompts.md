@@ -44,7 +44,7 @@
 | | 代码看到的事，跟在那一步的结果后面 | 同一个错 `dot.hands.same-error`、同一个屏幕 `.same-screen`、打了她没给的字 `.own-words`、她给的话被检查表退回 `.reply-check`；手艺簿 `dot.howto.given` |
 | | 停下要他点头时记的那句 | `dot.gates.him.q` `.ask.q` `.spend.q` |
 | 说话（「说」那次单独的调用） | 照对话说 | `dot.say.dialogue` `.dialogue.unprompted` `.now` `.end` `.end.unprompted` `.end.where` `.lead` `.lead.stopped`（他在场时停下的事：接他一句或不回）`.about` `.fact` `.fact.running` `.fact.none` `.instead` `.faces` `.stickers` `.stickers.none`；以前怎么回的 `dot.say.past`；卡里没有讲说话的那一节时接在后面的 `dot.say.style` |
-| | 照事情簿说 | `dot.say.report` `.report.his` `.report.may` `.report.about` `.report.unprompted`；事情簿写成的平白句子 `dot.plain.*` |
+| | 照事情簿说 | `dot.say.report` `.report.his` `.report.may` `.report.about` `.report.unprompted` `.report.stopped` `.report.opened`（旁边他在场的事：停下了、刚交出去，只是事实）；事情簿写成的平白句子 `dot.plain.*` |
 | | 退回的理由 | `dot.reply-check` `.phrases` `.stage`（要说出去的话里有 `persona.checks.txt` 列的说法或括号动作） |
 | 插件以自己的名义发给他 | 这一轮出错 / 他的话没接到 | `dot.turn-failed` / `dot.turn-lost` |
 | | 模型额度用完 / 登录或 key 用不了 | `dot.account.quota` / `dot.account.auth`；提供方给了恢复时间时附 `dot.account.until` |

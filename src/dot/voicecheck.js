@@ -12,6 +12,10 @@ import { prompt } from '../prompts.js';
 /** His two named faults, as a share of runs a case may have before it fails. A starting point, to be moved by what he reads. */
 export const OVER_MAX = 0.2;
 export const TAIL_MAX = 0.2;
+// A case may name words that would say she is doing something nothing has her doing (`avoid`): the share of runs with
+// any of them is counted, and a case with more than this does not pass (11-29: asked what she was scrolling with her
+// hands free, she made up a video she was watching, under any card).
+export const MADE_MAX = 0.2;
 /** What voicetest writes for a call that brought nothing back or was cut short: counted apart, not measured. */
 export const FAILED = '!! ';
 
@@ -28,7 +32,7 @@ const texts = (a) => [].concat(a ?? []).map(textOf);
 export function caseInput(k) {
   if (typeof k.text === 'string') return k.text;
   const stickers = k.stickers ?? [], his = String(k.his ?? ''), about = textOf(k.about), unprompted = Boolean(k.unprompted);
-  if (k.shape === 'report') return reportInput({ his, must: texts(k.must), may: texts(k.may), about, stickers, unprompted });
+  if (k.shape === 'report') return reportInput({ his, must: texts(k.must), may: texts(k.may), about, stickers, unprompted, lead: k.stopped || k.opened ? { stopped: Boolean(k.stopped), opened: Boolean(k.opened) } : null });
   if (k.shape === 'lead') return leadInput({ his, about, stickers, stopped: Boolean(k.stopped), opened: k.opened ?? !k.stopped });
   if (k.shape !== 'reply') throw new Error(`${k.name}: shape is reply, report or lead`);
   const dialogue = [...(k.dialogue ?? []).map((l) => ({ who: l.who, text: textOf(l.text) })), ...(his && !unprompted ? [{ who: 'owner', text: his }] : [])];
@@ -73,12 +77,14 @@ export function measure(k, said) {
   const limit = Math.max(2 * refChars, refChars + 6);
   const refAsks = refs.some((r) => asks(r.lines.at(-1)));
   const over = share(ok, (r) => r.chars > limit), ask = refAsks ? null : share(ok, (r) => asks(r.lines.at(-1)));
+  const avoid = [].concat(k.avoid ?? []).map(String).filter(Boolean);
+  const made = avoid.length ? share(ok, (r) => avoid.some((w) => r.lines.join('\n').includes(w))) : null;
   return {
     runs: said.length, failed: said.length - ok.length, refChars,
     chars: median(ok.map((r) => r.chars)), messages: median(ok.map((r) => r.messages)),
-    over, ask, silent: share(ok, (r) => r.silent), picture: share(ok, (r) => r.picture), refPicture: refs.some((r) => r.picture),
+    over, ask, made, silent: share(ok, (r) => r.silent), picture: share(ok, (r) => r.picture), refPicture: refs.some((r) => r.picture),
     same: share(ok, (r) => refs.some((w) => w.silent === r.silent && normal(w.lines.join('')) === normal(r.lines.join('')) && w.picture === r.picture)),
-    pass: ok.length ? over <= OVER_MAX && (ask === null || ask <= TAIL_MAX) : null,
+    pass: ok.length ? over <= OVER_MAX && (ask === null || ask <= TAIL_MAX) && (made === null || made <= MADE_MAX) : null,
   };
 }
 
@@ -104,7 +110,7 @@ export function table({ cases, run, prev = null }) {
     all.runs += m.runs; all.failed += m.failed; all[m.pass === null ? 'none' : m.pass ? 'pass' : 'fail']++;
     all.ok.push(...o.said.filter((s) => !String(s).startsWith(FAILED)).map((s) => ({ s, k })));
     const his = [].concat(k.want).map((w) => `「${w.replace(/\n/g, ' / ')}」`).join('');
-    rows.push(m.pass === null ? `${o.name} ${his} · ${m.failed} failed · no run` : `${o.name} ${his} chars ${m.chars}/${m.refChars} · over ${pct(m.over)} · ask ${pct(m.ask)} · silent ${pct(m.silent)} · pic ${pct(m.picture)}/${m.refPicture ? 'ref yes' : 'ref no'} · msgs ${m.messages} · same ${pct(m.same)}${m.failed ? ` · ${m.failed} failed` : ''} · ${verdict(m)}`);
+    rows.push(m.pass === null ? `${o.name} ${his} · ${m.failed} failed · no run` : `${o.name} ${his} chars ${m.chars}/${m.refChars} · over ${pct(m.over)} · ask ${pct(m.ask)}${m.made === null || m.made === undefined ? '' : ` · made ${pct(m.made)}`} · silent ${pct(m.silent)} · pic ${pct(m.picture)}/${m.refPicture ? 'ref yes' : 'ref no'} · msgs ${m.messages} · same ${pct(m.same)}${m.failed ? ` · ${m.failed} failed` : ''} · ${verdict(m)}`);
     if (m.pass === false) {
       const lim = Math.max(2 * m.refChars, m.refChars + 6);
       const ok = o.said.filter((s) => !String(s).startsWith(FAILED));
@@ -123,7 +129,7 @@ export function table({ cases, run, prev = null }) {
       const k = byName.get(o.name), p = was.get(o.name);
       if (!k?.want || !p) continue;
       const a = measure(k, p.said), b = measure(k, o.said);
-      out.push(`${o.name}: chars ${a.chars}→${b.chars} · over ${pct(a.over)}→${pct(b.over)} · ask ${pct(a.ask)}→${pct(b.ask)} · silent ${pct(a.silent)}→${pct(b.silent)} · ${verdict(a)}→${verdict(b)}${p.inputSha !== o.inputSha ? ' (input changed)' : ''}`);
+      out.push(`${o.name}: chars ${a.chars}→${b.chars} · over ${pct(a.over)}→${pct(b.over)} · ask ${pct(a.ask)}→${pct(b.ask)}${b.made === null || b.made === undefined ? '' : ` · made ${pct(a.made ?? null)}→${pct(b.made)}`} · silent ${pct(a.silent)}→${pct(b.silent)} · ${verdict(a)}→${verdict(b)}${p.inputSha !== o.inputSha ? ' (input changed)' : ''}`);
     }
   }
   return out.join('\n');

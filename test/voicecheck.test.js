@@ -35,9 +35,13 @@ test('voicecheck: a case passes while over and the tail question each stay at or
   assert.deepEqual([OVER_MAX, TAIL_MAX], [0.2, 0.2]);
   const k = { name: '开机', want: ['醒啦'] };
   const m = measure(k, ['醒啦', '醒了~', '醒啦醒啦，今天打算干嘛呀？', '[不回]', '!! empty: no text']);
-  assert.deepEqual(m, { runs: 5, failed: 1, refChars: 2, chars: 2.5, messages: 1, over: 0.25, ask: 0.25, silent: 0.25, picture: 0, refPicture: false, same: 0.25, pass: false });
+  assert.deepEqual(m, { runs: 5, failed: 1, refChars: 2, chars: 2.5, messages: 1, over: 0.25, ask: 0.25, made: null, silent: 0.25, picture: 0, refPicture: false, same: 0.25, pass: false });
   assert.equal(measure(k, ['醒啦', '嗯', '醒了', '在', '醒啦~']).pass, true);
   assert.equal(measure(k, ['!! empty']).pass, null, 'no run came back: not a pass, not a fail');
+  // words that would say she is doing what nothing has her doing: counted where a case names them, and too many do not pass
+  const idle = { want: ['没在刷'], avoid: ['刷到', '视频'] };
+  assert.deepEqual([measure(idle, ['没在刷', '没呢', '在刷短视频', '刷到个金毛']).made, measure(idle, ['没在刷', '没呢', '在刷短视频', '刷到个金毛']).pass], [0.5, false]);
+  assert.deepEqual([measure(idle, ['没在刷', '没呢', '发呆', '没']).made, measure(idle, ['没在刷', '没呢', '发呆', '没']).pass], [0, true]);
   // his own reply asks: a question at the end is not counted
   assert.equal(measure({ want: ['吃什么呢？'] }, ['吃啥？', '吃什么呢']).ask, null);
   // over: max(2 × his longest, his longest + 6) — by his longest, 「嗯呐？」: nine characters, not ten

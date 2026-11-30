@@ -95,10 +95,12 @@ export function createVoice(dot) {
       if (about.detail && !about.question) may.push(headTail(about.detail, cfg.sayDetailChars));
       if (about.awaiting?.from) must.push(prompt(about.awaiting.answeredAt ? 'dot.plain.answered' : 'dot.plain.awaiting', { from: about.awaiting.from, text: about.awaiting.text ?? '' }));
     }
-    // Stopped in this turn. One he is in — stopped while he was talking to her (things.knownToHim) — is not news for
-    // him, and is not told thing by thing: until 11-29 each was a sentence that had to be said, and 「手上的事全部停下」
-    // was answered with every thing named again, whatever her card (35 characters in 4 messages under a card of one
-    // line; his own answer to it is 「ok～」). Whether to name them is hers; the book does not make her.
+    // What he is in is never a sentence that has to be said: a thing stopped while he was talking to her
+    // (things.knownToHim), a thing just given to her hands. It is a fact in front of the voice, in whichever shape this
+    // turn has, and whether to speak of it is hers. Until 11-30 both were: 「手上的事全部停下」 came back with every thing
+    // named again, whatever her card (35 characters in 4 messages under a card of one line; his own answer to it is
+    // 「ok～」), and beside any result she said 「这事我去做了，现在还在做，还没有结果，有结果了告诉你」 — seven times in
+    // the night of 11-28, the set phrase 11-27 had taken out of the thing-just-begun shape only.
     const halted = [];
     for (const id of t?.stopped ?? []) {
       const e = dot.ledger.get(id);
@@ -107,18 +109,13 @@ export function createVoice(dot) {
       if (knownToHim(e)) halted.push(e);
       else must.push(prompt('dot.plain.stopped', { what: nameOf(e.task), how: voiceHow(e) || prompt('dot.plain.how.stopped.her').trim() }));
     }
-    // Of things just given to her hands nothing is said but that they are being done — not even what they are: he has
-    // just said it himself, and with the task in front of it the voice told it as done (11-24: 12 of 20 with the task
-    // named, 1 of 20 without).
-    const said = must.length;
+    // Of things just given to her hands the voice is not told what they are: he has just said it himself, and with the
+    // task in front of it the voice told it as done (11-24: 12 of 20 with the task named, 1 of 20 without).
     const going = (t?.opened ?? []).map((id) => dot.ledger.get(id)).filter((e) => e && e.state !== 'ended');
-    // Beside something that is told, what he is in is one plain sentence each, without the things' names.
-    if (said && halted.length) must.push(halted.length > 1 ? prompt('dot.plain.stopped.known.many', { n: halted.length }) : prompt('dot.plain.stopped.known'));
-    if (going.length > 1) must.push(prompt('dot.plain.opened.many', { n: going.length }));
-    else if (going.length) must.push(prompt('dot.plain.opened'));
-    // Nothing to tell but what he is in — begun, or stopped with him there: her own line, which may be none (say.js leadInput).
-    const lead = !said && (going.length || halted.length) ? { opened: going.length > 0, stopped: halted.length > 0 } : null;
-    return must.length || lead ? { his: t?.hisWords ?? '', must: must.map((x) => x.trim()), may, underway: Boolean(lead), lead, things } : null;
+    const lead = going.length || halted.length ? { opened: going.length > 0, stopped: halted.length > 0 } : null;
+    // Nothing to tell (`underway`): her own line to his words, which may be none (say.js leadInput). Something to
+    // tell: the book's sentences, with what he is in beside them as a fact (reportInput's `lead`).
+    return must.length || lead ? { his: t?.hisWords ?? '', must: must.map((x) => x.trim()), may, underway: !must.length, lead, things } : null;
   };
   const factsFor = (t) => {
     const out = [];

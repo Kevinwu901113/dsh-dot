@@ -191,7 +191,7 @@ test('what she writes in her conversation goes to no one; what she says is writt
   const call = h.llmCalls[0];
   assert.equal(call.system, '# 你是 小点\n## 怎么说话\n话不多。', 'the system prompt is her card and nothing else');
   assert.ok(!('tools' in call) && call.reasoningEffort === 'off' && !('sessionId' in call), 'no tools, no thinking, nobody\'s session');
-  assert.match(call.messages[0].content[0].text, /^（你的表情包夹里现在有：sticker:31d44003ce 开心猫[\s\S]*他：在干嘛呀\n\n（现在 \d{4}-\d\d-\d\d \d\d:\d\d 星期. \S+?）\n（你手上没有在做的事，这一轮也没有开始做任何事）\n（你自己想说的意思：刚把余额提醒脚本写好了）\n（下面写你这次发给他的消息/);
+  assert.match(call.messages[0].content[0].text, /^（你的表情包夹里现在有：sticker:31d44003ce 开心猫[\s\S]*他：在干嘛呀\n\n（现在 \d{4}-\d\d-\d\d \d\d:\d\d 星期. \S+?）\n（你现在手上什么都没在做，也没在看、没在刷任何东西；这一轮也没有开始做任何事）\n（你自己想说的意思：刚把余额提醒脚本写好了）\n（下面写你这次发给他的消息/);
   assert.match(h.shown('say', r), /^说出去了：\n在整你交代的那个余额的事\n\[sticker:31d44003ce\]$/);
   h.emit('s1', 'turn/end', { turn: 2 });
   await tick(30);
@@ -219,7 +219,7 @@ test('a turn he is in that ends is answered by the voice, from the book and her 
   h.emit('s1', 'turn/end', { turn: 2, reason: { kind: 'completed' } });
   await tick(30);
   assert.deepEqual(h.qqSent, [['owner', '醒着呢', []]]);
-  assert.match(fed(0), /（你手上没有在做的事，这一轮也没有开始做任何事）\n（下面写你这次发给他的消息/);
+  assert.match(fed(0), /（你现在手上什么都没在做，也没在看、没在刷任何东西；这一轮也没有开始做任何事）\n（下面写你这次发给他的消息/);
   assert.equal(h.llmCalls[0].system, '# 你是 小点\n## 怎么说话\n话不多。');
   assert.equal(her.noted.length, 0, 'nothing is put into her conversation for it');
   // she says she will go and do it, and gives her hands nothing: the voice is told nothing was begun
@@ -299,7 +299,7 @@ test('a turn he is in that ends is answered by the voice, from the book and her 
   h.emit('s1', 'turn/end', { turn: 12, reason: { kind: 'completed' } }); await tick(30);
   assert.match(last(), /（他刚说：别看了，查下后天天气）\n（手上的事你已经停下了；他在场，知道这回事。[^\n]*）\n（他要的这件事你已经交给自己的手去做了，刚开始，还没有任何东西回来[^\n]*$/);
   assert.doesNotMatch(last(), /小黑盒|后天广州|【/);
-  // beside something that is told (the weather's end, not yet heard), the stop he is in is one plain sentence without the thing's name
+  // beside something that is told (the weather's end, not yet heard), the stop he is in is a fact for her, not a sentence to say
   const web = h.audit.findLast((e) => e.event === 'hands-opened').session;
   h.emit('s1', 'turn/start', { turn: 13 }); h.emit('s1', 'user/message', { source: ownerSource(), content: [{ type: 'text', text: '再去小黑盒看看' }] });
   await h.tools.hands.execute({ device: 'phone', do: '打开小黑盒看看首页的新帖' }); await tick();
@@ -310,7 +310,7 @@ test('a turn he is in that ends is answered by the voice, from the book and her 
   await h.tools.hands.execute({ stop: true }); await tick();
   h.replies.push('后天晴，二十到二十六度');
   h.emit('s1', 'turn/end', { turn: 14, reason: { kind: 'completed' } }); await tick(30);
-  assert.match(last(), /【「查后天广州天气」做完了。结果：后天晴，20 到 26 度。\n那件事我停下了。】/);
+  assert.match(last(), /（另外：手上的事你已经停下了；他在场，知道这回事。）\n（把下面【】里的话[^\n]*\n【「查后天广州天气」做完了。结果：后天晴，20 到 26 度。】$/);
   assert.doesNotMatch(last(), /小黑盒/, 'which thing was stopped is his own word: not said back');
   h.stop();
 });

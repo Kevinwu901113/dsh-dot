@@ -126,11 +126,14 @@ export function sayInput({ dialogue = [], stickers = null, facts = [], about = '
  * the voice said a thing just begun was done in 5 of 10 tries (9 of 10 at worst, whatever the wording of the fact);
  * asked to say a given sentence its own way, without the conversation, it added something in 3 of 160.
  */
-export function reportInput({ his = '', must = [], may = [], about = '', stickers = null, unprompted = false } = {}) {
+export function reportInput({ his = '', must = [], may = [], about = '', stickers = null, unprompted = false, lead = null } = {}) {
   const parts = [];
   if (stickers) parts.push(stickers.length ? prompt('dot.say.stickers', { list: stickers.map(stickerLine).join('；'), faces: prompt('dot.say.faces').trim() }) : prompt('dot.say.stickers.none', { faces: prompt('dot.say.faces').trim() }));
   const notes = [String(his).trim() && !unprompted ? prompt('dot.say.report.his', { his: String(his).trim().replace(/\s*\n+\s*/g, ' / ') }).trim() : prompt('dot.say.report.unprompted').trim()];
   if (String(about).trim()) notes.push(prompt('dot.say.report.about', { about: String(about).trim() }).trim());
+  // What he is in beside what is told (a thing stopped with him there, a thing just begun): a fact, not one of the sentences.
+  if (lead?.stopped) notes.push(prompt('dot.say.report.stopped').trim());
+  if (lead?.opened) notes.push(prompt('dot.say.report.opened').trim());
   notes.push(prompt('dot.say.report').trim());
   if (may.length) notes.push(prompt('dot.say.report.may').trim());
   notes.push(`【${must.join('\n')}】`);
@@ -268,7 +271,7 @@ export function createSay({ card, call, recent, stickers, check, unread = () => 
         } else if (his && plan?.must?.length) {
           // A report: the book's sentences in her voice. A figure nobody gave it is written once more; the second
           // time the sentences go as they are — plain, and true.
-          const input = reportInput({ his: plan.his, must: plan.must, may: plan.may ?? [], about, stickers: mine, unprompted });
+          const input = reportInput({ his: plan.his, must: plan.must, may: plan.may ?? [], about, stickers: mine, unprompted, lead: plan.lead ?? null });
           const given = [plan.his, about, ...plan.must, ...(plan.may ?? [])].join('\n');
           for (let attempt = 0; attempt < 2; attempt++) {
             out = await write(input, { has, pictures: true });
