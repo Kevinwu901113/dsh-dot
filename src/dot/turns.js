@@ -123,6 +123,10 @@ export function createTurns(dot) {
       upcoming.delete(id);
       const t = { turn: event.data?.turn, by: { whose: next.schedule ? 'schedule' : 'her', where: '', form: next.form, thing: undefined }, startedAt: Date.now(), lastEventAt: Date.now(), spoke: false, opened: [], stopped: [], startedOver: false };
       turns.set(id, t);
+      // An end that is back in front of her and he has not heard: this is the turn that has it first — its own turn,
+      // whoever opened it (the result, or words of his that came just before). Written at the start, so that a turn
+      // that breaks off before she speaks has still been that turn (voice.js planFor: ofThisTurn).
+      for (const e of dot.ledger?.owed() ?? []) if (e.state === 'ended' && e.back && !e.met) dot.ledger.note(e.id, { met: t.startedAt });
       dot.arrive.turnStarted(id, t); // what waits in its inbox is this turn's
       return;
     }

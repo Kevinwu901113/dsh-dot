@@ -16,6 +16,12 @@ export const costOf = (e, route = null) => (Number.isFinite(e?.units) ? e.units 
 // text beyond its first clause (11-21: given the whole task, the voice read it out as progress).
 export const titleOf = (task) => { const t = String(task ?? '').split(/[。\n]/)[0].trim(); return t.length > 40 ? `${head(t, 40)}…` : t; };
 export const nameOf = (task) => titleOf(String(task ?? '').replace(/^（[^）]*）/, ''));
+/**
+ * What a thing is called when it is told to him: her hands' short name for it when they gave one (done's `task`), and
+ * only without one the first clause of what she told them — words of hers to her hands, with him in the third person
+ * (11-28: 「他同意了，只读排查…」停在一步上 was said to him as 「他同意了！」; 「他点头了」做完了 as 「他点头了，日志读出来了」).
+ */
+export const whatOf = (e) => (String(e?.name ?? '').trim() ? titleOf(e.name) : nameOf(e?.task));
 // A thing that was sent to someone and is done as far as her hands go can still be owed an answer (a text to a
 // service number, a message, a request). That is a record on the thing — who is to answer, since when, until when —
 // not hands kept on the page: 11-23 a text to 10086 took 169 s, 135 of them her hands watching for the reply, and

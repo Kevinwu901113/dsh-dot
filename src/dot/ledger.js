@@ -7,6 +7,7 @@
 //             steps, tokens: { in, cached, out }, units?: 折算 token, yuan?: yuan at each call's price (null: a call had
 //             no price) — both from src/price.js, call by call — openedAt, startedAt?, endedAt?, session?,
 //             shot?: path of the screen as it was at the end, back?: when its end was put in front of her,
+//             met?: the start of the first turn of hers that had its end in front of her (its own turn: voice.js),
 //             told?: when he was told how it ended (what the voice said of it reached him),
 //             closed?: { at, why } — no longer owed, for a reason other than the ones below (an entry from before the
 //             book kept owed things apart, 0.25.3) }

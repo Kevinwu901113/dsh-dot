@@ -275,7 +275,7 @@ test('a turn he is in that ends is answered by the voice, from the book and her 
   h.emit('s1', 'assistant/message', { message: { content: [{ type: 'text', text: '查到了。' }] } });
   h.replies.push('明天多云，十八到二十四度');
   h.emit('s1', 'turn/end', { turn: 9, reason: { kind: 'completed' } }); await tick(30);
-  assert.match(fed(7), /【「查明天广州天气」做完了。结果：明天多云，18 到 24 度。】\n〔后天转晴〕$/, 'their summary is what is said; their details are hers to give when asked for');
+  assert.match(fed(7), /【「查天气」做完了。结果：明天多云，18 到 24 度。】\n〔后天转晴〕$/, 'their summary is what is said, under their own short name for the thing — not her words to them; their details are hers to give when asked for');
   assert.doesNotMatch(fed(7), /看图|看结果/, 'nothing to look at: the voice has no picture');
   assert.match(fed(7), /他这会儿没说话，是你有事要告诉他/);
   assert.equal(h.qqSent.at(-1)[1], '明天多云，十八到二十四度');
@@ -310,8 +310,31 @@ test('a turn he is in that ends is answered by the voice, from the book and her 
   await h.tools.hands.execute({ stop: true }); await tick();
   h.replies.push('后天晴，二十到二十六度');
   h.emit('s1', 'turn/end', { turn: 14, reason: { kind: 'completed' } }); await tick(30);
-  assert.match(last(), /（另外：手上的事你已经停下了；他在场，知道这回事。）\n（把下面【】里的话[^\n]*\n【「查后天广州天气」做完了。结果：后天晴，20 到 26 度。】$/);
+  assert.match(last(), /（另外：手上的事你已经停下了；他在场，知道这回事。）\n（把下面【】里的话[^\n]*\n【「查天气」做完了。结果：后天晴，20 到 26 度。】$/);
   assert.doesNotMatch(last(), /小黑盒/, 'which thing was stopped is his own word: not said back');
+  // a result whose own turn broke off before she spoke (no balance, a restart): his next words, about something else,
+  // are not answered with it — she is simply talking with him and has it in front of her, hers to raise, once
+  h.emit('s1', 'turn/start', { turn: 15 }); h.emit('s1', 'user/message', { source: ownerSource(), content: [{ type: 'text', text: '查下大后天天气' }] });
+  await h.tools.hands.execute({ device: 'web', do: '查大后天广州天气' }); await tick();
+  h.replies.push('好');
+  h.emit('s1', 'turn/end', { turn: 15, reason: { kind: 'completed' } }); await tick(30);
+  const gotBefore = her.got.length;
+  await h.tools.done.execute({ summary: '大后天小雨，17 到 22 度。', task: '查天气', reached: true }); await tick();
+  assert.equal(her.got.length, gotBefore + 1, 'its end wakes her');
+  h.emit('s1', 'turn/start', { turn: 16 }); h.emit('s1', 'user/message', { source: her.got.at(-1).source, content: her.got.at(-1).content }); // its own turn starts — and goes no further
+  await new Promise((r) => setTimeout(r, 5));
+  const calls = h.llmCalls.length;
+  h.emit('s1', 'turn/start', { turn: 17 }); h.emit('s1', 'user/message', { source: ownerSource(), content: [{ type: 'text', text: '睡不着' }] });
+  h.replies.push('数羊');
+  h.emit('s1', 'turn/end', { turn: 17, reason: { kind: 'completed' } }); await tick(30);
+  assert.equal(h.llmCalls.length, calls + 1);
+  assert.match(last(), /（你和他在 QQ 上刚才的对话，最后一句是他刚发的）/, 'the conversation, not a report');
+  assert.match(last(), /（还有一件事的结果他还没听到——「查天气」做完了。结果：大后天小雨，17 到 22 度。 要不要这会儿告诉他，你看他现在在说什么自己定[^\n]*）/);
+  assert.doesNotMatch(last(), /【/, 'not a sentence that has to be said');
+  h.emit('s1', 'turn/start', { turn: 18 }); h.emit('s1', 'user/message', { source: ownerSource(), content: [{ type: 'text', text: '嗯' }] });
+  h.replies.push('睡吧');
+  h.emit('s1', 'turn/end', { turn: 18, reason: { kind: 'completed' } }); await tick(30);
+  assert.doesNotMatch(last(), /还没听到/, 'she had it in front of her once with him there: not put before her voice again');
   h.stop();
 });
 
@@ -564,7 +587,7 @@ test('her computer has the same gates: a till page is his, leaving the machine i
   h.emit('s1', 'assistant/message', { message: { content: [{ type: 'text', text: '推之前问问他。' }] } });
   h.replies.push('要推了，可以吗');
   h.emit('s1', 'turn/end', { turn: 3, reason: { kind: 'completed' } }); await tick(30);
-  assert.match(fed(), /【「把博客推上去」停在一步上：「把代码推出去（git push）：origin」还没做。这种事要先问过你：这一步做不做？】$/);
+  assert.match(fed(), /【有一步要你点头才能做：「把代码推出去（git push）：origin」。】$/);
   // a till: his, with the computer's screen going with what she says
   h.emit('s1', 'turn/start', { turn: 4 }); h.emit('s1', 'user/message', { source: ownerSource(), content: [{ type: 'text', text: '买个域名' }] });
   await h.tools.hands.execute({ device: 'computer', do: '买个域名' }); await tick();
@@ -575,7 +598,7 @@ test('her computer has the same gates: a till page is his, leaving the machine i
   h.emit('s1', 'turn/start', { turn: 5 }); h.emit('s1', 'user/message', { source: her.got.at(-1).source, content: her.got.at(-1).content });
   h.replies.push('到付款这步了，你来');
   h.emit('s1', 'turn/end', { turn: 5, reason: { kind: 'completed' } }); await tick(30);
-  assert.match(fed(), /「付款、下单的最后一步」这一步我不能替你做，得你自己来。】/);
+  assert.match(fed(), /【有一步我不能替你做，得你自己来：「付款、下单的最后一步」。】/);
   h.stop();
 });
 

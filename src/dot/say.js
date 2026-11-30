@@ -51,6 +51,9 @@ export function parseSaid(text, { has = () => true, pictures = true } = {}) {
     if (FENCE.test(raw.trim())) { if (block) { const body = block.join('\n').replace(/^\n+|\n+$/g, ''); if (body.trim()) lines.push(body.replace(/\n/g, WITHIN)); block = null; } else block = []; continue; }
     if (block) { block.push(raw.replace(/\s+$/, '')); continue; }
     let line = raw.trim();
+    // The marks the book's sentences stand between in what she is given (reportInput): written back around a line,
+    // they are not hers (11-29: 「【「…」没做成。】」 went to him as it stood).
+    line = line.replace(/^【([\s\S]*)】$/, '$1').replace(/^〔([\s\S]*)〕$/, '$1').trim();
     if (!line) continue;
     if (SILENT.test(line)) { silent = true; continue; }
     line = line.replace(STICKER, (_m, id) => { if (pictures && has(id)) images.push(`sticker:${id}`); else if (pictures) unknown.push(id); return ''; });

@@ -1,1 +1,1 @@
-「{what}」卡住了，要你定：{question}
+有件事卡住了，要你定：{question}

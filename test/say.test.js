@@ -243,3 +243,9 @@ test('say: what he is in is a fact beside a report, never one of its sentences �
   // nothing to tell: her line to his words, with the same two facts
   assert.match(leadInput({ his: '别弄了', stickers: [], opened: false, stopped: true }), /（他刚说：别弄了）\n（手上的事你已经停下了；他在场，知道这回事。[^\n]*\[不回\]。）$/);
 });
+
+test('say: the marks the book\'s sentences stand between are not hers — written back around a line, they do not go out', () => {
+  assert.deepEqual(parseSaid('【「发短信」没做成。】').lines, ['「发短信」没做成。']);
+  assert.deepEqual(parseSaid('好\n〔后天转晴〕').lines, ['好', '后天转晴']);
+  assert.deepEqual(parseSaid('【重要】明天开会').lines, ['【重要】明天开会'], 'marks inside a line of hers are hers');
+});

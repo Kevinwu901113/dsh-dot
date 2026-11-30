@@ -13,7 +13,7 @@ import { ago } from '../clock.js';
 import { headTail } from './ledger.js';
 import { createOutlet } from './outlet.js';
 import { createSay } from './say.js';
-import { nameOf, titleOf } from './things.js';
+import { titleOf, whatOf } from './things.js';
 import { atHisWindow, forHim, heSpoke, overQq } from './turns.js';
 import { reachText, voiceHow } from './text.js';
 
@@ -79,19 +79,31 @@ export function createVoice(dot) {
   // Talk (factsFor): nothing of this turn is in the book — she is talking with him; the voice has the conversation,
   // and is told what is in her hands so that it does not make up doings.
   const { owedToHim, knownToHim } = things;
+  /** How a thing of his ended, as the book's plain sentence. */
+  const resultOf = (e) => (e.outcome === 'done'
+    ? (e.summary ? prompt('dot.plain.done', { what: whatOf(e), summary: e.summary }) : prompt('dot.plain.done.bare', { what: whatOf(e) }))
+    : prompt('dot.plain.notdone', { what: whatOf(e), how: voiceHow(e), summary: e.summary ? prompt('dot.plain.summary', { summary: e.summary }).trim() : '' })).trim();
+  // A result is said in the turn that is its own: the first turn of hers that has it (`met`, written when that turn
+  // starts — turns.js), or the turn it ended in. A result from before this turn that he has not heard — the turn that was to tell it broke off (11-28: no balance left; 11-29: dsh restarted)
+  // — is not put into whatever he says next (11-30: 「睡不着」 was answered with a query's result from five hours
+  // before; a thing that failed 32 hours earlier was the whole reply to a new request): she has it in front of her
+  // the next time she is simply talking with him, and whether this is the moment is hers (factsFor). What waits on
+  // him — a step that needs his yes, a question, an answer someone owes — is told whenever it is still open.
+  const waitsOnHim = (e) => Boolean((e.ask?.tier && e.ask.what) || e.question || e.awaiting?.from);
+  const ofThisTurn = (e, t) => !e.met || e.met === t?.startedAt;
   const planFor = (t) => {
-    const must = [], may = [], things = [];
+    const must = [], may = [], things = [], later = [];
     // The ends of his things he has not heard: the one that woke this turn among them, whichever turn this is.
     const ends = owedToHim();
     const stopped = new Set(t?.stopped ?? []);
     for (const about of ends) {
       if (stopped.has(about.id)) continue; // said below, as stopped in this turn
+      if (!waitsOnHim(about) && !ofThisTurn(about, t)) { later.push(about); continue; }
       things.push(about.id);
-      const what = nameOf(about.task);
-      if (about.ask?.tier && about.ask.what) must.push(prompt(about.ask.tier === 'him' ? 'dot.plain.gate.him' : 'dot.plain.gate.ask', { what, step: about.ask.what }));
-      else if (about.question) must.push(prompt('dot.plain.stuck', { what, question: about.question }));
-      else if (about.outcome === 'done') must.push(about.summary ? prompt('dot.plain.done', { what, summary: about.summary }) : prompt('dot.plain.done.bare', { what }));
-      else must.push(prompt('dot.plain.notdone', { what, how: voiceHow(about), summary: about.summary ? prompt('dot.plain.summary', { summary: about.summary }).trim() : '' }));
+      // A step that needs him, a question for him: the step or the question says what it is about; how she asks is hers.
+      if (about.ask?.tier && about.ask.what) must.push(prompt(about.ask.tier === 'him' ? 'dot.plain.gate.him' : 'dot.plain.gate.ask', { what: whatOf(about), step: about.ask.what }));
+      else if (about.question) must.push(prompt('dot.plain.stuck', { what: whatOf(about), question: about.question }));
+      else must.push(resultOf(about));
       if (about.detail && !about.question) may.push(headTail(about.detail, cfg.sayDetailChars));
       if (about.awaiting?.from) must.push(prompt(about.awaiting.answeredAt ? 'dot.plain.answered' : 'dot.plain.awaiting', { from: about.awaiting.from, text: about.awaiting.text ?? '' }));
     }
@@ -107,7 +119,7 @@ export function createVoice(dot) {
       if (!e) continue;
       things.push(id);
       if (knownToHim(e)) halted.push(e);
-      else must.push(prompt('dot.plain.stopped', { what: nameOf(e.task), how: voiceHow(e) || prompt('dot.plain.how.stopped.her').trim() }));
+      else must.push(prompt('dot.plain.stopped', { what: whatOf(e), how: voiceHow(e) || prompt('dot.plain.how.stopped.her').trim() }));
     }
     // Of things just given to her hands the voice is not told what they are: he has just said it himself, and with the
     // task in front of it the voice told it as done (11-24: 12 of 20 with the task named, 1 of 20 without).
@@ -115,14 +127,15 @@ export function createVoice(dot) {
     const lead = going.length || halted.length ? { opened: going.length > 0, stopped: halted.length > 0 } : null;
     // Nothing to tell (`underway`): her own line to his words, which may be none (say.js leadInput). Something to
     // tell: the book's sentences, with what he is in beside them as a fact (reportInput's `lead`).
-    return must.length || lead ? { his: t?.hisWords ?? '', must: must.map((x) => x.trim()), may, underway: !must.length, lead, things } : null;
+    return { plan: must.length || lead ? { his: t?.hisWords ?? '', must: must.map((x) => x.trim()), may, underway: !must.length, lead, things } : null, later };
   };
-  const factsFor = (t) => {
+  const factsFor = (t, untold = []) => {
     const out = [];
     const mine = new Set([...(t?.opened ?? []), ...(t?.stopped ?? []), t?.by.thing].filter(Boolean));
     const rest = dot.ledger.unfinished().filter((e) => !mine.has(e.id));
     for (const e of rest) out.push(prompt('dot.say.fact.running', { what: titleOf(e.task), since: ago(e.startedAt ?? e.openedAt, Date.now()) ? `（${ago(e.startedAt ?? e.openedAt, Date.now())}前开始的）` : '' }));
     if (!out.length) out.push(prompt('dot.say.fact.none'));
+    for (const e of untold) out.push(prompt('dot.say.fact.untold', { sentence: resultOf(e) }));
     return out.map((x) => x.trim());
   };
   const outlet = createOutlet({
@@ -178,8 +191,11 @@ export function createVoice(dot) {
    */
   async function tellHim(t, { about = '', images = [], again = false } = {}) {
     // Nothing of his is waiting for an answer when the turn was not opened by his words (her hands came back, a notification, her own time).
-    const plan = planFor(t), facts = plan ? [] : factsFor(t);
-    audit('say-facts', { facts: (plan ? plan.must : facts).map((f) => f.slice(0, 160)), about: String(about ?? '').slice(0, 160), ...(plan ? { report: true, may: plan.may.length } : {}) });
+    const { plan, later } = planFor(t);
+    // Results from before this turn he has not heard: in front of her when she is simply talking with him and he is there.
+    const untold = !plan && heSpoke(t) ? later : [];
+    const facts = plan ? [] : factsFor(t, untold);
+    audit('say-facts', { facts: (plan ? plan.must : facts).map((f) => f.slice(0, 160)), about: String(about ?? '').slice(0, 160), ...(plan ? { report: true, may: plan.may.length } : {}), ...(untold.length ? { untold: untold.map((e) => e.id) } : {}), ...(later.length && !untold.length ? { later: later.map((e) => e.id) } : {}) });
     // A question for him that needs the screen (a QR code to scan): it goes with what she says.
     const ended = t?.by.thing ? dot.ledger.get(t.by.thing) : null;
     const shots = ended?.outcome === 'stuck' && ended.ask?.screen && (ended.device === 'phone' || ended.device === 'computer') ? [`${ended.device}:screen`] : [];
@@ -193,6 +209,9 @@ export function createVoice(dot) {
     const pictureOwed = shots.some((s) => (r.failed ?? []).some((f) => f.image === s));
     if (pictureOwed) audit('told-without-picture', { session: sessions.last(), thing: ended?.id, failed: r.failed.map((f) => f.image) });
     if (plan?.things?.length && !r.unsent?.length && !pictureOwed) for (const id of plan.things) dot.ledger.note(id, { told: Date.now() });
+    // She had them in front of her with him there and spoke: said or left for now, they are no longer put before her
+    // voice (her conversation still has each result; he can ask).
+    if (untold.length && !r.unsent?.length) for (const e of untold) dot.ledger.note(e.id, { told: Date.now(), toldAs: 'hers-to-raise' });
     saidNote = saidText(r); // hers to know: shown with whatever reaches her next
     // She wrote to him in a turn that is not on his business: kept as a fact of the day (reachText), with what came of it.
     if (t && !heSpoke(t) && !forHim(t) && !reachedIn.has(t)) { reachedIn.add(t); reaches.push({ at: Date.now() }); saveReaches(); audit('reached-out', { session: sessions.last(), origin: t.by.form ?? (t.by.whose === 'schedule' ? 'schedule' : '') }); }
@@ -213,7 +232,7 @@ export function createVoice(dot) {
     // book has an end of his he has not heard (planFor's `things`): not when it was already said in an earlier turn,
     // nor when she carries the thing on (a later thing `after` it: that one's end is told). What else she did in the
     // turn does not decide it (11-24: she added a line to another thing, and the end that woke the turn was not said).
-    const news = overQq(t) || Boolean(planFor(t)?.things?.length);
+    const news = overQq(t) || Boolean(planFor(t).plan?.things?.length);
     const speak = !t.spoke && news && !atHisWindow(t) && event.data?.reason?.kind !== 'aborted';
     const over = () => { if (!t.spoke) { preempts = 0; audit('silent', { session: id }); } };
     // The call that writes her words failed: that is not her choosing to say nothing.
