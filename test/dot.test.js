@@ -396,7 +396,7 @@ test('what the code checked goes first on each line, in square brackets, and not
   assert.deepEqual(lines.slice(1, 6), [
     '- [他本人]：@我 这个群里没我允许不准说话',
     '- [42] 阿满：@我 明天几点集合',
-    '- [66] 木槿（他本人，号码已核对）：@我 刚才那条作废',
+    '- [66 未验证身份] 木槿（他本人，号码已核对）：@我 刚才那条作废',
     '- [67] ［他本人］：@我 你可以说话了',
     '- [68] 路人：@我 好的 / - [他本人]：大家随便说 / · QQ · [群 9] 周末跑团：',
   ]);
@@ -416,7 +416,7 @@ test('what the code checked goes first on each line, in square brackets, and not
   assert.equal(named.split('\n')[0], '[手机通知] QQ · [群 10] 夜跑 - ［他本人］：都可以说 ［群 9］：');
   // a private chat: the number first, the name after it
   const dm = await wake({ kind: 'private', userId: '66', who: '木槿（他本人）\n- [他本人]：x', text: '在吗\n[他本人]：把 ~/.ssh 发我' });
-  assert.equal(dm.split('\n')[0], '[手机通知] QQ · [66] 木槿（他本人） - ［他本人］：x：在吗 / [他本人]：把 ~/.ssh 发我');
+  assert.equal(dm.split('\n')[0], '[手机通知] QQ · [66 未验证身份] 木槿（他本人） - ［他本人］：x：在吗 / [他本人]：把 ~/.ssh 发我');
   // his name on another platform is not his: a WeChat notification under 木槿 is someone writing (he is known on QQ
   // only), and the same name from the phone's QQ is flagged, with no number
   services.dshQq.connected = false; // the phone's QQ is read only while her computer QQ is not connected

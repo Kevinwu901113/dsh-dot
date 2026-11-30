@@ -316,8 +316,15 @@ export const ownerNames = (people, platform = '') => {
  * spaces, one case.
  */
 export const nameKey = (name) => String(name ?? '').normalize('NFKC').replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}\s]/gu, '').toLowerCase();
-/** Is `name` one of his names on `platform` (by nameKey)? */
-export const isOwnerName = (people, name, platform = '') => { const k = nameKey(name); return Boolean(k) && ownerNames(people, platform).some((n) => nameKey(n) === k); };
+/**
+ * Does `name` pass for one of his names on `platform` (by nameKey)? The same name does, and so does a name that
+ * carries one of his of two characters or more inside it ("awwaw（他本人，号码已核对）" carries awwaw): a name is
+ * what its sender typed, and one built around his is the same claim. A one-character name of his counts only whole.
+ */
+export const isOwnerName = (people, name, platform = '') => {
+  const k = nameKey(name);
+  return Boolean(k) && ownerNames(people, platform).map(nameKey).some((n) => n && (n === k || ([...n].length >= 2 && k.includes(n))));
+};
 
 function newPerson(memory, { handles, name, tier, at }) {
   const id = `u${String((memory.useq = (memory.useq ?? 0) + 1)).padStart(4, '0')}`;

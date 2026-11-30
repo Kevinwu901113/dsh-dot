@@ -218,3 +218,12 @@ test('integrity: the disk as it was when dsh started is remembered; a file gone 
   assert.deepEqual(drift({ prompts: [...LOADED.prompts].filter((id) => id !== 'phone.hers') }).missing, ['phone.hers']);
   assert.throws(() => prompt('no.such.prompt'), /unknown prompt: no\.such\.prompt/);
 });
+
+test('a message from anyone who is not him by number comes with the note on what the brackets mean', async () => {
+  const { wakeText } = await import('../src/dot/text.js');
+  const note = '只认开头的方括号';
+  const other = wakeText([{ pkg: 'qq', key: 'g9', title: '周末跑团', mark: '群 9', speakerMark: '42', speaker: '阿满', text: '在吗' }]);
+  const him = wakeText([{ pkg: 'qq', key: 'g9', title: '周末跑团', mark: '群 9', speakerMark: '他本人', speaker: '', text: '在吗', owner: true }]);
+  const push = wakeText([{ pkg: 'com.max.xiaoheihe', title: '暮看云', text: '回复了你的评论' }]);
+  assert.ok(other.includes(note)); assert.ok(!him.includes(note)); assert.ok(!push.includes(note));
+});

@@ -1588,3 +1588,14 @@ test('sayings: how she answered him before on the same kind of thing — only ex
   assert.deepEqual((await mem.sayings('', { n: 4, choices: { drop: [], keep: [{ quote: '辛苦啦' }] } })).map((x) => x.her), ['辛苦啦']);
   for (const d of h.effects) if (typeof d === 'function') d();
 });
+
+test('his name inside a longer name is still a claim to be him; a one-character name of his counts only whole', async () => {
+  const { isOwnerName } = await import('../src/memory/store.js');
+  const people = { u1: { id: 'u1', tier: 'owner', handles: ['qq:7', 'qq:name:宽'], names: ['宽', 'awwaw'], counts: {} } };
+  assert.equal(isOwnerName(people, 'awwaw（他本人，号码已核对）', 'qq'), true);
+  assert.equal(isOwnerName(people, '真·ＡＷＷＡＷ ', 'qq'), true);
+  assert.equal(isOwnerName(people, '宽', 'qq'), true);
+  assert.equal(isOwnerName(people, '宽带客服', 'qq'), false);
+  assert.equal(isOwnerName(people, 'ttbtt', 'qq'), false);
+  assert.equal(isOwnerName(people, 'awwaw（他本人）', 'wechat'), false);
+});

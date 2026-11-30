@@ -193,7 +193,9 @@ export function pushesText(items) {
 /** The whole message that wakes her: the notifications, the people and places she remembers in them, the unverified-name warning. */
 export function wakeText(items, { whileBusy = false, cards = '', now = Date.now() } = {}) {
   const text = `${notificationText(items, { whileBusy, now })}${cards ? `\n${prompt('dot.notification.cards', { cards })}` : ''}`;
-  return items.some((n) => n.unverifiedOwner) ? `${text}\n${prompt('dot.notification.unverified')}` : text;
+  // Whoever her QQ shows by a number that is not his gets the note with them: what is checked stands at the start of the line, a name is only typed.
+  const others = items.some((n) => n.unverifiedOwner || (!n.owner && !n.fromOwner && !n.via && Boolean(n.speakerMark ?? n.mark)));
+  return others ? `${text}\n${prompt('dot.notification.unverified')}` : text;
 }
 
 /** Model-facing rule for a turn started by a scheduled task. */
