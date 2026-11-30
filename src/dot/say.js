@@ -103,7 +103,11 @@ export function sayNow(now, quietSince = 0) {
 /** When the last line before this was said: before his words that are being answered (the ones at the end), or, when she speaks first, the last line there is. */
 export const quietSinceOf = (dialogue, unprompted = false) => { let i = dialogue.length; if (!unprompted) while (i > 0 && dialogue[i - 1].who === 'owner') i--; return Number(dialogue[i - 1]?.at) || 0; };
 
-export function sayInput({ dialogue = [], stickers = null, facts = [], about = '', where = '', unprompted = false, past = [], now = 0, quietSince = 0 } = {}) {
+/**
+ * `target`: whom (and where) it is said to when that is not him — a person, a group: a line of chat like any (the clock,
+ * the stickers), only its end says to whom, and `said` are his words about them, each a fact of its own.
+ */
+export function sayInput({ dialogue = [], stickers = null, facts = [], said: his = [], about = '', where = '', target = '', unprompted = false, past = [], now = 0, quietSince = 0 } = {}) {
   const parts = [];
   if (stickers) parts.push(stickers.length ? prompt('dot.say.stickers', { list: stickers.map(stickerLine).join('；'), faces: prompt('dot.say.faces').trim() }) : prompt('dot.say.stickers.none', { faces: prompt('dot.say.faces').trim() }));
   // How she answered him before on the same kind of thing: hers to look at, not to copy (memory.js sayings).
@@ -115,8 +119,9 @@ export function sayInput({ dialogue = [], stickers = null, facts = [], about = '
   const clock = where ? '' : sayNow(now, quietSince); // words her hands type somewhere are not a line of this conversation
   if (clock) notes.push(clock);
   for (const f of [].concat(facts ?? []).map((x) => String(x ?? '').trim()).filter(Boolean)) notes.push(prompt('dot.say.fact', { fact: f }).trim());
+  for (const w of [].concat(his ?? []).map((x) => String(x ?? '').replace(/\s*\n+\s*/g, ' / ').trim()).filter(Boolean)) notes.push(prompt('dot.say.fact.said', { said: w }).trim());
   if (String(about).trim()) notes.push(prompt('dot.say.about', { about: String(about).trim() }).trim());
-  notes.push(prompt(where ? 'dot.say.end.where' : unprompted ? 'dot.say.end.unprompted' : 'dot.say.end', { where }).trim());
+  notes.push(prompt(where ? 'dot.say.end.where' : target ? 'dot.say.end.other' : unprompted ? 'dot.say.end.unprompted' : 'dot.say.end', { where, target }).trim());
   parts.push(notes.join('\n'));
   return parts.map((p) => p.trim()).join('\n\n');
 }
@@ -253,9 +258,12 @@ export function createSay({ card, call, recent, stickers, check, unread = () => 
      * @param {boolean} [o.unprompted] - nothing of his is waiting for an answer
      * @param {{ his: string, must: string[], may?: string[], underway?: boolean, lead?: { opened: boolean, stopped: boolean } }} [o.plan] - a report from the book: said from these sentences (reportInput), or, of things just begun, her line alone, which may be none (leadInput)
      * @param {string} [o.context] - for someone else than him: what they said, where
-     * @param {boolean} [o.again] - send again, as it was written, what did not go out last time (within 15 minutes)
+     * @param {string} [o.target] - for someone else than him: whom and where, as the voice is told it
+     * @param {string[]} [o.said] - for someone else than him: his words about them (their card's said)
+     * @param {boolean} [o.again] - send again, as it was written, what did not go out last time (within 15 minutes) — unless his
+     *   words about them changed since it was written: then it is written anew, with what he said now
      */
-    async speak({ to = 'owner', about = '', facts = [], plan = null, images = [], unprompted = false, context = '', again = false } = {}) {
+    async speak({ to = 'owner', about = '', facts = [], plan = null, images = [], unprompted = false, context = '', target = '', said = [], again = false } = {}) {
       const his = to === 'owner';
       if (unread(to)) return { status: 'held' };
       let out = null, looked = [];
@@ -263,7 +271,9 @@ export function createSay({ card, call, recent, stickers, check, unread = () => 
         const mine = stickers();
         const has = (id) => mine.some((s) => s.id === id);
         // What did not go out last time, sent again as it was written (her choice, from the failed result): no new call.
-        const kept = again && unsent?.to === to && Date.now() - unsent.at <= UNSENT_KEPT_MS ? unsent : null;
+        const saidKey = JSON.stringify([].concat(said ?? []));
+        let kept = again && unsent?.to === to && Date.now() - unsent.at <= UNSENT_KEPT_MS ? unsent : null;
+        if (kept && kept.said !== saidKey) { audit('say-again-rewritten', { to }); kept = null; again = false; } // written before what he said there now
         if (again && !kept) return { status: 'failed', why: '没有刚才没发出去的话可以再发' };
         if (kept) out = kept.out;
         else if (his && plan?.underway) {
@@ -299,11 +309,12 @@ export function createSay({ card, call, recent, stickers, check, unread = () => 
             if (before.length) audit('say-past', { n: before.length, ats: before.map((x) => x.at) });
           }
           looked = before;
-          const input = sayInput({ dialogue, stickers: mine, facts: his ? facts : [], about: [context, about].filter(Boolean).join('\n'), unprompted, past: before, now: clock(), quietSince: quietSinceOf(dialogue, unprompted) });
+          const input = sayInput({ dialogue, stickers: mine, facts, said: his ? [] : said, about: [context, about].filter(Boolean).join('\n'), target: his ? '' : target, unprompted, past: before, now: clock(), quietSince: quietSinceOf(dialogue, unprompted) });
           out = await write(input, { has, pictures: true });
         }
+        // [不回] is the whole of it: nothing goes, the pictures the caller gave with it neither (until 12-01 they went alone).
+        if (out.silent) { audit('say-silent', { to, ...(images?.length ? { images: images.length } : {}) }); return { status: 'silent' }; }
         const pictures = [...out.images, ...[].concat(images ?? []).filter(Boolean)];
-        if (out.silent && !pictures.length) { audit('say-silent', { to }); return { status: 'silent' }; }
         if (unread(to)) { audit('say-held', { to, lines: out.lines.length }); return { status: 'held' }; }
         const r = await send({ to, text: out.lines.join('\n'), images: pictures });
         unsent = null;
@@ -315,7 +326,7 @@ export function createSay({ card, call, recent, stickers, check, unread = () => 
         // Written, and nothing of it went out: what was written is kept, and she is told it as it is — whether to send
         // it again as it was, say it otherwise or leave it is hers (11-27: a send failed on waking and was written anew).
         const lines = out && !out.silent ? out.lines : [];
-        if (lines.length) unsent = { to, out, at: Date.now() };
+        if (lines.length) unsent = { to, out, at: Date.now(), said: JSON.stringify([].concat(said ?? [])) };
         audit('say-failed', { to, error: String(err?.message ?? err).slice(0, 200), ...(err?.outcome ? { outcome: err.outcome.kind } : {}), ...(lines.length ? { unsent: lines.length } : {}), ...(again ? { again: true } : {}) });
         return { status: 'failed', why: String(err?.message ?? err), ...(lines.length ? { unsent: lines } : {}), ...(err?.outcome ? { outcome: err.outcome } : {}) };
       }

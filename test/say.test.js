@@ -52,10 +52,40 @@ test('say: the call is her card and nothing else; what it writes is sent, checke
   assert.equal(again.calls.length, 2);
   assert.deepEqual(again.sent[0].text, '综上所述 在');
   assert.ok(again.audits.some((e) => e.event === 'say-rewritten'));
-  // pictures her thinking asked for go with it, also with no words
-  const pic = harness({ replies: ['[不回]'] });
+  // pictures her thinking asked for go with her words; [不回] is the whole of it: they do not go alone
+  const pic = harness({ replies: ['看这个', '[不回]'] });
   assert.equal((await pic.say.speak({ images: ['phone:screen'] })).status, 'said');
-  assert.deepEqual(pic.sent, [{ to: 'owner', text: '', images: ['phone:screen'] }]);
+  assert.deepEqual(pic.sent, [{ to: 'owner', text: '看这个', images: ['phone:screen'] }]);
+  assert.deepEqual(await pic.say.speak({ to: 'group:1', images: ['phone:screen', 'https://example.com/a.png'] }), { status: 'silent' });
+  assert.equal(pic.sent.length, 1, 'nothing went out, the pictures neither');
+  assert.deepEqual(pic.audits.find((e) => e.event === 'say-silent'), { event: 'say-silent', to: 'group:1', images: 2 });
+});
+
+test('say to someone else: the clock and the stickers as for him, his words about them each a fact, the end says to whom; nothing of the chat with him; again is written anew once his words there changed', async () => {
+  const now = new Date(2026, 10, 30, 15, 0).getTime();
+  const h = harness({ replies: ['[不回]'] });
+  const r = await h.say.speak({ to: 'group:123456', target: '群「周末跑团」（群号 123456）', facts: ['你对周末跑团的印象：跑步的群'], said: ['这个群里没我允许\n不准说话，被@也不行'], context: '有人 @ 你问明天几点集合' });
+  assert.deepEqual(r, { status: 'silent' });
+  const text = h.calls[0].text;
+  assert.match(text, /^（你的表情包夹里现在有：sticker:31d44003ce 开心猫/);
+  assert.doesNotMatch(text, /他：在吗|你和他在 QQ 上/, 'nothing of the chat with him');
+  assert.match(text, /\n（现在 \d{4}-\d\d-\d\d \d\d:\d\d 星期. \S+）\n（你对周末跑团的印象：跑步的群）\n（他交代过这里：这个群里没我允许 \/ 不准说话，被@也不行）\n（你自己想说的意思：有人 @ 你问明天几点集合）\n（这次是说给群「周末跑团」（群号 123456），不是说给他。[^\n]*不想说就只写 \[不回\]。）$/);
+  // for him: as before (no target, no said)
+  assert.equal(sayInput({ dialogue: [{ who: 'owner', text: '好' }], stickers: [], facts: ['x'], now }), sayInput({ dialogue: [{ who: 'owner', text: '好' }], stickers: [], facts: ['x'], said: [], target: '', now }));
+  // again: as it was written — unless what he said there changed since
+  const calls = [];
+  let down = true;
+  const say = createSay({ card: () => '# 卡', call: async (o) => { calls.push(o); return `好的 ${calls.length}`; }, recent: () => [], stickers: () => [], check: (t) => ({ lines: [t], hits: [] }), audit: () => {},
+    send: async (m) => { if (down) throw new Error('网络连接异常'); return { said: [m.text] }; } });
+  assert.equal((await say.speak({ to: 'group:9', target: '群 9', said: ['别说话'] })).status, 'failed');
+  down = false;
+  assert.deepEqual((await say.speak({ to: 'group:9', target: '群 9', said: ['别说话'], again: true })).said, ['好的 1'], 'the same words: sent as they were');
+  down = true;
+  assert.equal((await say.speak({ to: 'group:9', target: '群 9', said: ['别说话'] })).status, 'failed');
+  down = false;
+  const re = await say.speak({ to: 'group:9', target: '群 9', said: ['别说话', '有人问可以回'], again: true });
+  assert.deepEqual(re.said, ['好的 3'], 'his words there changed: written anew');
+  assert.match(calls[2].text, /他交代过这里：有人问可以回/);
 });
 
 test('say: silence is hers to choose; his unread words come first — before it is written, and once more after', async () => {

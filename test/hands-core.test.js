@@ -1288,3 +1288,51 @@ test('the know-how trial (dot.howtoTrial): a thing the coin withholds from gets 
   assert.match((await h.command('howto trial')).text, /^手艺簿有\/无对照（dot\.howtoTrial 开着）[\s\S]*给了笔记：1 件[\s\S]*没给（试验）：1 件[\s\S]*分不出/);
   h.stop();
 });
+
+test('say to a group he said something about: the voice is told whom and his words there; every result comes back with them — said, silent ([不回]: no picture either), not sent, waiting for his yes; again reaches the voice for others too', async () => {
+  const h = harness();
+  const said = ['这个群里没我允许不准说话，被@也不行'];
+  h.services.dotMemory.object = (handle) => (handle === 'qq:group:123456' ? { name: '周末跑团', impression: '跑步的群', said } : null);
+  const shown = (v) => h.shown('say', v);
+  // said
+  h.replies.push('明早七点');
+  const r1 = await h.tools.say.execute({ to: 'group:123456', about: '有人问明天几点集合' });
+  assert.equal(r1.status, 'said');
+  assert.deepEqual(r1.told, said);
+  assert.match(shown(r1), /^说出去了：\n明早七点[\s\S]*\n（这里他交代过：\n- 这个群里没我允许不准说话，被@也不行）$/);
+  const input = h.llmCalls.at(-1).messages[0].content[0].text;
+  assert.match(input, /（你对周末跑团的印象：跑步的群）\n（他交代过这里：这个群里没我允许不准说话，被@也不行）\n（你自己想说的意思：有人问明天几点集合）\n（这次是说给群「周末跑团」（群号 123456），不是说给他。/);
+  assert.deepEqual(h.qqSent.at(-1), ['group:123456', '明早七点', []]);
+  // silent, with a picture she gave: nothing at all goes out
+  h.replies.push('[不回]');
+  const sent = h.qqSent.length;
+  const r2 = await h.tools.say.execute({ to: 'group:123456', images: ['phone:screen'] });
+  assert.deepEqual([r2.status, r2.told], ['silent', said]);
+  assert.equal(h.qqSent.length, sent, 'the picture did not go alone');
+  assert.match(shown(r2), /^这次没回，什么也没发。\n（这里他交代过：/);
+  // not sent: the send failed; what was written comes back, and again sends it as written
+  const send = h.services.dshQq.send;
+  h.services.dshQq.send = async () => { throw new Error('网络连接异常'); };
+  h.replies.push('收到');
+  const r3 = await h.tools.say.execute({ to: 'group:123456', about: '回一下' });
+  assert.deepEqual([r3.status, r3.told], ['failed', said]);
+  assert.match(shown(r3), /网络连接异常[\s\S]*（这里他交代过：/);
+  h.services.dshQq.send = send;
+  const calls = h.llmCalls.length;
+  const r4 = await h.tools.say.execute({ to: 'group:123456', again: true });
+  assert.deepEqual([r4.status, r4.said, h.llmCalls.length], ['said', ['收到'], calls], 'again is passed on: sent as written, no new call');
+  // waiting for his yes
+  h.services.dshQq.gateFor = () => 'dsh-dot/qq: message to group:123456 — nobody there wrote to her lately';
+  const r5 = await h.tools.say.execute({ to: 'group:123456', about: 'x' });
+  assert.deepEqual([r5.status, r5.told], ['needs-ok', said]);
+  assert.match(shown(r5), /（这里他交代过：/);
+  delete h.services.dshQq.gateFor;
+  // held is his alone (his unread words); its render carries them the same way
+  assert.match(shown({ status: 'held', told: said }), /（这里他交代过：\n- 这个群里/);
+  // a card with nothing of his: the result as before
+  h.replies.push('好');
+  const r6 = await h.tools.say.execute({ to: 'user:30003', about: 'x' });
+  assert.equal(r6.told, undefined);
+  assert.doesNotMatch(shown(r6), /交代/);
+  h.stop();
+});

@@ -982,6 +982,11 @@ export function apply(ctx, config = {}) {
     /** Whether anyone she really knows goes by this name (any platform). */
     knows(name) { return Object.values(memory.people).some((p) => p.names.includes(name)); },
     card(ref) { return renderPerson(findPerson(memory.people, ref)); },
+    /** The card with this handle, as data for what goes out to it (dot's say): its name, impression and his words; null when none. */
+    object(handle) {
+      const p = resolvePerson(memory.people, { handles: [handle] });
+      return p ? { id: p.id, kind: cardKind(p), name: p.names[0] ?? '', handles: [...p.handles], impression: p.impression ?? '', said: (p.said ?? []).map((x) => x.text) } : null;
+    },
     setOwner(handle, name) { const p = setOwner(memory, handle, name); save(); return p; },
     /** When the last thing was said in her conversation (his words or hers) before `before`; 0 when nothing. */
     lastSaidAt(before = Date.now()) { for (let i = lines.length - 1; i >= 0; i--) { const l = lines[i]; if (l.at < before && (l.who === 'owner' || l.who === 'her')) return l.at; } return 0; },

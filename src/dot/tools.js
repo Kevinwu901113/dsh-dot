@@ -9,8 +9,13 @@ import { isOwnerTarget } from './text.js';
 import { forHim as onHisBusiness, heSpoke } from './turns.js';
 import { titleOf } from './things.js';
 import { ago } from '../clock.js';
+import { parseTarget } from '../qq/qq.js';
 
 const PLACES = ['phone', 'computer', 'web', 'host'];
+/** A QQ target ("group:<n>", "user:<n>", a bare number) as the handle of its card ("qq:group:<n>", "qq:<n>"); '' for none. */
+export const handleOfTarget = (to) => { const t = parseTarget(to, ''); return t?.group_id ? `qq:group:${t.group_id}` : t?.user_id ? `qq:${t.user_id}` : ''; };
+/** Whom (and where) the voice is told it says this to: the group or the person by name and number. */
+const targetText = (handle, card) => { const n = handle.split(':').at(-1), name = card?.name ?? ''; return handle.startsWith('qq:group:') ? `群「${name || n}」${name ? `（群号 ${n}）` : ''}` : `${name || n}${name ? `（QQ ${n}）` : ''}`; };
 /** What holds the place she gave a thing to: a thing of hers there (what, whose, since when), or someone else on the device. */
 const busyText = (v) => {
   if (v.again) return prompt('dot.hands.busy.again');
@@ -92,18 +97,28 @@ export function createTools(dot) {
       name: SAY_TOOL,
       description: prompt('dot.say-tool'),
       parameters: { type: 'object', properties: { to: { type: 'string', description: '说给谁：不填就是他；别人填 user:<QQ号>，群里填 group:<群号>' }, about: { type: 'string', description: '这次要让对方知道的事，一句话；手上那件事的结果不用复述（会照记录给到），写你的看法、打算或要他做的；只是接他的话、没有要告诉他的事，就不填' }, context: { type: 'string', description: '说给别人时：对方刚说了什么、在哪说的' }, images: { type: 'array', items: { type: 'string' }, description: '要一起发的图："phone:screen"、"computer:screen"、"phone:latest"、图片网址。表情包不用填，会自己挑' }, again: { type: 'boolean', description: '上一条没发出去时填 true：把写好的那几行原样再发一次，不重写' } }, additionalProperties: false },
-      output: { schema: { type: 'object', properties: { status: { type: 'string' } }, required: ['status'], additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: v?.status === 'needs-ok' ? prompt('dot.gates.asked.her', { what: v.what ?? '' }) : v?.status === 'said' ? saidText(v) : v?.status === 'silent' ? prompt('dot.say.silent') : v?.status === 'held' ? prompt('dot.owner-interrupt') : v?.unsent?.length ? prompt('dot.say.unsent', { why: v.why ?? '', lines: v.unsent.join('\n') }) : `没说成：${v?.why ?? ''}` }] },
+      output: { schema: { type: 'object', properties: { status: { type: 'string' } }, required: ['status'], additionalProperties: true }, render: (_a, v) => {
+        const text = v?.status === 'needs-ok' ? prompt('dot.gates.asked.her', { what: v.what ?? '' }) : v?.status === 'said' ? saidText(v) : v?.status === 'silent' ? prompt('dot.say.silent') : v?.status === 'held' ? prompt('dot.owner-interrupt') : v?.unsent?.length ? prompt('dot.say.unsent', { why: v.why ?? '', lines: v.unsent.join('\n') }) : `没说成：${v?.why ?? ''}`;
+        // What he said about where it went, after whatever came of it: in front of her each time she speaks there.
+        return [{ type: 'text', text: v?.told?.length ? `${text}\n${prompt('dot.say.told', { said: v.told.map((x) => `- ${String(x).replace(/\s*\n+\s*/g, ' / ')}`).join('\n') }).trim()}` : text }];
+      } },
       async execute(args) {
         const to = String(args?.to ?? '').trim() || 'owner';
         if (isOwnerTarget(to, ctx.get('dshQq')?.owner)) return tellHim(turns.get(sessions.last()), { about: args?.about, images: args?.images, again: args?.again === true });
+        // Whom it goes to, as she remembers them (dsh-dot/memory): the card's impression and his words about them go to
+        // the voice, and his words come back with the result, whatever it is. Nothing here reads them as rules.
+        const handle = handleOfTarget(to), card = handle ? ctx.get('dotMemory')?.object?.(handle) ?? null : null;
+        const said = card?.said ?? [];
+        const told = (r) => (said.length ? { ...r, told: said } : r);
         // Someone she does not talk with, a group gone quiet, a file off her devices: his yes first (gates.js).
         const why = ctx.get('dshQq')?.gateFor?.({ to, images: args?.images ?? [] });
         if (why) {
           const k = approvalKind('qq_send', why);
-          if (!dot.consent.allows({ kind: k.kind, subject: k.subject })) { dot.consent.ask(k); audit('consent-asked', { session: sessions.last(), kind: k.kind, to }); return { status: 'needs-ok', what: k.what }; }
+          if (!dot.consent.allows({ kind: k.kind, subject: k.subject })) { dot.consent.ask(k); audit('consent-asked', { session: sessions.last(), kind: k.kind, to }); return told({ status: 'needs-ok', what: k.what }); }
           audit('consent-used', { session: sessions.last(), kind: k.kind, to });
         }
-        return say.speak({ to, about: args?.about, context: args?.context, images: args?.images });
+        return told(await say.speak({ to, about: args?.about, context: args?.context, images: args?.images, again: args?.again === true,
+          target: handle ? targetText(handle, card) : to, facts: card?.impression ? [`你对${card.name || '这里'}的印象：${card.impression}`] : [], said }));
       },
     }), 'dsh-dot: say tool');
     // His yes, in his own words (dot.consent.js): only in a turn his words opened, kept with the kind of thing it is for.
