@@ -23,6 +23,7 @@ writeFileSync(stampFile, `${JSON.stringify({ version, commit: git('rev-parse', '
 try {
   const out = execFileSync('npm', ['pack', '--json', ...(process.argv.includes('--dest') ? ['--pack-destination', process.argv[process.argv.indexOf('--dest') + 1]] : [])], { cwd: root, encoding: 'utf8' });
   const { filename } = JSON.parse(out)[0];
+  // The hint goes to stdout before the name, not to stderr: there it read as an error (11-30). The last line is still the file.
+  console.log(`install into a dsh profile with: npm install --legacy-peer-deps <path>/${filename}`);
   console.log(filename);
-  console.error(`install into a dsh profile with: npm install --legacy-peer-deps <path>/${filename}`);
 } finally { rmSync(stampFile, { force: true }); }
