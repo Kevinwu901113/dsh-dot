@@ -60,6 +60,9 @@ export function createArrive(dot) {
   const sent = [];
   const track = (e, session, turn = null) => { if (e.kind === 'note') return; sent.push({ e, session, turn }); if (sent.length > 100) sent.shift(); };
   const untrack = (es) => { for (const s of es) sent.splice(sent.indexOf(s), 1); return es; };
+  /** What he said in a group from his own number and went into turn `t`: his words there, with the group and the message they were. */
+  const hisGroupLines = (t) => sent.filter((s) => s.turn === t && s.e.kind === 'person' && s.e.n?.owner && !s.e.n.fromOwner && s.e.n.places?.length)
+    .map(({ e: { n, at } }) => ({ text: String(n.text ?? ''), channel: 'qq-group', ...(n.messageId ? { messageId: n.messageId } : {}), place: n.places[0], at: Date.parse(n.at ?? '') || at }));
   /** A turn of a session started (turns.js): what waits in its inbox is that turn's. */
   const turnStarted = (id, t) => { for (const s of sent) if (s.session === id && s.turn === null) s.turn = t; };
   // Her conversation no longer fits the model (turns.js: a turn of it broke on that). dsh-dot/memory hands her over to a
@@ -463,7 +466,7 @@ export function createArrive(dot) {
     arrive, wake, qqMessage, ownerTypingNow, flushOwner,
     /** His messages waiting in his buffer (or for her bubbles to be out). */
     ownerPending: () => onTheWay('his').length,
-    hisUnread, freeze, turnStarted, turnEnded, overflowed, comingAgain, movedOn, notMoved, note, pushesNote,
+    hisUnread, freeze, turnStarted, turnEnded, overflowed, comingAgain, movedOn, notMoved, note, pushesNote, hisGroupLines,
     /** She just woke (sleep.js onWake): what waited is shown to her. */
     onWake: () => pump(),
     /** The last notifications of her phone (the array itself: wait_for and done look through it). */

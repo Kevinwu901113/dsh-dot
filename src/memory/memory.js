@@ -23,7 +23,7 @@ import { homedir } from 'node:os';
 import { join, relative, isAbsolute } from 'node:path';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import {
-  DEFAULT_LIMITS, bankOp, noteChange, bankSize, bankUsage, bankFull, emptyMemory, findPerson, normalizeMemory, openOp, expireOpen, openView, renderItem, setImpression,
+  DEFAULT_LIMITS, bankOp, noteChange, bankSize, bankUsage, bankFull, emptyMemory, findPerson, normalizeMemory, kindOf, saidOp, openOp, expireOpen, openView, renderItem, setImpression,
   handleOf, renderPerson, renderStanding, search, touchPerson, rejectReason, wordOp,
   resolvePerson, setOwner, ownerOf, ownerNames, proposeMerge, approveMerge, mergePeople, syncFriends, syncGroups, cardKind, findCard,
 } from './store.js';
@@ -834,16 +834,37 @@ export function apply(ctx, config = {}) {
   ctx.inject(['tools'], (scope) => {
     scope.effect(() => scope.tools.register({
       name: 'memory',
-      description: '你自己的长期记忆。target：owner=关于他（你的人）；self=你自己的笔记（习惯、看法；人设和说话风格不记，它们在 Canon 里；怎么用手机、App 不记，手艺簿会记）；open=还没了的事（说过要做、答应了、先搁着的）；person=某个你认识的人的一句印象（person 填 id 或名字）。action：add 加一条；replace 改一条（oldText 写原条目里独一无二的一小段）；remove 删一条。open 另有 done（办完了、取消了，oldText 指那条），add/replace 时可带 due（MM-DD）；open 过了日子几天、或没日子很久没再提，会自己拿掉，不用去删。owner、self 有字数上限，满了加不进去：要记新的，先用 replace 换掉一条现在不那么要紧的。只记以后用得上的；具体说过的话不用抄，原话会留着。',
-      parameters: { type: 'object', properties: { target: { type: 'string', enum: ['owner', 'self', 'open', 'person'] }, person: { type: 'string' }, action: { type: 'string', enum: ['add', 'replace', 'remove', 'done'] }, content: { type: 'string' }, oldText: { type: 'string' }, due: { type: 'string' } }, required: ['target', 'action'], additionalProperties: false },
-      output: { schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: v?.ok ? `memory: ${v.usage ?? 'ok'}` : `memory error: ${v?.error}` }] },
-      async execute(args) {
+      description: '你自己的长期记忆。target：owner=关于他（你的人）；self=你自己的笔记（习惯、看法；人设和说话风格不记，它们在 Canon 里；怎么用手机、App 不记，手艺簿会记）；open=还没了的事（说过要做、答应了、先搁着的）；person=你对某个人或某个群的一句印象；said=他亲口交代的、关于某个人或某个群的话，照他的原话记（quote 填他这一轮说过的话里连着的一段，一个字不改；他在哪个群里说的，就只记在那个群上）。person 填对象：id、句柄或名字（群还没有卡时可填 qq:group:<群号>）。action：add 加一条；replace 改一条（oldText 写原条目里独一无二的一小段）；remove 删一条。open 另有 done（办完了、取消了，oldText 指那条），add/replace 时可带 due（MM-DD）；open 过了日子几天、或没日子很久没再提，会自己拿掉，不用去删。owner、self 有字数上限，满了加不进去：要记新的，先用 replace 换掉一条现在不那么要紧的。只记以后用得上的；具体说过的话不用抄，原话会留着。',
+      parameters: { type: 'object', properties: { target: { type: 'string', enum: ['owner', 'self', 'open', 'person', 'said'] }, person: { type: 'string' }, action: { type: 'string', enum: ['add', 'replace', 'remove', 'done'] }, content: { type: 'string' }, quote: { type: 'string' }, oldText: { type: 'string' }, due: { type: 'string' } }, required: ['target', 'action'], additionalProperties: false },
+      output: { schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: !v?.ok ? `memory error: ${v?.error}` : v.kept !== undefined ? `memory: ${v.card}（${v.handle}）${v.kept ? `：${v.kept}${v.excerpt ? '（摘录）' : ''}` : ` ${v.usage}`}` : `memory: ${v.usage ?? 'ok'}` }] },
+      async execute(args, exec) {
+        // The card she names: by id, handle, or a name no other card has (a shared name: the cards, for her to pick).
+        const card = (ref) => { const r = findCard(memory.people, ref); return r.card ? { card: r.card } : { error: r.ambiguous ? r.error : `不认识 ${ref ?? ''}（先和对方打过交道才会有这张卡）` }; };
+        if (args.target === 'said') {
+          // His words, only in a turn he spoke in, only as he said them (store.js saidOp). A group he has told her about
+          // before she is in it gets its card now.
+          const words = dot()?.hisLines?.(exec?.agent?.session?.id) ?? [];
+          if (!words.length) return { ok: false, error: '这一轮里没有他的话：他交代的只在他说这话的那一轮记' };
+          let c = card(args.person), made = null;
+          if (!c.card && /^[a-z]+:group:\d+$/.test(String(args.person ?? '').trim()) && kindOf(args.person) === 'place') c = { card: (made = touchPerson(memory, { handles: [String(args.person).trim()], platform: String(args.person).split(':')[0], kind: null })) };
+          if (!c.card) return { ok: false, error: c.error };
+          const p = c.card, here = words.filter((w) => !w.place || p.handles.includes(w.place));
+          const r = here.length ? saidOp(p, { action: args.action, quote: args.quote ?? args.content, oldText: args.oldText }, { words })
+            : { ok: false, error: `他这一轮的话是在 ${[...new Set(words.map((w) => w.place))].join('、')} 里说的，只能记在那张卡上` };
+          if (!r.ok) { if (made) delete memory.people[made.id]; return { ok: false, error: r.error }; }
+          save();
+          const name = p.names[0] || p.handles[0];
+          audit('memory-said', { card: p.id, handle: p.handles[0], action: args.action, ...(r.entry ? { text: r.entry.text, excerpt: Boolean(r.entry.excerpt), from: r.entry.from } : {}), ...(r.note ? { note: r.note } : {}) });
+          return { ok: true, card: name, handle: p.handles[0], kept: r.entry?.text ?? '', excerpt: Boolean(r.entry?.excerpt), usage: `${(p.said ?? []).length} said`, ...(r.note ? { note: r.note } : {}) };
+        }
         if (args.target === 'person') {
-          const p = findPerson(memory.people, args.person);
-          if (!p) return { ok: false, error: `不认识 ${args.person}（先和对方打过交道才会有这张卡）` };
+          const c = card(args.person);
+          if (!c.card) return { ok: false, error: c.error };
+          const p = c.card;
           if (p.tier === 'owner') return { ok: false, error: '他的事写在 target=owner' };
           if (!setImpression(memory, p.id, args.action === 'remove' ? '' : args.content, { limits: cfg.limits })) return { ok: false, error: 'not kept' };
-          save(); return { ok: true, usage: 'impression' };
+          save(); audit('memory-tool', { target: 'person', action: args.action, card: p.id, text: p.impression });
+          return { ok: true, usage: 'impression' };
         }
         if (args.target === 'open') {
           if (args.action === 'shelve' || args.action === 'restore') return { ok: true, note: `${args.action} 已经没有了：还没了的事一直留着，办完了给 done，过了日子会自己拿掉` };
@@ -866,15 +887,15 @@ export function apply(ctx, config = {}) {
     }), 'dsh-dot/memory: memory tool');
     scope.effect(() => scope.tools.register({
       name: 'recall',
-      description: '想不起来的时候翻一翻：在认识的人、还没了的事、和以前真实聊过的原话里找。query 写想找的事或关键词（人名、地点、事情）。',
+      description: '想不起来的时候翻一翻：在认识的人和群（连同他交代过的话）、还没了的事、和以前真实聊过的原话里找。query 写想找的事或关键词（人名、群名、地点、事情）。',
       parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false },
       output: { schema: { type: 'object', properties: { found: { type: 'string' } }, required: ['found'], additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: v?.found ?? '' }] },
       async execute({ query }) {
-        const people = search(Object.values(memory.people).map((p) => ({ text: `${p.names.join(' ')} ${p.impression}`, p })), query, 3).map((x) => renderPerson(x.p));
+        const people = search(Object.values(memory.people).map((p) => ({ text: [...p.names, p.impression, ...(p.said ?? []).map((x) => x.text)].join(' '), p })), query, 3).map((x) => renderPerson(x.p));
         const items = search(memory.open, query, 5).map((x) => `- ${renderItem(x)}`);
         let said = '';
         try { said = (await recall.find(query)).text; } catch (err) { logger.warn(`recall tool: ${err.message}`); }
-        const found = [people.length ? `认识的人：\n${people.join('\n')}` : '', items.length ? `还没了的事：\n${items.join('\n')}` : '', said].filter(Boolean).join('\n\n');
+        const found = [people.length ? `认识的人和群：\n${people.join('\n')}` : '', items.length ? `还没了的事：\n${items.join('\n')}` : '', said].filter(Boolean).join('\n\n');
         return { found: found || '没翻到。' };
       },
     }), 'dsh-dot/memory: recall tool');

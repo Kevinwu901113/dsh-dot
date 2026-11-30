@@ -6,7 +6,8 @@
 // Whose it is, is one field, written here from what enters it and read through the predicates below: by.whose 'him'
 // (his words opened it, or a thing of his woke it) · 'her' · 'schedule' (a reminder of the host's: it stays the
 // schedule's); by.where — where his words in it came from, 'qq' · 'desk' (her window, an IM bot) · '' (QQ wins);
-// by.form — the kind of message of ours that woke it; by.thing — the thing of his it is about.
+// by.form — the kind of message of ours that woke it; by.thing — the thing of his it is about. hisLines — his messages in
+// it, each whole (what his words on a card are checked against), apart from by.where.
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { drift } from '../integrity.js';
 import { outcomeOf } from '../llm-gate.js';
@@ -147,6 +148,8 @@ export function createTurns(dot) {
       }
       // His own words of this turn, as he typed them (t.said goes on to hold what she last wrote): what a yes of his is kept with.
       if (words) t.hisWords = [t.hisWords, words].filter(Boolean).join(' ').slice(-200);
+      // …and each message of his whole, apart (hisWords is joined and cut): what she may keep of his words on a card is checked against these.
+      if (words) (t.hisLines ??= []).push({ text: words, channel: at, at: Date.now() });
       if (at === 'qq') return;
     }
     const ended = event.type === 'turn/end' && (event.data?.turn === undefined || event.data.turn === t.turn);
@@ -258,13 +261,19 @@ export function createTurns(dot) {
     }
   };
 
+  /**
+   * His words in the open turn of `id`, each checked to be his: [{ text, channel, messageId?, place?, at }] — what he said
+   * to her (QQ, her window) and what he said in a group from his own number (arrive.js). Nothing else counts as his.
+   */
+  const hisLines = (id) => { const t = turns.get(id); return t ? [...(t.hisLines ?? []), ...(dot.arrive?.hisGroupLines?.(t) ?? [])] : []; };
+
   return {
     /** The open turn of a session (the object itself, to read), or undefined. */
     get: (id) => turns.get(id),
     has: (id) => turns.has(id),
     keys: () => turns.keys(),
     get size() { return turns.size; },
-    onSessionEvent, disposeOwed, turnFailed, taken, owe, account,
+    onSessionEvent, disposeOwed, turnFailed, taken, owe, account, hisLines,
     lastFailure: () => lastFailure,
     driftLine, watchDrift, turnNote, preStep, nowNote, scheduledNote, busyWith, inHome, doingOf, turnInfo, watchTurns,
     // What happened in a turn, said by the part it happened in (a turn that is not there takes nothing):

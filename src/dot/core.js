@@ -457,6 +457,8 @@ export function apply(ctx, config = {}) {
     /** The place a session of her hands is for, from its preset: 'phone' | 'computer' | 'web' | 'host' ('' when not known); a host thing is known by its folder alone. */
     handsDevice: (id, cwd, preset) => handsPlace(cwd, preset),
     busy: (id) => turns.has(id),
+    /** His words in the turn open in `id` (default: her conversation), each checked to be his — what memory's said is kept from (turns.js hisLines). */
+    hisLines: (id) => turns.hisLines(id || sessions.last()),
     /** Add a part to the short message that goes with what has just reached her ({ name, order, text({ agent, messages }) → string | Promise }); returns its disposer. */
     turnNote,
     /** What her attention is on right now ({ writing, sending, hands, his, moving, waiting }), and whether none of it is. */

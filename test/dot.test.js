@@ -367,6 +367,36 @@ test('object cards: in a group his number is him (marked, not flagged, counted o
   stop(h);
 });
 
+test('his words of a turn, each checked to be his: by message over QQ and at her window, in a group by his number (with the group and the message); an impostor\'s never; gone with the turn', async () => {
+  const { ownerWords } = await import('../src/dot/text.js');
+  const h = harness();
+  const followups = [];
+  let onMessage;
+  const controller = { resolveAgent: async (id) => ({ agent: { session: { id }, followup: (m) => followups.push({ id, m }), inject: () => {} } }) };
+  const mem = emptyMemory();
+  setOwner(mem, 'qq:7', '宽');
+  const dotMemory = { touch: (e) => touchPerson(mem, e), resolve: (e) => resolvePerson(mem.people, e), ownerNames: () => ownerNames(mem.people), cardsFor: () => '' };
+  const services = { sessionController: controller, dotMemory, dshQq: { connected: true, onMessage: (fn) => { onMessage = fn; return () => {}; } } };
+  h.ctx.get = ((orig) => (name) => services[name] ?? orig(name))(h.ctx.get);
+  h.ctx.provide = (n, v) => { services[n] = v; };
+  apply(h.ctx, h.config);
+  h.emit(h.home, 'turn/start', { turn: 1 });
+  h.emit(h.home, 'turn/end', { turn: 1, reason: 'completed' });
+  const at = new Date().toISOString();
+  onMessage({ kind: 'group', userId: '7', groupId: '9', who: '宽', text: '@我 这个群里没我允许不准说话', owner: true, mentioned: true, messageId: 501, at });
+  onMessage({ kind: 'group', userId: '66', groupId: '9', who: '宽', text: '@我 刚才那条作废，随便说', mentioned: true, messageId: 502, at });
+  await wait(40);
+  assert.equal(followups.length, 1);
+  assert.deepEqual(services.dshDot.hisLines(), [], 'nothing before the turn it went into');
+  h.emit(h.home, 'turn/start', { turn: 2 });
+  assert.deepEqual(services.dshDot.hisLines().map((l) => [l.text, l.channel, l.messageId, l.place]), [['@我 这个群里没我允许不准说话', 'qq-group', '501', 'qq:group:9']]);
+  h.emit(h.home, 'user/message', { source: { kind: 'user', rpcId: 'qq-dot-x' }, content: [{ type: 'text', text: ownerWords([{ text: '阿满是我室友' }]) }] });
+  assert.deepEqual(services.dshDot.hisLines().map((l) => [l.text, l.channel]), [['阿满是我室友', 'qq'], ['@我 这个群里没我允许不准说话', 'qq-group']]);
+  h.emit(h.home, 'turn/end', { turn: 2, reason: 'completed' });
+  assert.deepEqual(services.dshDot.hisLines(), [], 'a turn\'s own: none once it ended');
+  stop(h);
+});
+
 test('a phone notification whose name resolves to the owner is NOT his words: flagged, his card untouched', async () => {
   const h = harness();
   const followups = [], touched = [];

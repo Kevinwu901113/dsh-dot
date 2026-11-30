@@ -530,6 +530,45 @@ test('a group as she sees it: every message counted (and the ones that @ her), w
   for (const d of h.effects) if (typeof d === 'function') d();
 });
 
+test('his words on a card, by her memory tool: only in a turn he spoke in, as he said them, group words on that group; a group he told her about before she is in it gets its card; a receipt and an audit line with the words; recall finds them', async () => {
+  const h = harness();
+  apply(h.ctx, { home: h.home });
+  const mem = h.services.dotMemory, tool = h.tools.memory;
+  mem.setOwner('qq:7', '宽');
+  mem.touch({ handles: ['qq:42'], platform: 'qq', name: '阿满', tier: 'talked', kind: 'dm' });
+  mem.touch({ handles: ['qq:group:9'], platform: 'qq', name: '周末跑团', kind: null });
+  let lines = [];
+  h.services.dshDot.hisLines = () => lines;
+  // not a turn of his: nothing to keep
+  assert.match((await tool.execute({ target: 'said', person: '周末跑团', action: 'add', quote: '不准说话' })).error, /这一轮里没有他的话/);
+  // his words in group 9: on group 9 only
+  lines = [{ text: '@我 这个群里没我允许不准说话，被@也不行', channel: 'qq-group', messageId: '501', place: 'qq:group:9', at: 1 }];
+  assert.match((await tool.execute({ target: 'said', person: '阿满', action: 'add', quote: '不准说话' })).error, /他这一轮的话是在 qq:group:9 里说的/);
+  assert.match((await tool.execute({ target: 'said', person: '阿满', action: 'remove', oldText: '钱' })).error, /只能记在那张卡上/, 'a remove too');
+  assert.match((await tool.execute({ target: 'said', person: '周末跑团', action: 'add', quote: '没我允许不准乱说话' })).error, /not his words from this turn/);
+  const r = await tool.execute({ target: 'said', person: '周末跑团', action: 'add', quote: '这个群里没我允许不准说话，被@也不行' });
+  assert.deepEqual([r.ok, r.card, r.handle, r.kept, r.excerpt], [true, '周末跑团', 'qq:group:9', '这个群里没我允许不准说话，被@也不行', true]);
+  assert.match(tool.output.render({}, r)[0].text, /^memory: 周末跑团（qq:group:9）：这个群里没我允许不准说话，被@也不行（摘录）$/);
+  const line = h.audit.find((e) => e.event === 'memory-said');
+  assert.deepEqual([line.handle, line.action, line.text, line.excerpt, line.from], ['qq:group:9', 'add', '这个群里没我允许不准说话，被@也不行', true, { channel: 'qq-group', messageId: '501', place: 'qq:group:9' }], 'the audit line has his words and where they came from');
+  assert.match(mem.card('qq:group:9'), /他交代过（.*在群里，摘录）：这个群里没我允许不准说话，被@也不行/);
+  // a group he talks about before she is in it: its card is made then; a refusal makes none
+  lines = [{ text: '下周拉你进 123456 那个群，进去别说话', channel: 'qq', at: 2 }];
+  assert.ok((await tool.execute({ target: 'said', person: 'qq:group:123456', action: 'add', quote: '进去别说话' })).ok);
+  assert.equal(mem.resolve({ handles: ['qq:group:123456'] }).kind, 'place');
+  assert.equal((await tool.execute({ target: 'said', person: 'qq:group:777', action: 'add', quote: '不在他话里' })).ok, false);
+  assert.equal(mem.resolve({ handles: ['qq:group:777'] }), null);
+  assert.match((await tool.execute({ target: 'said', person: '宽', action: 'add', quote: '进去别说话' })).error, /target=owner/);
+  // a name two cards share: which ones, for her to pick
+  mem.touch({ handles: ['qq:group:10'], platform: 'qq', name: '阿满', kind: null });
+  assert.match((await tool.execute({ target: 'person', person: '阿满', action: 'add', content: '大学室友，人很好' })).error, /2 cards go by "阿满": u\d+ \(qq:42\); u\d+ \(qq:group:10\)/);
+  // an impression on a group, by her; on record
+  assert.ok((await tool.execute({ target: 'person', person: 'qq:group:9', action: 'add', content: '跑步的群，周末约跑' })).ok);
+  assert.deepEqual(h.audit.filter((e) => e.event === 'memory-tool' && e.target === 'person').map((e) => e.text), ['跑步的群，周末约跑']);
+  // recall finds his words
+  assert.match((await h.tools.recall.execute({ query: '不准说话' })).found, /认识的人和群：\n周末跑团（qq:group:9）/);
+});
+
 test('people and groups counted apart: the panel, /dot people, the consolidation\'s list and what it may write', async () => {
   const h = harness();
   apply(h.ctx, { home: h.home });
