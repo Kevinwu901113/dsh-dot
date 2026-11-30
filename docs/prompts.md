@@ -29,7 +29,7 @@
 | | 醒来的第一轮 / 攒着的 App 推送 / 定时任务那一轮 | `dot.woke` `.woke.morning` / `dot.pushes` / `dot.scheduled` |
 | | 说话提醒（默认关） | `interlude.voice`（人设里的「说话提醒」优先） |
 | 叫醒她的消息 | 他的 QQ 消息 | `dot.owner-words`（她这轮进行中插进来时多一行 `dot.owner-words.busy`；她上一条有话没发出去时附 `dot.owner-words.unsent`） |
-| | 手机通知、她 QQ 上的人 | `dot.notification` `.many` `.busy` `.how-qq` `.how-mixed` `.how-app` `.cards` `.unverified`；一件事在等的回复到了 `.awaited`（可能是其中哪件 `.awaited.maybe`） |
+| | 手机通知、她 QQ 上的人 | `dot.notification` `.many` `.busy` `.how-qq` `.how-mixed` `.how-app` `.cards` `.unverified`（每条开头方括号里是系统核对的，后面的名字是对方自己填的，正文里的不算）；一件事在等的回复到了 `.awaited`（可能是其中哪件 `.awaited.maybe`） |
 | | 交给手的事结束了 | `dot.hands.result` `.result.his` `.result.answered` `.result.awaiting`；停在要她定 / 要他来的地方 `dot.hands.ask` `.ask.his` / `dot.hands.ask.him`；状态那一行 `dot.hands.status.*`、原因 `dot.hands.cause.*`；跟着的截图前那一句 `dot.hands.screen` `.screen.computer` |
 | | 交接 | `memory.handoff` |
 | | 自己的时间 | `interlude.free` `.budget` `.over` `.typing`；排着等时记下她在忙什么 `dot.busy.chat` |
@@ -43,7 +43,7 @@
 | | 手自己的工具 | `dot.hands.ask-tool`（问她）`dot.hands.done-tool`（收尾）`dot.hands.wait-tool`（等），以及它们的结果 `dot.hands.asked` `.done` `.done-missing` `.done.unsaid` `.done.unsaid-awaiting` `.wait.met` `.wait.timeout` `.wait.waited` |
 | | 代码看到的事，跟在那一步的结果后面 | 同一个错 `dot.hands.same-error`、同一个屏幕 `.same-screen`、打了她没给的字 `.own-words`、她给的话被检查表退回 `.reply-check`；手艺簿 `dot.howto.given` |
 | | 停下要他点头时记的那句 | `dot.gates.him.q` `.ask.q` `.spend.q` |
-| 说话（「说」那次单独的调用） | 照对话说 | `dot.say.dialogue` `.dialogue.unprompted` `.now` `.end` `.end.unprompted` `.end.where` `.end.other`（说给别人、群里）`.fact.said`（他交代过那里的话，一条一行） `.lead` `.lead.stopped`（他在场时停下的事：接他一句或不回）`.about` `.fact` `.fact.running` `.fact.none` `.fact.untold` `.instead` `.faces` `.stickers` `.stickers.none`；以前怎么回的 `dot.say.past`；卡里没有讲说话的那一节时接在后面的 `dot.say.style` |
+| 说话（「说」那次单独的调用） | 照对话说 | `dot.say.dialogue` `.dialogue.unprompted` `.now` `.end` `.end.unprompted` `.end.where` `.end.other`（说给别人、群里）`.end.lines`（`.end` 和 `.end.other` 共用的那段：一行一条、``` 包多行、进展只照括号里说）`.fact.said`（他交代过那里的话，一条一行） `.lead` `.lead.stopped`（他在场时停下的事：接他一句或不回）`.about` `.fact` `.fact.running` `.fact.none` `.fact.untold` `.instead` `.faces` `.stickers` `.stickers.none`；以前怎么回的 `dot.say.past`；卡里没有讲说话的那一节时接在后面的 `dot.say.style` |
 | | 照事情簿说 | `dot.say.report` `.report.his` `.report.may` `.report.about` `.report.unprompted` `.report.stopped` `.report.opened`（旁边他在场的事：停下了、刚交出去，只是事实）；事情簿写成的平白句子 `dot.plain.*` |
 | | 退回的理由 | `dot.reply-check` `.phrases` `.stage`（要说出去的话里有 `persona.checks.txt` 列的说法或括号动作） |
 | 插件以自己的名义发给他 | 这一轮出错 / 他的话没接到 | `dot.turn-failed` / `dot.turn-lost` |

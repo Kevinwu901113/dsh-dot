@@ -22,6 +22,7 @@
 import { table } from '../prompts.js';
 import { dayMark } from '../clock.js';
 import { daysBetween } from './when.js';
+import { nameText, oneLine, tagged } from '../cut.js';
 
 const MEMORY_VERSION = 2;
 
@@ -300,8 +301,23 @@ export function findCard(people, ref) {
 export const findPerson = (people, ref) => findCard(people, ref).card ?? null;
 
 export const ownerOf = (people) => Object.values(people).find((p) => p.tier === 'owner') ?? null;
-/** Every name he goes by (his card's names and name handles): a message under one of them from a number not his is not him. */
-export const ownerNames = (people) => { const o = ownerOf(people); return o ? [...new Set([...o.names, ...o.handles.map(nameOfHandle)].filter(Boolean))] : []; };
+/**
+ * Every name he goes by (his card's names and name handles): a message under one of them from a number not his is not
+ * him. With `platform`: only where he is known on that platform (a handle of his there), as the name lookup always went.
+ */
+export const ownerNames = (people, platform = '') => {
+  const o = ownerOf(people), plat = String(platform ?? '').toLowerCase();
+  if (!o || (plat && !o.handles.some((h) => platformOf(h) === plat))) return [];
+  return [...new Set([...o.names, ...o.handles.map(nameOfHandle)].filter(Boolean))];
+};
+/**
+ * A name as it looks, for telling whether two are the same name: compatibility forms folded (full-width 木槿 and
+ * ＫＥＶＩＮ are 木槿 and kevin), characters that show nothing taken out (zero-width, joiners, direction marks), no
+ * spaces, one case.
+ */
+export const nameKey = (name) => String(name ?? '').normalize('NFKC').replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}\s]/gu, '').toLowerCase();
+/** Is `name` one of his names on `platform` (by nameKey)? */
+export const isOwnerName = (people, name, platform = '') => { const k = nameKey(name); return Boolean(k) && ownerNames(people, platform).some((n) => nameKey(n) === k); };
 
 function newPerson(memory, { handles, name, tier, at }) {
   const id = `u${String((memory.useq = (memory.useq ?? 0) + 1)).padStart(4, '0')}`;
@@ -552,17 +568,21 @@ function ago(ms) {
   return h >= 1 ? `${h} 小时前` : '刚才';
 }
 
-/** One card, as she remembers it (used in the message that wakes her about them): who or what, the impression, his words about it. */
+/**
+ * One card, as she remembers it (used in the message that wakes her about them): what the code knows first, in square
+ * brackets — its handles, what it is, the counts, when last — then the names it goes by, which others chose (cut.js);
+ * then the impression and his words about it, each on its own line.
+ */
 export function renderPerson(p, now = Date.now()) {
   if (!p) return '';
   const kind = cardKind(p), labels = COUNT_LABEL[kind] ?? {};
-  const name = p.names[0] || p.handles[0] || p.id;
   const counts = Object.entries(p.counts).filter(([, v]) => v > 0).map(([k, v]) => `${labels[k] ?? k} ${v} 次`).join('，');
-  const also = p.names.length > 1 ? `，也叫 ${p.names.slice(1).join('/')}` : '';
   const what = kind === 'person' ? TIER_LABEL[p.tier] ?? p.tier : KIND_LABEL[kind];
-  const head = `${name}（${p.handles.join('、')}${also}）：${what}${counts ? `；${counts}` : ''}${p.lastSeen ? `；上次 ${ago(now - p.lastSeen)}` : ''}`;
-  const said = (p.said ?? []).map((s) => `  他交代过（${[s.at ? dayMark(s.at, now) : '', FROM_LABEL[s.from?.channel] ?? s.from?.channel ?? '', s.excerpt ? '摘录' : ''].filter(Boolean).join('，')}）：${String(s.text).replace(/\s*\n+\s*/g, ' / ')}`);
-  return [head, ...(p.impression ? [`  印象：${p.impression}`] : []), ...said].join('\n');
+  const mark = [p.handles.map(nameText).join('、') || p.id, what, counts, p.lastSeen ? `上次 ${ago(now - p.lastSeen)}` : ''].filter(Boolean).join(' · ');
+  const names = p.names.map(nameText).filter(Boolean);
+  const head = tagged(mark, names.length > 1 ? `${names[0]}，也叫 ${names.slice(1).join('/')}` : names[0] ?? '');
+  const said = (p.said ?? []).map((s) => `  他交代过（${[s.at ? dayMark(s.at, now) : '', FROM_LABEL[s.from?.channel] ?? s.from?.channel ?? '', s.excerpt ? '摘录' : ''].filter(Boolean).join('，')}）：${oneLine(s.text)}`);
+  return [head, ...(p.impression ? [`  印象：${oneLine(p.impression)}`] : []), ...said].join('\n');
 }
 
 /** The model's (or her own) one line about a person. The owner has no card line: he has his bank. */

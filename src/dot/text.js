@@ -5,6 +5,7 @@ import { qqSpoken } from '../qq/qq.js';
 import { typedText } from '../phone/phone.js';
 import { fill, prompt, table } from '../prompts.js';
 import { ago, describeNow, mondayOf, stamp } from '../clock.js';
+import { oneLine, tagged } from '../cut.js';
 
 export const SILENT = 'DOT_SILENT';
 
@@ -146,30 +147,36 @@ export const conversationTitle = (title) => String(title ?? '').replace(/\s*[（
 /**
  * Group notifications by conversation (notification key, then app + title), keeping each
  * conversation's distinct texts in arrival order — so three messages from one person read as a
- * list, not as the last one with "(3条新消息)".
+ * list, not as the last one with "(3条新消息)". What the code checked comes first, in square brackets
+ * (`mark`: the group's number, the sender's number, 他本人, 没有号码, 未验证身份); the name someone chose comes
+ * after it, and what they wrote stays on its one line (cut.js): nothing in them can make a line that looks checked.
  */
 export function groupNotifications(items) {
   const groups = new Map();
   for (const n of items) {
     const title = conversationTitle(n.title);
     const id = n.key || `${n.pkg}|${title}`;
-    const g = groups.get(id) ?? { pkg: n.pkg, title, texts: [], ...(n.speaker !== undefined ? { speakers: true } : {}) };
-    // A group's lines each name who said it (and whether that is him, checked by number): the title is the group.
-    const text = String(n.text ?? '').trim() && (n.speaker !== undefined ? `${n.speaker}：${String(n.text).trim()}` : String(n.text).trim());
+    const g = groups.get(id) ?? { pkg: n.pkg, title, mark: n.mark ?? '', texts: [], ...(n.speakerMark !== undefined ? { speakers: true } : {}) };
+    // A group's lines each start with who said it, as checked by number (him: 他本人), then the name they chose.
+    const said = oneLine(n.text);
+    const text = said && (n.speakerMark !== undefined ? `${tagged(n.speakerMark, n.speaker)}：${said}` : said);
     // The same words twice in a row are one line, unless they carry a picture (two [图片] are two pictures).
     if (text && (g.texts.at(-1) !== text || n.images?.length)) g.texts.push(text);
     groups.set(id, g);
   }
   return [...groups.values()];
 }
+/** A conversation as its header shows it: the app, then what the code checked and the name it goes by. */
+const headerOf = (g) => { const t = tagged(g.mark, g.title); return `${appName(g.pkg)}${t ? ` · ${t}` : ''}`; };
 
 /** The wake-up text for the notifications that arrived together (or while she was busy): what the phone showed, and that she decides. */
 export function notificationText(list, { whileBusy = false, now = Date.now() } = {}) {
   const items = Array.isArray(list) ? list : [list];
   const groups = groupNotifications(items);
+  // A group's lines are always a list: each line starts with its speaker's mark.
   const render = (g) => {
-    const who = `${appName(g.pkg)}${g.title ? ` · ${g.title}` : ''}`;
-    if (g.texts.length <= 1) return `${who}${g.speakers && g.texts.length ? ' · ' : '：'}${g.texts[0] || '（无内容）'}`;
+    const who = headerOf(g);
+    if (g.texts.length <= 1 && !(g.speakers && g.texts.length)) return `${who}：${g.texts[0] || '（无内容）'}`;
     return `${who}：\n${g.texts.map((t) => `- ${t}`).join('\n')}`;
   };
   const messages = groups.length === 1 ? render(groups[0]) : `${prompt('dot.notification.many', { count: groups.length })}\n${groups.map((g) => `· ${render(g)}`).join('\n')}`;
@@ -180,7 +187,7 @@ export function notificationText(list, { whileBusy = false, now = Date.now() } =
 }
 /** What her phone showed that no one sent her (an app's own push): held, and shown with whatever reaches her next. */
 export function pushesText(items) {
-  const lines = groupNotifications(items).map((g) => `· ${appName(g.pkg)}${g.title ? ` · ${g.title}` : ''}：${g.texts.slice(-3).join(' / ') || '（无内容）'}`);
+  const lines = groupNotifications(items).map((g) => `· ${headerOf(g)}：${g.texts.slice(-3).join(' / ') || '（无内容）'}`);
   return lines.length ? prompt('dot.pushes', { list: lines.join('\n') }) : '';
 }
 /** The whole message that wakes her: the notifications, the people and places she remembers in them, the unverified-name warning. */

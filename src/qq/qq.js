@@ -482,6 +482,9 @@ export function parseTarget(to, owner) {
   return /group|群/i.test(m[1] ?? '') ? { group_id: Number(m[2]) } : { user_id: Number(m[2]) };
 }
 
+/** A QQ target ("group:<n>", "user:<n>", a bare number) as the handle of its card ("qq:group:<n>", "qq:<n>"); '' for none. */
+export const handleOfTarget = (to) => { const t = parseTarget(to, ''); return t?.group_id ? `qq:group:${t.group_id}` : t?.user_id ? `qq:${t.user_id}` : ''; };
+
 function withFileLog(logger) {
   const file = join(dshHome(), 'dsh-qq.log');
   try { if (statSync(file).size > 1_000_000) rmSync(file, { force: true }); } catch {}

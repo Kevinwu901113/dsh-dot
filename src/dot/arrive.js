@@ -61,7 +61,7 @@ export function createArrive(dot) {
   const track = (e, session, turn = null) => { if (e.kind === 'note') return; sent.push({ e, session, turn }); if (sent.length > 100) sent.shift(); };
   const untrack = (es) => { for (const s of es) sent.splice(sent.indexOf(s), 1); return es; };
   /** What he said in a group from his own number and went into turn `t`: his words there, with the group and the message they were. */
-  const hisGroupLines = (t) => sent.filter((s) => s.turn === t && s.e.kind === 'person' && s.e.n?.owner && !s.e.n.fromOwner && s.e.n.places?.length)
+  const hisGroupLines = (t) => sent.filter((s) => s.turn === t && s.e.kind === 'person' && s.e.n?.pkg === 'qq' && s.e.n.owner && !s.e.n.fromOwner && s.e.n.places?.length)
     .map(({ e: { n, at } }) => ({ text: String(n.text ?? ''), channel: 'qq-group', ...(n.messageId ? { messageId: n.messageId } : {}), place: n.places[0], at: Date.parse(n.at ?? '') || at }));
   /** A turn of a session started (turns.js): what waits in its inbox is that turn's. */
   const turnStarted = (id, t) => { for (const s of sent) if (s.session === id && s.turn === null) s.turn = t; };
@@ -292,18 +292,24 @@ export function createArrive(dot) {
     if (n.handles) {
       const mem = ctx.get('dotMemory');
       const numbered = !n.via && n.platform === 'qq'; // her computer QQ: every message carries the sender's number
-      const unverified = !n.owner && Boolean(n.name) && (mem?.ownerNames?.() ?? []).includes(n.name);
-      const mark = n.owner && !n.fromOwner ? '（他本人，号码已核对）' : unverified ? '（未验证身份）' : '';
+      // One of his names (as he goes by it on this platform), not from his number: compared as a name looks, not byte for byte.
+      const unverified = !n.owner && Boolean(n.name) && Boolean(mem?.isOwnerName?.(n.name, n.platform));
+      // What the code checked, which goes first on her line, before any name someone chose (text.js): him, by his
+      // number; else the number it came from, or that there is none; and that the name is his but this is not him.
+      const number = numbered ? /^qq:(\d+)$/.exec(n.handles[0] ?? '')?.[1] ?? '' : '';
+      const mark = n.owner ? '他本人' : [number || '没有号码', unverified ? '未验证身份' : ''].filter(Boolean).join(' ');
       if (unverified) {
         audit('owner-name-unverified', { pkg: n.pkg, name: n.name, via: n.via ?? (numbered ? 'qq' : '') });
-        n = { ...n, unverifiedOwner: true, ...(n.speaker === undefined ? { title: `${n.title}（未验证身份）` } : {}) };
+        n = { ...n, unverifiedOwner: true };
       }
       // A number is its own card whatever the name; a name alone that is his is not recorded anywhere (that would
       // count it on his card, or make the name one of his handles).
       if (!unverified || numbered) mem?.touch?.({ handles: n.handles, platform: n.platform, name: n.name, tier: n.fromOwner ? 'owner' : 'talked', kind: n.kind === 'group' ? 'group' : 'dm' });
       // The group it was said in has a card of its own (made the first time it wakes her, if nothing made it before).
       for (const h of n.places ?? []) mem?.touch?.({ handles: [h], platform: n.platform, name: n.groupName ?? '', kind: null });
-      if (n.speaker !== undefined) n = { ...n, speaker: `${n.speaker}${mark}` };
+      // In a group the conversation is the group (its number is its mark) and each line is its speaker's: his line has
+      // no name, it is him. Anywhere else the conversation is the one who wrote.
+      n = n.speaker !== undefined ? { ...n, speakerMark: mark, speaker: n.owner ? '' : n.speaker } : { ...n, mark };
     }
     // The answer a thing was waiting for (see `awaited`): it wakes her whatever kind of notification carries it, as
     // that thing's — and as his business when the thing was his.
@@ -335,15 +341,16 @@ export function createArrive(dot) {
   };
   // QQ messages (NapCat in the computer) take the same road as phone notifications: batch, hold while busy, group.
   // Who said it (`by`) and where (`places`: the group, none in a private chat), as handles; `at` stays the time. In a
-  // group the title is the group alone and each line names its speaker (several people in one batch stay apart).
+  // group the title is the group's name and its mark its number, and each line names its speaker (several people in
+  // one batch stay apart); in a private chat the title is the sender's name and the mark their number (wake).
   const qqMessage = (m) => {
     const group = m.kind === 'group', place = group ? `qq:group:${m.groupId}` : '';
     const groupName = group ? m.groupName || ctx.get('dotMemory')?.resolve?.({ handles: [place] })?.names?.[0] || '' : '';
     return wake({
-      key: `qq:${m.kind}:${m.groupId || m.userId}`, pkg: 'qq', title: group ? `群 ${groupName ? `${groupName}（${m.groupId}）` : m.groupId}` : `${m.who}（${m.userId}）`, text: m.text, at: m.at, postedAt: Date.parse(m.at), fromOwner: Boolean(m.fromOwner), owner: Boolean(m.owner || m.fromOwner),
+      key: `qq:${m.kind}:${m.groupId || m.userId}`, pkg: 'qq', title: group ? groupName : String(m.who ?? ''), text: m.text, at: m.at, postedAt: Date.parse(m.at), fromOwner: Boolean(m.fromOwner), owner: Boolean(m.owner || m.fromOwner),
       ...(m.images?.length ? { images: m.images } : {}),
       by: `qq:${m.userId}`, places: group ? [place] : [], handles: [`qq:${m.userId}`], platform: 'qq', name: m.who, kind: m.kind,
-      ...(group ? { groupId: m.groupId, speaker: m.who, ...(m.groupName ? { groupName: m.groupName } : {}) } : {}),
+      ...(group ? { groupId: m.groupId, mark: `群 ${m.groupId}`, speaker: String(m.who ?? ''), ...(m.groupName ? { groupName: m.groupName } : {}) } : {}),
       ...(m.messageId !== undefined && m.messageId !== null ? { messageId: String(m.messageId) } : {}),
     });
   };

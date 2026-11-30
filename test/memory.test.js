@@ -51,8 +51,8 @@ test('people: counts by code, one line of impression by the model; no facts on t
   assert.equal(setImpression(m, 'u9999', 'x'), false, 'no such person');
   assert.equal(setImpression(m, a.id, '他的 QQ 密码是 abc'), false, 'a secret is not kept');
   assert.equal('facts' in a, false);
-  assert.match(renderPerson(s), /只在帖子里打过交道；点赞 1 次[\s\S]*印象：写长帖/);
-  assert.match(renderPerson(a), /^满满（qq:42，也叫 阿满）：聊过；私聊 2 次[^\n]*\n  印象：大学室友/);
+  assert.match(renderPerson(s), / · 只在帖子里打过交道 · 点赞 1 次[\s\S]*印象：写长帖/);
+  assert.match(renderPerson(a), /^\[qq:42 · 聊过 · 私聊 2 次[^\n]*\] 满满，也叫 阿满\n  印象：大学室友/);
   assert.equal(renderPerson(a).split('\n').length, 2, 'two lines: who, and the impression');
 });
 
@@ -360,7 +360,7 @@ function harness({ llmReply = '{}', recall = false } = {}) {
     effect(fn) { effects.push(fn()); },
     get: (n) => services[n],
     provide(n, v) { services[n] = v; },
-    inject(deps, fn) { fn({ systemPrompt: { context: (c) => contexts.push(c) }, tools: { register: (t) => { tools[t.name] = t; return () => {}; } }, effect: (f) => f(), on: (...a) => ctx.on(...a) }); },
+    inject(deps, fn) { fn({ systemPrompt: { context: (c) => contexts.push(c) }, tools: { register: (t) => { tools[t.name] = t; return () => {}; } }, effect: (f) => { effects.push(f()); }, on: (...a) => ctx.on(...a) }); },
     llm: { stream: (opts) => { calls.push(opts); return (async function* () { yield { type: 'text-delta', text: reply(opts) }; yield { type: 'finish', reason: { kind: 'stop' } }; })(); } },
     agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'deepseek-v4-flash' }) },
   };
@@ -494,13 +494,13 @@ test('people cards for the people who wake her; owner excluded', () => {
   const mem = h.services.dotMemory;
   mem.touch({ handles: ['qq:42'], platform: 'qq', name: '阿满', tier: 'talked', kind: 'group' });
   mem.setOwner('qq:7', '宽');
-  assert.match(mem.cardsFor([{ handles: ['qq:42'] }, { handles: ['qq:42'] }, { handles: ['qq:7'] }]), /^阿满（qq:42）：聊过；群里说话 1 次/);
+  assert.match(mem.cardsFor([{ handles: ['qq:42'] }, { handles: ['qq:42'] }, { handles: ['qq:7'] }]), /^\[qq:42 · 聊过 · 群里说话 1 次 · [^\]]*\] 阿满$/);
   assert.ok(!mem.cardsFor([{ handles: ['qq:7'] }]));
   // where it was said comes first, then who said it; his card never; a group named like a person stays a group
   mem.touch({ handles: ['qq:group:9'], platform: 'qq', name: '阿满', kind: null });
   const cards = mem.cardsFor([{ by: 'qq:42', places: ['qq:group:9'], handles: ['qq:42'] }, { by: 'qq:7', places: ['qq:group:9'] }]).split('\n');
-  assert.match(cards[0], /^阿满（qq:group:9）：一个群/);
-  assert.match(cards[1], /^阿满（qq:42）：聊过/);
+  assert.match(cards[0], /^\[qq:group:9 · 一个群[^\]]*\] 阿满$/);
+  assert.match(cards[1], /^\[qq:42 · 聊过[^\]]*\] 阿满$/);
   assert.equal(cards.length, 2);
   assert.deepEqual(mem.ownerNames(), ['宽']);
 });
@@ -513,7 +513,7 @@ test('a group as she sees it: every message counted (and the ones that @ her), w
   const onDisk = () => Object.values(JSON.parse(readFileSync(file, 'utf8')).people).find((p) => p.handles.includes('qq:group:9'));
   const t0 = Date.now();
   for (let i = 0; i < 5; i++) h.groupSeen({ groupId: '9', userId: String(40 + i), mentioned: i === 3, at: t0 + i });
-  assert.match(mem.card('qq:group:9'), /^qq:group:9（qq:group:9）：一个群；看到群里说话 5 次，有人 @ 你 1 次；上次 刚才/);
+  assert.match(mem.card('qq:group:9'), /^\[qq:group:9 · 一个群 · 看到群里说话 5 次，有人 @ 你 1 次 · 上次 刚才\]$/);
   assert.equal(existsSync(file) ? onDisk() : undefined, undefined, 'not written for each line');
   assert.equal(mem.resolve({ handles: ['qq:40'] }), null, 'no card for the people who only talked there');
   // what she sent: her qq_send (each bubble and picture a message there), and another way out (herSaid)
@@ -528,6 +528,60 @@ test('a group as she sees it: every message counted (and the ones that @ her), w
   assert.deepEqual(mem.resolve({ handles: ['qq:group:9'] }).names, ['周末跑团', '周末跑团（新）']);
   assert.equal(mem.resolve({ handles: ['qq:group:10'] }).counts.seen, undefined, 'being listed is not seen');
   for (const d of h.effects) if (typeof d === 'function') d();
+});
+
+test('what she sees in her groups goes to disk a minute after the first count, and when the counting ends (the disposer) — not line by line', () => {
+  const h = harness();
+  apply(h.ctx, { home: h.home });
+  const file = join(h.home, 'memory', 'memory.json');
+  const seenOnDisk = () => (existsSync(file) ? Object.values(JSON.parse(readFileSync(file, 'utf8')).people).find((p) => p.handles.includes('qq:group:9'))?.counts.seen : undefined);
+  mock.timers.enable({ apis: ['setTimeout'] }); // only the timer the counting sets from here on: the clock is the test's
+  try {
+    h.groupSeen({ groupId: '9', userId: '40', at: 1 });
+    h.groupSeen({ groupId: '9', userId: '41', at: 2 });
+    mock.timers.tick(59_999);
+    assert.equal(seenOnDisk(), undefined, 'not yet');
+    mock.timers.tick(1);
+    assert.equal(seenOnDisk(), 2, 'a minute after the first: on disk');
+    h.groupSeen({ groupId: '9', userId: '42', at: 3 });
+    mock.timers.tick(30_000);
+    assert.equal(seenOnDisk(), 2, 'the next minute has its own timer');
+    // the counting ends (dsh disposes the plugin's effects): what is counted is written then, without waiting
+    for (const d of h.effects) if (typeof d === 'function') d();
+    assert.equal(seenOnDisk(), 3);
+    mock.timers.tick(60_000);
+    h.groupSeen({ groupId: '9', userId: '43', at: 4 });
+    assert.equal(h.services.dotMemory.resolve({ handles: ['qq:group:9'] }).counts.seen, 3, 'and no longer listening');
+  } finally { mock.timers.reset(); }
+});
+
+test('her memory tool takes the target say takes: group:<n> and user:<n> find the card by its handle, and a group with no card yet gets one for his words', async () => {
+  const h = harness();
+  apply(h.ctx, { home: h.home });
+  const mem = h.services.dotMemory, tool = h.tools.memory;
+  mem.setOwner('qq:7', '宽');
+  mem.touch({ handles: ['qq:12345'], platform: 'qq', name: '阿满', tier: 'talked', kind: 'dm' });
+  mem.touch({ handles: ['qq:group:123456'], platform: 'qq', name: '周末跑团', kind: null });
+  let lines = [{ text: '@我 这个群里没我允许不准说话', channel: 'qq-group', messageId: '501', place: 'qq:group:123456', at: 1 }];
+  h.services.dshDot.hisLines = () => lines;
+  const r = await tool.execute({ target: 'said', person: 'group:123456', action: 'add', quote: '这个群里没我允许不准说话' });
+  assert.deepEqual([r.ok, r.card, r.handle], [true, '周末跑团', 'qq:group:123456']);
+  assert.ok((await tool.execute({ target: 'person', person: 'group:123456', action: 'add', content: '跑步的群，周末约跑' })).ok);
+  assert.ok((await tool.execute({ target: 'person', person: 'user:12345', action: 'add', content: '大学室友，话少' })).ok);
+  assert.match(mem.card('qq:12345'), /印象：大学室友，话少/);
+  assert.match(mem.card('qq:group:123456'), /印象：跑步的群[\s\S]*他交代过/);
+  // a group he names before she is in it, the way say names it: its card is made then, as for qq:group:<n>
+  lines = [{ text: '下周拉你进 654321 那个群，进去别说话', channel: 'qq', at: 2 }];
+  const made = await tool.execute({ target: 'said', person: 'group:654321', action: 'add', quote: '进去别说话' });
+  assert.deepEqual([made.ok, made.handle], [true, 'qq:group:654321']);
+  assert.equal(mem.resolve({ handles: ['qq:group:654321'] }).kind, 'place');
+  assert.equal((await tool.execute({ target: 'said', person: 'group:765432', action: 'add', quote: '不在他话里' })).ok, false);
+  assert.equal(mem.resolve({ handles: ['qq:group:765432'] }), null, 'a refusal leaves no card');
+  // an impression is for a card that exists: none is made for one
+  assert.match((await tool.execute({ target: 'person', person: 'group:765432', action: 'add', content: '没去过的群' })).error, /不认识 group:765432/);
+  // a name that is only digits is still found by name
+  mem.touch({ handles: ['qq:99'], platform: 'qq', name: '20202020', tier: 'talked', kind: 'dm' });
+  assert.ok((await tool.execute({ target: 'person', person: '20202020', action: 'add', content: '名字是一串数字的人' })).ok);
 });
 
 test('his words on a card, by her memory tool: only in a turn he spoke in, as he said them, group words on that group; a group he told her about before she is in it gets its card; a receipt and an audit line with the words; recall finds them', async () => {
@@ -548,7 +602,7 @@ test('his words on a card, by her memory tool: only in a turn he spoke in, as he
   assert.match((await tool.execute({ target: 'said', person: '周末跑团', action: 'add', quote: '没我允许不准乱说话' })).error, /not his words from this turn/);
   const r = await tool.execute({ target: 'said', person: '周末跑团', action: 'add', quote: '这个群里没我允许不准说话，被@也不行' });
   assert.deepEqual([r.ok, r.card, r.handle, r.kept, r.excerpt], [true, '周末跑团', 'qq:group:9', '这个群里没我允许不准说话，被@也不行', true]);
-  assert.match(tool.output.render({}, r)[0].text, /^memory: 周末跑团（qq:group:9）：这个群里没我允许不准说话，被@也不行（摘录）$/);
+  assert.match(tool.output.render({}, r)[0].text, /^memory: \[qq:group:9\] 周末跑团：这个群里没我允许不准说话，被@也不行（摘录）$/);
   const line = h.audit.find((e) => e.event === 'memory-said');
   assert.deepEqual([line.handle, line.action, line.text, line.excerpt, line.from], ['qq:group:9', 'add', '这个群里没我允许不准说话，被@也不行', true, { channel: 'qq-group', messageId: '501', place: 'qq:group:9' }], 'the audit line has his words and where they came from');
   assert.match(mem.card('qq:group:9'), /他交代过（.*在群里，摘录）：这个群里没我允许不准说话，被@也不行/);
@@ -566,7 +620,7 @@ test('his words on a card, by her memory tool: only in a turn he spoke in, as he
   assert.ok((await tool.execute({ target: 'person', person: 'qq:group:9', action: 'add', content: '跑步的群，周末约跑' })).ok);
   assert.deepEqual(h.audit.filter((e) => e.event === 'memory-tool' && e.target === 'person').map((e) => e.text), ['跑步的群，周末约跑']);
   // recall finds his words
-  assert.match((await h.tools.recall.execute({ query: '不准说话' })).found, /认识的人和群：\n周末跑团（qq:group:9）/);
+  assert.match((await h.tools.recall.execute({ query: '不准说话' })).found, /认识的人和群：\n\[qq:group:9 · 一个群[^\]]*\] 周末跑团\n/);
 });
 
 test('people and groups counted apart: the panel, /dot people, the consolidation\'s list and what it may write', async () => {
@@ -580,7 +634,7 @@ test('people and groups counted apart: the panel, /dot people, the consolidation
   assert.deepEqual([p.people, p.contacts, p.places], [1, 1, 1]);
   const out = await mem.command('people');
   assert.match(out, /^people: 1 \(\+1 friends never talked to\) · groups: 1 ·/);
-  assert.match(out, /\ngroups:\n周末跑团（qq:group:9）：一个群/);
+  assert.match(out, /\ngroups:\n\[qq:group:9 · 一个群 · 上次 刚才\] 周末跑团$/);
   // the consolidation reads people only, and does not write on a group even when it names one
   const m = emptyMemory();
   const run = touchPerson(m, { handles: ['qq:group:9'], platform: 'qq', name: '周末跑团', kind: null });
@@ -658,7 +712,7 @@ test('object cards: the handle says the kind; a card from before kinds is a pers
   // a card from before kinds: read as a person, by name too
   m.people.u0099 = { id: 'u0099', handles: ['wechat:name:老王'], names: ['老王'], tier: 'talked', firstSeen: 1, lastSeen: 1, counts: {}, impression: '' };
   assert.equal(resolvePerson(m.people, { platform: 'wechat', name: '老王' }).id, 'u0099');
-  assert.match(renderPerson(m.people.u0099), /^老王（wechat:name:老王）：聊过/);
+  assert.match(renderPerson(m.people.u0099), /^\[wechat:name:老王 · 聊过 · [^\]]*\] 老王$/);
 });
 
 test('object cards: her tools find a card by id, handle, or a name no other card has (people and groups alike); a shared name is an error naming the cards', () => {
@@ -719,7 +773,7 @@ test('his words on a card: only a stretch of one message of his this turn, as he
   assert.match(saidOp(owner, { action: 'add', quote: '别说话' }, { words: [{ text: '别说话', channel: 'qq' }] }).error, /target=owner/);
   // on the card she is shown: the group, its counts, his words
   const now = new Date(2026, 10, 30, 12).getTime();
-  assert.match(renderPerson(run, now), /^周末跑团（qq:group:123）：一个群；看到群里说话 2 次，有人 @ 你 1 次；上次 /);
+  assert.match(renderPerson(run, now), /^\[qq:group:123 · 一个群 · 看到群里说话 2 次，有人 @ 你 1 次 · 上次 [^\]]*\] 周末跑团\n/);
   assert.match(renderPerson(run, now), /\n  他交代过（11-30，在群里）：这个群里没我允许 \/ 不准说话，被@也不行$/);
   assert.match(renderPerson(aman, now), /\n  他交代过（11-30，QQ 私聊，摘录）：别跟他提钱的事\n/);
   // kept as they are through a load

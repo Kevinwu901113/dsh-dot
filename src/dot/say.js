@@ -121,7 +121,8 @@ export function sayInput({ dialogue = [], stickers = null, facts = [], said: his
   for (const f of [].concat(facts ?? []).map((x) => String(x ?? '').trim()).filter(Boolean)) notes.push(prompt('dot.say.fact', { fact: f }).trim());
   for (const w of [].concat(his ?? []).map((x) => String(x ?? '').replace(/\s*\n+\s*/g, ' / ').trim()).filter(Boolean)) notes.push(prompt('dot.say.fact.said', { said: w }).trim());
   if (String(about).trim()) notes.push(prompt('dot.say.about', { about: String(about).trim() }).trim());
-  notes.push(prompt(where ? 'dot.say.end.where' : target ? 'dot.say.end.other' : unprompted ? 'dot.say.end.unprompted' : 'dot.say.end', { where, target }).trim());
+  // To him or to someone else, the same rules for the lines (dot.say.end.lines): only whom it is for differs.
+  notes.push(prompt(where ? 'dot.say.end.where' : target ? 'dot.say.end.other' : unprompted ? 'dot.say.end.unprompted' : 'dot.say.end', { where, target, lines: prompt('dot.say.end.lines').trim() }).trim());
   parts.push(notes.join('\n'));
   return parts.map((p) => p.trim()).join('\n\n');
 }

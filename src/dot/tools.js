@@ -4,18 +4,16 @@
 import { approvalKind, KINDS } from './gates.js';
 import { HIS_OK_TOOL, SAY_TOOL } from '../tool-prefixes.js';
 import { prompt } from '../prompts.js';
-import { head } from '../cut.js';
+import { head, oneLine, tagged } from '../cut.js';
 import { isOwnerTarget } from './text.js';
 import { forHim as onHisBusiness, heSpoke } from './turns.js';
 import { titleOf } from './things.js';
 import { ago } from '../clock.js';
-import { parseTarget } from '../qq/qq.js';
+import { handleOfTarget } from '../qq/qq.js';
 
 const PLACES = ['phone', 'computer', 'web', 'host'];
-/** A QQ target ("group:<n>", "user:<n>", a bare number) as the handle of its card ("qq:group:<n>", "qq:<n>"); '' for none. */
-export const handleOfTarget = (to) => { const t = parseTarget(to, ''); return t?.group_id ? `qq:group:${t.group_id}` : t?.user_id ? `qq:${t.user_id}` : ''; };
-/** Whom (and where) the voice is told it says this to: the group or the person by name and number. */
-const targetText = (handle, card) => { const n = handle.split(':').at(-1), name = card?.name ?? ''; return handle.startsWith('qq:group:') ? `群「${name || n}」${name ? `（群号 ${n}）` : ''}` : `${name || n}${name ? `（QQ ${n}）` : ''}`; };
+/** Whom (and where) the voice is told it says this to: the group's or the person's number first, then the name they go by (cut.js). */
+const targetText = (handle, card) => { const n = handle.split(':').at(-1); return tagged(handle.startsWith('qq:group:') ? `群 ${n}` : `QQ ${n}`, card?.name ?? ''); };
 /** What holds the place she gave a thing to: a thing of hers there (what, whose, since when), or someone else on the device. */
 const busyText = (v) => {
   if (v.again) return prompt('dot.hands.busy.again');
@@ -118,7 +116,7 @@ export function createTools(dot) {
           audit('consent-used', { session: sessions.last(), kind: k.kind, to });
         }
         return told(await say.speak({ to, about: args?.about, context: args?.context, images: args?.images, again: args?.again === true,
-          target: handle ? targetText(handle, card) : to, facts: card?.impression ? [`你对${card.name || '这里'}的印象：${card.impression}`] : [], said }));
+          target: handle ? targetText(handle, card) : oneLine(to), facts: card?.impression ? [`你对${targetText(handle, card)}的印象：${oneLine(card.impression)}`] : [], said }));
       },
     }), 'dsh-dot: say tool');
     // His yes, in his own words (dot.consent.js): only in a turn his words opened, kept with the kind of thing it is for.
