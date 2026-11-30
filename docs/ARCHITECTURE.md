@@ -170,7 +170,7 @@ dot 是一个在自己手机上过日子的角色：有自己的手机、账号�
 | `src/persona/card.js` | 人设卡由 canon 生成、检查表、`checkReply` |
 | `src/persona/parts.js` | 卡切成几份、谁读哪份 |
 | `src/memory/memory.js` | 记忆组件：原话库、整理、每天一次、交接、`memory` / `recall` 工具、`dotMemory` 服务 |
-| `src/memory/recall.js`、`facts.js`、`store.js`、`when.js` | 召回、事实条、笔记和人物的数据规则、日子换算 |
+| `src/memory/recall.js`、`facts.js`、`store.js`、`when.js` | 召回、事实条、笔记和对象卡的数据规则、日子换算 |
 | `src/phone/phone.js` | 手机组件：安装、开机、接管、MCP、通知、`/phone`、`dshPhone` 服务 |
 | `src/phone/apps.js` | `KNOWN_APPS`：她可能装的社交 App |
 | `src/phone/notifications.js`、`typing.js`、`accounts.js`、`live-view.js`、`mcp-entry.cjs` | 通知事件、输入法打字、账号本、实时画面、mobile-mcp 的入口 |

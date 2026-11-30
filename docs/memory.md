@@ -160,7 +160,7 @@ dsh 自己的压缩要到窗口的 80% 才发生，而且摘要模板是给编�
 
 `DSH_DOT_MEMORY=off` 整个组件不加载。
 
-**和别的记忆插件共存**（`coexist`，环境变量 `DSH_DOT_MEMORY_COEXIST`）：`auto` 时，`otherMemoryServices` 里任何一个服务存在（用到时用 `ctx.get` 查）就进入 `people-only`：人物卡、还没了的事、日记、交班、召回照旧，「关于他」「她自己」两栏不进系统提示，每天那次只写日记（不给它看两栏，回复里给了也丢掉），交给那个插件。`full` 强制全开；`people-only` 强制只留人物。
+**和别的记忆插件共存**（`coexist`，环境变量 `DSH_DOT_MEMORY_COEXIST`）：`auto` 时，`otherMemoryServices` 里任何一个服务存在（用到时用 `ctx.get` 查）就进入 `people-only`：对象卡（人和群）、还没了的事、日记、交班、召回照旧，「关于他」「她自己」两栏不进系统提示，每天那次只写日记（不给它看两栏，回复里给了也丢掉），交给那个插件。`full` 强制全开；`people-only` 强制只留上面这几样。
 
 ## 数据
 
