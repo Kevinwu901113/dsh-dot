@@ -59,6 +59,7 @@ dsh-dot 的所有个人设置都写在**一个文件**里：
 | 国内网络下载慢 | QQ 安装：`qq.githubProxy`；召回模型：`/dot memory recall mirror <url>`（默认已走 hf-mirror）；虚拟机镜像：`computer.image` 换镜像源 | |
 | 召回换云端 / 关掉 | `/dot memory recall backend siliconflow`，再 `/dot memory recall key siliconflow <key>` | 命令即时生效，不用重启，也不用改这个文件 |
 | **她的作息** | `dot.awakeHours`（她平时醒着的时段，默认 `"08:00-23:00"`，可跨午夜）、`dot.sleepAfterQuietMinutes`（过点后安静多久算睡着，默认 30） | 睡觉是她的状态，不是钟点：过了点还在聊就还没睡；安静满这么久才睡着，这之前来的通知照常到她、重新计时。睡着后只有你能叫醒（别人的通知留到她醒来一起给）；到平时的点自己醒。醒来的第一轮告诉她睡了多久。睡着后写当天的日记、整理记忆；不开「自己的时间」 |
+| 她能去问外面的模型（不懂的梗、知识） | `dot.ask`，见下「问外面的模型」 | 不配就没有这个工具；发出去的只有她写的问题 |
 | 她主动找你 | 没有开关，也没有次数上限：她在自己的时间里想说就说。她眼前有今天主动了几次、你回了几次、上一条回没回（`dot.reachUnansweredMs` 过了多久算没回，默认 2 小时） | 找不找、多频繁由她自己从你的反应里学 |
 | 她什么时候看手机 | 没有定时：手机来了新通知就原样给她看一眼（哪个 App、标题、正文），点不点由她定；没有新通知不叫她。想逛是「自己的时间」里的事 | 0.24.2 起；以前每 30 分钟叫她看一次 |
 | 某个 App 的通知别叫醒她 | `/phone notify mute <包名>` | 命令即时生效 |
@@ -223,7 +224,7 @@ setx DSH_DOT_COMPUTER off
 | `handsMaxMs` | `600000` | 她的手做一件事（或她回答之后接着做的那一段）最长多久；超过就停，记为超时，带着手最后说的回来 |
 | `reachUnansweredMs` | `7200000` | 她主动发给你的一条过了这么久你没回，在她对话里留一句事实「那条他没回」；0 = 不留 |
 | `replyCheck` | `true` | 她说出去的话先过代码检查（`~/dot/persona.checks.txt`）：括号里的动作描写去掉；命中清单的句子，替她说话的那次调用重写一次，第二次照发；她的手要打出去的话命中了，退回给她换个说法 |
-| `lean` | `true` | 她的新对话用插件自带的 `dot` 预设来建（第一次开、每次交接）：宿主的工具只带读写自己的文件、定时、目标（查资料交给手：`hands` 的 `device: web`）；加上插件自己的 `hands`、`say`、`his_ok`、`qq_sticker_keep`、`memory`、`recall`、`later` 和她 QQ 的 action。提示词也只留插件为她写的几段。已有的对话不变（预设是建会话时定的）；想马上换：`/dot memory handoff`。宿主不认这个预设时照旧建会话 |
+| `lean` | `true` | 她的新对话用插件自带的 `dot` 预设来建（第一次开、每次交接）：宿主的工具只带读写自己的文件、定时、目标（查资料交给手：`hands` 的 `device: web`）；加上插件自己的 `hands`、`say`、`his_ok`、`qq_sticker_keep`、`memory`、`recall`、`later`（设了 `dot.ask` 时还有 `ask`）和她 QQ 的 action。提示词也只留插件为她写的几段。已有的对话不变（预设是建会话时定的）；想马上换：`/dot memory handoff`。宿主不认这个预设时照旧建会话 |
 | `nightcheck` | `true` | 她睡着时把手艺簿对着记账核对一遍并照着改（教训里的原因推测去掉、和后来记录对不上的去掉；改之前的原样留在 `~/dot/her/howto/_nightcheck.json`）。`false`：只在 `/dot nightcheck` 时核对，`/dot nightcheck apply` 才改 |
 | `howto` / `howtoMinSteps` / `howtoMaxChars` | `true` / `12` / `800` | 手艺簿（`~/dot/her/howto/`）：她的手做一件事时按地方（手机本身、各个 App、电脑）记步数，一件事结束按地方各记一行（步数、错、记账里的结果、用时、花费）；出过错、没做成或太久、或步数明显比平常多（≥ `howtoMinSteps`）的地方，一次小调用重写那里的笔记（教训、捷径，≤ `howtoMaxChars` 字），并给这件事起个短名，好看同一件事是不是越做越快、越省。一件事里第一次到某个地方，那里的笔记跟着给手——最多给 `howtoMaxChars` 字（笔记文件本身她可以写得更长，给手时截到这么多，后面写「还有 N 字没给」）。`/dot howto [<地方>]` 看 |
 | `howtoTrial` | `false` | 手艺簿的有/无对照：`true` 时，一件事到了有笔记的地方给不给它那里的笔记和捷径，由这件事的编号定（固定、一半对一半）；记录、反思、夜间核对两边照常。`_log.jsonl` 每行本来就记着给了没有（`notes`、`shortcut`：给了 / 没有可给 / 等重读 / 试验没给）；开着时这份记录不截断。`/dot howto trial` 看两边的对照 |
@@ -234,6 +235,7 @@ setx DSH_DOT_COMPUTER off
 | `sayPast` / `sayPastWaitMs` | `4` / `1500` | 替她说话那次调用（`回他` 的那种，不是事情簿的汇报）另外看几段以前聊到差不多的事时她是怎么回的：按他最后一句话从记忆里找（她先开口时按她想说的意思找），只取她回完他又接着说下去（半小时内）的那几段、在她看得到的最近对话之前的；每边最多 200 字。只当说话的样子看，不照抄。找最多等 `sayPastWaitMs` 毫秒，到点没找到就不带。recall 关着就没有。0 = 不看 |
 | `sameErrorNudge` / `sameErrorStop` | `3` / `6` | 她的手在一件事里连着碰到同一类错误（网址不算在内）：到第一个数，提醒它换一个完全不同的办法，或用 `done` 照实收尾（`reached: false`）；到第二个数，代码把这件事停下，记为没做成（`same-error`）。中间有一步成了就重新数；0 = 不管 |
 | `replayKeep` | `0` | 留下她的对话最近这么多次发给模型的完整请求（system 各段、消息、工具声明、模型和思考强度；按发出时的样子），供 `/dot replay <文件\|latest> [次数]` 原样重发、只记不做（结果写在旁边的 `.out.json`）。存在 `~/.dsh/dot-replay/decide/`，每份带 system 和工具表的指纹（`systemSha`、`toolsSha`）；只留最新这么多份。**含对话全文**，0 = 不留（默认，也不挂任何钩子）。想长期留一份就拷到 `~/.dsh/dot-replay/` 下，`/dot replay <文件名>` 也认那里 |
+| `ask` | `null` | 她能去问的一个外面的模型：`{ command, name, timeoutSec, perDay }`，见下「问外面的模型」。不设（或没有 `command`）就没有 `ask` 工具 |
 | `promptsPort` | `7870` | `/dot prompts` 提示词页面的端口（只监听 127.0.0.1） |
 | `awakeHours` | `"08:00-23:00"` | 她平时的作息（可跨午夜；`"00:00-24:00"` = 不睡，一天在零点结束）。写错格式按默认 |
 | `sleepAfterQuietMinutes` | `30` | 过了平时的点，安静多久算睡着 |
@@ -250,6 +252,33 @@ setx DSH_DOT_COMPUTER off
 | `ownerLostMs` | `45000` | 你的话交给她的对话之后这么久没有哪一轮接到（当时也没有轮次在跑），算没接到，以插件的名义告诉你 |
 | `failureNoticeMs` | `600000` | 出错提示（这一轮出错、没接到、额度用完、key 失效）多久内最多发一次 |
 | `waitMaxMs` / `awaitMs` | `120000` / `86400000` | 手等屏幕上出现 / 消失某几个字或等一条通知（`wait_for`），一次最多等多久；一件事发出去在等别人回，事情簿上记着等多久 |
+
+### 问外面的模型（`dot.ask`）
+
+```json
+{
+  "dot": {
+    "ask": {
+      "command": ["agy", "--model", "gemini-4-hydrogen-low", "-p", "{question}"],
+      "name": "Gemini",
+      "timeoutSec": 90,
+      "perDay": 50
+    }
+  }
+}
+```
+
+| 键 | 默认 | 作用 |
+|---|---|---|
+| `command` | — | 要起的命令，**参数数组**（不经过 shell）。第一项是可执行文件：裸命令名在 dsh 进程的 `PATH` 之外还会找 `~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin`（从程序坞打开的 dsh 的 `PATH` 往往没有这些）；也可以写绝对路径或 `~/` 开头。哪一项里有 `{question}`，就把要发出去的整段文字（框 + 她的问题）放在那里，作为同一个参数；没有一项有 `{question}` 时放在最后一个参数。没有这个键就没有 `ask` 工具 |
+| `name` | 命令的文件名 | 她看到的名字（「可以拿去问 Gemini」「以上是 Gemini 说的」） |
+| `timeoutSec` | `90` | 等这么久没结束就停掉（整个进程组），告诉她超时了 |
+| `perDay` | `50` | 一天最多问几次（本地日，重启不清零；`0` 不限） |
+
+- **Antigravity CLI（`agy`）**：先在终端里装好、登录一次，`agy -p "你好"` 能回答就行。模型可换 `gemini-4-hydrogen-low` / `-medium` / `-high` / `-xhigh`（越往后越慢）。
+- **换成别的命令**：任何「把问题当参数、回答打在标准输出」的命令都行，比如 `["ollama", "run", "qwen3", "{question}"]`，或者你自己写的脚本 `["~/bin/ask.sh", "{question}"]`。标准输入是关着的，工作目录是一个空的临时目录，标准错误只进审计。
+- 发出去前面那句固定的话是提示词 `dot.ask.frame`，可以在 `/dot prompts` 里改。
+- 这一项是对象，dot 设置页上没有它，直接改文件。
 
 ### `llm`（模型请求闸门，`src/llm-gate.js`）
 

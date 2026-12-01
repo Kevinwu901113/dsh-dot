@@ -37,6 +37,7 @@
 | 她的工具和工具结果 | `hands` | `dot.hands-tool`；结果 `dot.hands.started` `.added` `.stopped` `.idle` `.add.idle` `.which` `.busy` `.busy.again` `.busy.other` `.nothing` `.held`；本机只替他做 `dot.hands.host.his`；不在她对话里调用时 `dot.hands.instead` |
 | | `say` | `dot.say-tool`；`dot.say.silent`；说给有他交代的人或群时，结果后面跟 `dot.say.told`（这里他交代过）；整条没发出去 `dot.say.unsent`；要说给他的话被「先读再说」拦下 `dot.owner-interrupt`；`qq_send` 发到一半他说了话 `qq.send-interrupted`（`qq_send` 不在她精简过的对话里） |
 | | `his_ok` 和被拦下时 | `dot.gates.ok-tool` `.ok` `.ok.refused`；被拦下时的工具结果 `dot.gates.forbid` `.him` `.ask` `.asked.her` `.refuse` `.shell` |
+| | `ask`（设了 `dot.ask.command` 才有） | `dot.ask-tool`；发出去的框 `dot.ask.frame`（后面只接她的 question）；结果 `dot.ask.answer`（原文加一行：谁说的、没核实、今天还剩几次）`dot.ask.failed`（没问成的原因） |
 | | `later`（自己的时间里留「下次」） | `interlude.later-tool` `.later.ok` `.later.used` `.later.night` `.later.not-own` |
 | | 不是她的工具 / 写了不是她的文件 / 绕圈 | `dot.lean.not-hers` / `dot.write.not-hers` / `dot.loop-stopped` |
 | 她的手（一件事一个会话） | 系统提示词、交给它的事 | `dot.hands.system`；手机的操作说明 `phone.device` `phone.device.number` `phone.stickers`（没有手的时候任何会话都拿这份，带 `phone.device.wake` / `.no-wake`）；事情前面那句「在哪做」`dot.hands.where.phone` `.where.computer` `.where.web` `.where.host`；接着上一件 `dot.hands.after`；要打的原话 `dot.hands.words` |

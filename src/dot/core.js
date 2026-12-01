@@ -26,6 +26,7 @@ import { createVoice } from './voice.js';
 import { createArrive } from './arrive.js';
 import { createHandsWiring } from './hands-wiring.js';
 import { createTools } from './tools.js';
+import { askSettings, createAsk } from './ask.js';
 import { createStatus, promptsPage } from './status.js';
 import { mountPanel } from './panel.js';
 import { watchBudget } from './budget.js';
@@ -144,6 +145,9 @@ export const defaults = {
   thingCostCap: 1000000,
   // Her conversation's model requests kept as sent, the newest this many, for /dot replay (replay.js). 0: none kept.
   replayKeep: 0,
+  // A model outside she can ask (ask.js): { command: [...args, with "{question}" where the text goes], name, timeoutSec,
+  // perDay }. Run on this machine, no shell, in an empty temp folder. null (no command): there is no ask tool.
+  ask: null,
 };
 
 /** An open turn as the panel and /dot show it: 'stalled' (no session event for turnStallMs) or 'running'. */
@@ -261,6 +265,7 @@ export function apply(ctx, config = {}) {
   const voice = dot.voice = createVoice(dot);
   const arrive = dot.arrive = createArrive(dot);
   const hw = dot.hw = createHandsWiring(dot);
+  dot.ask = createAsk({ settings: askSettings(cfg.ask), used: () => stats().asked ?? 0, use: () => bump('asked'), audit });
   const tools = dot.tools = createTools(dot);
   const status = dot.status = createStatus(dot);
   const { isDotSession, retired, selfCheck, createConversation } = sessions;

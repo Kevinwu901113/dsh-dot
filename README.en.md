@@ -45,6 +45,8 @@ She remembers you, keeps living between your conversations, and has her own phon
 
 She can do things in different places at once: browsing on the phone, working on the computer, looking something up on the web, without one holding up the other. Each place does one thing at a time; if it is busy, a new thing doesn't quietly join a queue: she is told right away what is going on there and decides herself whether to wait, add a word to it, use another place, or stop it first.
 
+With `dot.ask` set, she can take a meme, a word or a fact she doesn't know to a model outside (for instance Gemini through the Antigravity CLI, run as a command on your machine): only the question she writes goes out, the answer comes back to her as it is and marked unchecked, and whether to remember it is hers to decide ([how](docs/USAGE.md#问外面的模型)).
+
 The phone and the computer each have a power switch (`/phone off`, `/computer off`, or the top of the dot settings page); off stays off across restarts.
 
 ## 🚀 Quick start

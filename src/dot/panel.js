@@ -195,7 +195,7 @@ function render(s){
   }
   let t='';
   if(it){t+=tile((it.doings&&it.doings.today?it.doings.today.doings:0),'自己做的事');}
-  if(dot&&dot.today){t+=tile(dot.today.woke,'通知叫醒')+tile(dot.today.owner,'你的消息');}
+  if(dot&&dot.today){t+=tile(dot.today.woke,'通知叫醒')+tile(dot.today.owner,'你的消息');if(dot.today.asked)t+=tile(dot.today.asked,'问外面的模型');}
   // Today's tokens: the memory's calls and the things given to her hands today (the interlude's own counters stopped
   // counting when its narrator went in 0.24, and read 0 here since).
   const d0=new Date();d0.setHours(0,0,0,0);

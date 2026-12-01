@@ -1,6 +1,7 @@
 // dsh-dot/tools: her own tools as the host is given them (taken out of core.js as it was): hands (what she gives
-// her hands), say (her one way of saying something), his_ok (his yes, in his words), and her hands' ask_her, wait_for
-// and done (defined in hands-wiring.js) — registered in this order. Holds no state of its own.
+// her hands), say (her one way of saying something), his_ok (his yes, in his words), ask (a model outside, only when
+// dot.ask.command is set: ask.js), and her hands' ask_her, wait_for and done (defined in hands-wiring.js) — registered
+// in this order. Holds no state of its own.
 import { approvalKind, KINDS } from './gates.js';
 import { HIS_OK_TOOL, SAY_TOOL } from '../tool-prefixes.js';
 import { prompt } from '../prompts.js';
@@ -150,6 +151,18 @@ export function createTools(dot) {
         return { status: 'ok', kind };
       },
     }), 'dsh-dot: his yes');
+    // A model outside, asked a question of hers (ask.js): there only when dot.ask.command is set. What goes out is the
+    // frame and her question; the answer comes back to her as it was, with whose it is — kept or not is hers to decide.
+    if (dot.ask) {
+      const left = (v) => (v?.left == null ? '' : `今天还能问 ${v.left} 次。`);
+      scope.effect(() => scope.tools.register({
+        name: 'ask',
+        description: prompt('dot.ask-tool', { name: dot.ask.name, limit: dot.ask.perDay > 0 ? `一天最多问 ${dot.ask.perDay} 次。` : '' }),
+        parameters: { type: 'object', properties: { question: { type: 'string', description: `要问 ${dot.ask.name} 的话，你自己组织；发出去的只有这一段（前面加一句让它用中文简短回答）` } }, required: ['question'], additionalProperties: false },
+        output: { schema: { type: 'object', properties: { status: { type: 'string' } }, required: ['status'], additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: v?.status === 'answered' ? prompt('dot.ask.answer', { answer: v.answer ?? '', name: v.name ?? '', left: left(v) }) : prompt('dot.ask.failed', { why: v?.why ?? '', left: left(v) }) }] },
+        execute: (args) => dot.ask.ask(args?.question),
+      }), 'dsh-dot: ask tool');
+    }
     scope.effect(() => scope.tools.register(hw.askTool()), 'dsh-dot: hands ask tool');
     scope.effect(() => scope.tools.register(hw.waitTool()), 'dsh-dot: hands wait tool');
     scope.effect(() => scope.tools.register(hw.doneTool()), 'dsh-dot: hands done tool');
