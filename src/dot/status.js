@@ -80,7 +80,7 @@ export function createStatus(dot) {
   // The voice, run again on inputs kept in a file: what it says of the same facts, several times over — how often it
   // says more than the facts do is measured this way, not guessed from one message (11-24: "发了" of a thing just
   // begun). The file: { times, cases }; a case is { name, text } (the input as it is), or what speak() is given —
-  // { name, shape, his, dialogue, facts, about, stickers, must, may, unprompted, past } — composed by say.js's own
+  // { name, shape, his, dialogue, facts, about, stickers, must, may, points, together, target, context, said, unprompted, past } — composed by say.js's own
   // builders (voicecheck.js caseInput). The system is the one speak() writes with: the card, and dot.say.style after a
   // card that does not say how she talks. A case with `want` (his accepted replies) is counted against them
   // (voicecheck.js) and the answer is the table. `regression`: the set in examples/voice-regression.json. What came back

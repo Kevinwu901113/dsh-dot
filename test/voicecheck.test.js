@@ -128,3 +128,10 @@ test('/dot voicetest <file|regression> [n]: the file or the set, and how many ti
   assert.deepEqual(got, [['regression', undefined], ['regression', '3'], ['kept.json', undefined]]);
   assert.match(cmd.input.hint, /voicetest <file\|regression> \[n\]/);
 });
+
+test('12-01: a report case may carry her points, together, and someone else to say it to — built as speak() builds it', async () => {
+  const { caseInput } = await import('../src/dot/voicecheck.js');
+  const { reportInput } = await import('../src/dot/say.js');
+  assert.equal(caseInput({ shape: 'report', his: '查到了吗', must: ['「查」做完了。'], points: ['第一天采集', '「查」做完了。'], about: '我觉得靠谱', together: true }), reportInput({ his: '查到了吗', must: ['「查」做完了。', '第一天采集'], about: '我觉得靠谱', stickers: [], together: true }));
+  assert.equal(caseInput({ shape: 'report', target: '[群 1] 跑团', context: '有人问几点', said: ['可以回'], points: ['七点'] }), reportInput({ must: ['七点'], stickers: [], target: '[群 1] 跑团', facts: ['有人问几点'], said: ['可以回'] }));
+});

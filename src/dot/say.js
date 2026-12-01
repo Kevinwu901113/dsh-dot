@@ -28,6 +28,27 @@ export const WITHIN = '\u2028';
 /** One message as it is read: its line breaks back in place. */
 export const unfold = (text) => String(text ?? '').replaceAll(WITHIN, '\n');
 /**
+ * One message as she is told it went out: a message of several lines fenced, so it reads as one (12-01: shown as
+ * plain lines, it read as several messages, and she told him a line break inside one message could not be done).
+ */
+export const shown = (m) => { const s = unfold(m); return s.includes('\n') ? `\`\`\`\n${s}\n\`\`\`` : s; };
+
+/**
+ * What she gives the voice comes in two kinds, each by its own way (12-01, "话有两个作者"): `about` is what she means —
+ * her view, what she asks, how she takes it up — in a sentence; `points` is what she brings — what she found, was told,
+ * worked out — one fact or item each. Until 12-01 both went in `about`, and a meaning written out whole was said
+ * back nearly word for word, a few hundred characters of it once. A sentence of Chinese is well under 50 characters
+ * (her abouts in the record: 11 and 19; the guide that was copied: several hundred), so more than this is not a
+ * meaning: the say tool sends nothing and tells her so (tools.js), it is not cut.
+ */
+export const ABOUT_MAX = 50;
+/** How long an about is, as she is told it: characters, white space at the ends not counted. */
+export const aboutChars = (about) => [...String(about ?? '').trim()].length;
+/** Her points as the voice is given them: strings, trimmed, none empty. */
+export const pointsOf = (points) => [].concat(points ?? []).map((x) => String(x ?? '').trim()).filter(Boolean);
+/** The sentences of a report: the book's first, then hers — one input for both, the same sentence once. */
+export const mustOf = (book = [], points = []) => [...new Set([...[].concat(book ?? []).map((x) => String(x ?? '').trim()), ...pointsOf(points)].filter(Boolean))];
+/**
  * One of her stickers as the call that writes her words sees it: her name for it (or that it has none), what it shows
  * when that is known, who sent it and how often, whether she picked it (11-27: seven of nine were only an id).
  */
@@ -128,22 +149,31 @@ export function sayInput({ dialogue = [], stickers = null, facts = [], said: his
 }
 
 /**
- * A report from the book, to be said in her voice. What is said is the code's: `must` are plain sentences made from
- * the book (ledger.js) — complete, true, and sayable as they are; `may` is the thing's detail, hers to give when it is
- * what he asked for. How it is said is the card's. The call is given his last words and these sentences, not the
- * conversation: 11-24, measured on one input — written as "the next line of this conversation" with the fact beside it,
- * the voice said a thing just begun was done in 5 of 10 tries (9 of 10 at worst, whatever the wording of the fact);
- * asked to say a given sentence its own way, without the conversation, it added something in 3 of 160.
+ * A report, to be said in her voice: what is to be said comes as sentences, and the voice says them its way and adds
+ * nothing. `must` are the book's plain sentences (ledger.js) and her own points (the say tool's `points`), in that
+ * order (mustOf) — complete, true, and sayable as they are; `may` is a thing's detail, hers to give when it is what he
+ * asked for. How it is said is the card's. The call is given his last words and these sentences, not the conversation:
+ * 11-24, measured on one input — written as "the next line of this conversation" with the fact beside it, the voice
+ * said a thing just begun was done in 5 of 10 tries (9 of 10 at worst, whatever the wording of the fact); asked to say
+ * a given sentence its own way, without the conversation, it added something in 3 of 160.
+ * For someone else (`target`): what she knows of them (`facts`, the words they said among them) and his words about
+ * the place (`said`) instead of his last words, and an end that says to whom; the book has nothing of theirs.
+ * `together`: what is written goes out as one message (speak joins it), and the voice is told so instead of "a line a message".
  */
-export function reportInput({ his = '', must = [], may = [], about = '', stickers = null, unprompted = false, lead = null } = {}) {
+export function reportInput({ his = '', must = [], may = [], about = '', stickers = null, unprompted = false, lead = null, target = '', facts = [], said = [], together = false } = {}) {
   const parts = [];
   if (stickers) parts.push(stickers.length ? prompt('dot.say.stickers', { list: stickers.map(stickerLine).join('；'), faces: prompt('dot.say.faces').trim() }) : prompt('dot.say.stickers.none', { faces: prompt('dot.say.faces').trim() }));
-  const notes = [String(his).trim() && !unprompted ? prompt('dot.say.report.his', { his: String(his).trim().replace(/\s*\n+\s*/g, ' / ') }).trim() : prompt('dot.say.report.unprompted').trim()];
-  if (String(about).trim()) notes.push(prompt('dot.say.report.about', { about: String(about).trim() }).trim());
+  const notes = [];
+  if (target) {
+    for (const f of [].concat(facts ?? []).map((x) => String(x ?? '').trim()).filter(Boolean)) notes.push(prompt('dot.say.fact', { fact: f }).trim());
+    for (const w of [].concat(said ?? []).map((x) => String(x ?? '').replace(/\s*\n+\s*/g, ' / ').trim()).filter(Boolean)) notes.push(prompt('dot.say.fact.said', { said: w }).trim());
+  } else notes.push(String(his).trim() && !unprompted ? prompt('dot.say.report.his', { his: String(his).trim().replace(/\s*\n+\s*/g, ' / ') }).trim() : prompt('dot.say.report.unprompted').trim());
+  if (String(about).trim()) notes.push(prompt('dot.say.about', { about: String(about).trim() }).trim());
   // What he is in beside what is told (a thing stopped with him there, a thing just begun): a fact, not one of the sentences.
   if (lead?.stopped) notes.push(prompt('dot.say.report.stopped').trim());
   if (lead?.opened) notes.push(prompt('dot.say.report.opened').trim());
-  notes.push(prompt('dot.say.report').trim());
+  const lines = prompt(together ? 'dot.say.together' : 'dot.say.report.lines').trim();
+  notes.push(prompt(target ? 'dot.say.report.other' : 'dot.say.report', { target, lines }).trim());
   if (may.length) notes.push(prompt('dot.say.report.may').trim());
   notes.push(`【${must.join('\n')}】`);
   if (may.length) notes.push(`〔${may.join('\n')}〕`);
@@ -184,7 +214,7 @@ export function leadInput({ his = '', about = '', stickers = null, opened = true
   const parts = [];
   if (stickers) parts.push(stickers.length ? prompt('dot.say.stickers', { list: stickers.map(stickerLine).join('；'), faces: prompt('dot.say.faces').trim() }) : prompt('dot.say.stickers.none', { faces: prompt('dot.say.faces').trim() }));
   const notes = [prompt('dot.say.report.his', { his: String(his).trim().replace(/\s*\n+\s*/g, ' / ') }).trim()];
-  if (String(about).trim()) notes.push(prompt('dot.say.report.about', { about: String(about).trim() }).trim());
+  if (String(about).trim()) notes.push(prompt('dot.say.about', { about: String(about).trim() }).trim());
   if (stopped) notes.push(prompt('dot.say.lead.stopped').trim());
   if (opened || !stopped) notes.push(prompt('dot.say.lead').trim());
   parts.push(notes.join('\n'));
@@ -254,18 +284,25 @@ export function createSay({ card, call, recent, stickers, check, unread = () => 
      * to) · 'held' (he has said something she has not read: nothing went out, she reads him first) · 'failed'.
      * @param {object} o
      * @param {string} [o.to] - 'owner' (default), user:<n>, group:<n>
-     * @param {string} [o.about] - what she knows that bears on it
+     * @param {string} [o.about] - what she means (a sentence: tools.js holds it to ABOUT_MAX)
+     * @param {string[]} [o.points] - what she brings, a fact or an item each: said by the report, with the book's sentences when there are any
+     * @param {boolean} [o.together] - what is written this time goes out as one message, its lines kept
      * @param {string[]} [o.images] - pictures her thinking wants sent with it (a screenshot, a file): not the call's to choose
      * @param {boolean} [o.unprompted] - nothing of his is waiting for an answer
      * @param {{ his: string, must: string[], may?: string[], underway?: boolean, lead?: { opened: boolean, stopped: boolean } }} [o.plan] - a report from the book: said from these sentences (reportInput), or, of things just begun, her line alone, which may be none (leadInput)
-     * @param {string} [o.context] - for someone else than him: what they said, where
+     * @param {string} [o.context] - for someone else than him: what they said, where (a fact in front of the voice)
      * @param {string} [o.target] - for someone else than him: whom and where, as the voice is told it
      * @param {string[]} [o.said] - for someone else than him: his words about them (their card's said)
      * @param {boolean} [o.again] - send again, as it was written, what did not go out last time (within 15 minutes) — unless his
      *   words about them changed since it was written: then it is written anew, with what he said now
      */
-    async speak({ to = 'owner', about = '', facts = [], plan = null, images = [], unprompted = false, context = '', target = '', said = [], again = false } = {}) {
+    async speak({ to = 'owner', about = '', facts = [], points = [], together = false, plan = null, images = [], unprompted = false, context = '', target = '', said = [], again = false } = {}) {
       const his = to === 'owner';
+      // What is to be said as sentences: the book's (his things, a report of planFor's) and hers (points). Either makes
+      // a report, and both make one report, said once.
+      const must = mustOf(his && !plan?.underway ? plan?.must ?? [] : [], points);
+      // What they said, for someone else: a fact in front of the voice, not her meaning (until 12-01 it went in as about).
+      const theirs = his ? [] : [...[].concat(facts ?? []), String(context ?? '').trim()].filter(Boolean);
       if (unread(to)) return { status: 'held' };
       let out = null, looked = [];
       try {
@@ -277,22 +314,28 @@ export function createSay({ card, call, recent, stickers, check, unread = () => 
         if (kept && kept.said !== saidKey) { audit('say-again-rewritten', { to }); kept = null; again = false; } // written before what he said there now
         if (again && !kept) return { status: 'failed', why: '没有刚才没发出去的话可以再发' };
         if (kept) out = kept.out;
-        else if (his && plan?.underway) {
+        else if (his && plan?.underway && !must.length) {
           // What he is in — a thing just begun, a thing stopped with him there: her line to what he said, knowing that
           // much (given and nothing back yet; stopped) — or nothing.
           out = await write(leadInput({ his: plan.his, about, stickers: mine, opened: plan.lead?.opened ?? true, stopped: Boolean(plan.lead?.stopped) }), { has, pictures: true });
           audit('say-lead', { lines: out.silent ? 0 : out.lines.length });
-        } else if (his && plan?.must?.length) {
-          // A report: the book's sentences in her voice. A figure nobody gave it is written once more; the second
-          // time the sentences go as they are — plain, and true.
-          const input = reportInput({ his: plan.his, must: plan.must, may: plan.may ?? [], about, stickers: mine, unprompted, lead: plan.lead ?? null });
-          const given = [plan.his, about, ...plan.must, ...(plan.may ?? [])].join('\n');
+        } else if (must.length) {
+          // A report: the sentences in her voice. A figure nobody gave it is written once more; the second time the
+          // sentences go as they are — plain, and true. To him a report is said (what the book has is owed him, and
+          // her points are what she chose to bring); to someone else she may still keep quiet, as in any line to them.
+          const may = his ? plan?.may ?? [] : [];
+          const input = his
+            ? reportInput({ his: plan?.his ?? '', must, may, about, stickers: mine, unprompted, lead: plan?.lead ?? null, together })
+            : reportInput({ must, about, stickers: mine, target, facts: theirs, said, together });
+          const given = [his ? plan?.his ?? '' : '', about, ...theirs, ...[].concat(said ?? []), ...must, ...may].join('\n');
+          audit('say-report', { to, book: his ? plan?.must?.length ?? 0 : 0, points: pointsOf(points).length, sentences: must.length, ...(together ? { together: true } : {}) });
           for (let attempt = 0; attempt < 2; attempt++) {
             out = await write(input, { has, pictures: true });
+            if (out.silent && !his) break;
             const extra = out.silent ? ['(nothing)'] : unfounded(out.lines, given);
             if (!extra.length) break;
             audit('say-unfounded', { extra: extra.slice(0, 8), attempt });
-            if (attempt === 1) { out = tidy(parseSaid(plan.must.join('\n'), { has, pictures: false })); audit('say-plain', { lines: out.lines.length }); }
+            if (attempt === 1) { out = tidy(parseSaid(must.join('\n'), { has, pictures: false })); audit('say-plain', { lines: out.lines.length }); }
           }
         } else {
           const dialogue = his ? recent(historyLines) : [];
@@ -310,9 +353,12 @@ export function createSay({ card, call, recent, stickers, check, unread = () => 
             if (before.length) audit('say-past', { n: before.length, ats: before.map((x) => x.at) });
           }
           looked = before;
-          const input = sayInput({ dialogue, stickers: mine, facts, said: his ? [] : said, about: [context, about].filter(Boolean).join('\n'), target: his ? '' : target, unprompted, past: before, now: clock(), quietSince: quietSinceOf(dialogue, unprompted) });
+          const input = sayInput({ dialogue, stickers: mine, facts: his ? facts : theirs, said: his ? [] : said, about, target: his ? '' : target, unprompted, past: before, now: clock(), quietSince: quietSinceOf(dialogue, unprompted) });
           out = await write(input, { has, pictures: true });
         }
+        // One message, as she asked: what was written goes out as one, its lines kept (outlet / qq.js put them back).
+        // Words kept from last time went as they were written.
+        if (together && !kept && !out.silent && out.lines.length > 1) out = { ...out, lines: [out.lines.join(WITHIN)] };
         // [不回] is the whole of it: nothing goes, the pictures the caller gave with it neither (until 12-01 they went alone).
         if (out.silent) { audit('say-silent', { to, ...(images?.length ? { images: images.length } : {}) }); return { status: 'silent' }; }
         const pictures = [...out.images, ...[].concat(images ?? []).filter(Boolean)];

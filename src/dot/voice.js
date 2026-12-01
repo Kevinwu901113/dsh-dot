@@ -12,7 +12,7 @@ import { prompt } from '../prompts.js';
 import { ago } from '../clock.js';
 import { headTail } from './ledger.js';
 import { createOutlet } from './outlet.js';
-import { createSay } from './say.js';
+import { createSay, pointsOf, shown } from './say.js';
 import { titleOf, whatOf } from './things.js';
 import { atHisWindow, forHim, heSpoke, overQq } from './turns.js';
 import { reachText, voiceHow } from './text.js';
@@ -183,23 +183,25 @@ export function createVoice(dot) {
   });
   /** What went out, told back to her: the lines and pictures as they were sent. */
   let saidNote = '';
-  const saidText = (r) => `${prompt(r.interrupted ? 'dot.say.interrupted' : 'dot.say.said', { said: [...(r.said ?? []), ...(r.images ?? []).map((i) => `[${i}]`)].join('\n') || '（只发了图）', unsent: (r.unsent ?? []).join('\n') })}${r.failed?.length ? `\n${prompt('dot.say.failed-images', { failed: r.failed.map((f) => `[${f.image}]${f.error ? `（${String(f.error).slice(0, 60)}）` : ''}`).join('\n') })}` : ''}`;
+  const saidText = (r) => `${prompt(r.interrupted ? 'dot.say.interrupted' : 'dot.say.said', { said: [...(r.said ?? []).map(shown), ...(r.images ?? []).map((i) => `[${i}]`)].join('\n') || '（只发了图）', unsent: (r.unsent ?? []).map(shown).join('\n') })}${r.failed?.length ? `\n${prompt('dot.say.failed-images', { failed: r.failed.map((f) => `[${f.image}]${f.error ? `（${String(f.error).slice(0, 60)}）` : ''}`).join('\n') })}` : ''}`;
   /**
-   * Something of hers for him, in turn `t` (the open one, or the one that just ended): what she knows that bears on it
-   * (`about`, from the say tool) or what she wrote she means to tell him (`meant`, a turn's closing words). The same
-   * call writes it either way; here is what the turn and the day keep of it.
+   * Something for him, in turn `t` (the open one, or the one that just ended): what the book has for him, and what she
+   * gives with the say tool — what she means (`about`) and what she brings (`points`: said with the book's sentences,
+   * as one report). The same call writes it either way; here is what the turn and the day keep of it.
    */
-  async function tellHim(t, { about = '', images = [], again = false } = {}) {
+  async function tellHim(t, { about = '', points = [], together = false, images = [], again = false } = {}) {
     // Nothing of his is waiting for an answer when the turn was not opened by his words (her hands came back, a notification, her own time).
-    const { plan, later } = planFor(t);
+    const { plan: booked, later } = planFor(t);
+    // Her points with nothing of the book's: a report of hers alone, to his words in this turn (say.js speak).
+    const plan = booked ?? (pointsOf(points).length ? { his: t?.hisWords ?? '', must: [], may: [], underway: false, lead: null, things: [] } : null);
     // Results from before this turn he has not heard: in front of her when she is simply talking with him and he is there.
     const untold = !plan && heSpoke(t) ? later : [];
     const facts = plan ? [] : factsFor(t, untold);
-    audit('say-facts', { facts: (plan ? plan.must : facts).map((f) => f.slice(0, 160)), about: String(about ?? '').slice(0, 160), ...(plan ? { report: true, may: plan.may.length } : {}), ...(untold.length ? { untold: untold.map((e) => e.id) } : {}), ...(later.length && !untold.length ? { later: later.map((e) => e.id) } : {}) });
+    audit('say-facts', { facts: (plan ? plan.must : facts).map((f) => f.slice(0, 160)), about: String(about ?? '').slice(0, 160), ...(pointsOf(points).length ? { points: pointsOf(points).map((f) => f.slice(0, 160)) } : {}), ...(plan ? { report: true, may: plan.may.length } : {}), ...(untold.length ? { untold: untold.map((e) => e.id) } : {}), ...(later.length && !untold.length ? { later: later.map((e) => e.id) } : {}) });
     // A question for him that needs the screen (a QR code to scan): it goes with what she says.
     const ended = t?.by.thing ? dot.ledger.get(t.by.thing) : null;
     const shots = ended?.outcome === 'stuck' && ended.ask?.screen && (ended.device === 'phone' || ended.device === 'computer') ? [`${ended.device}:screen`] : [];
-    const r = await say.speak({ to: 'owner', about, facts, plan, images: [...[].concat(images ?? []), ...shots], unprompted: !heSpoke(t), again });
+    const r = await say.speak({ to: 'owner', about, facts, points, together, plan, images: [...[].concat(images ?? []), ...shots], unprompted: !heSpoke(t), again });
     if (r.status !== 'said') return r;
     preempts = 0; // something of hers reached him
     turns.spoke(t);

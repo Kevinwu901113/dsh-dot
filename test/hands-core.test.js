@@ -191,7 +191,7 @@ test('what she writes in her conversation goes to no one; what she says is writt
   const call = h.llmCalls[0];
   assert.equal(call.system, '# 你是 小点\n## 怎么说话\n话不多。', 'the system prompt is her card and nothing else');
   assert.ok(!('tools' in call) && call.reasoningEffort === 'off' && !('sessionId' in call), 'no tools, no thinking, nobody\'s session');
-  assert.match(call.messages[0].content[0].text, /^（你的表情包夹里现在有：sticker:31d44003ce 开心猫[\s\S]*他：在干嘛呀\n\n（现在 \d{4}-\d\d-\d\d \d\d:\d\d 星期. \S+?）\n（你现在手上什么都没在做，也没在看、没在刷任何东西；这一轮也没有开始做任何事）\n（你自己想说的意思：刚把余额提醒脚本写好了）\n（下面写你这次发给他的消息/);
+  assert.match(call.messages[0].content[0].text, /^（你的表情包夹里现在有：sticker:31d44003ce 开心猫[\s\S]*他：在干嘛呀\n\n（现在 \d{4}-\d\d-\d\d \d\d:\d\d 星期. \S+?）\n（你现在手上什么都没在做，也没在看、没在刷任何东西；这一轮也没有开始做任何事）\n（你想表达的意思，不是原话：刚把余额提醒脚本写好了）\n（下面写你这次发给他的消息/);
   assert.match(h.shown('say', r), /^说出去了：\n在整你交代的那个余额的事\n\[sticker:31d44003ce\]$/);
   h.emit('s1', 'turn/end', { turn: 2 });
   await tick(30);
@@ -353,7 +353,7 @@ test('where he is talking to her is where her words show; words her hands type f
   const started = await h.tools.hands.execute({ device: 'phone', do: '在这条帖子下面评论', say: '想说自己就住在 DSH 里' }); await tick();
   assert.equal(started.status, 'started');
   assert.equal(h.agentOf('h1').got[0].content[0].text, '（在手机上）在这条帖子下面评论\n要打的字（原样打，一个字不改）：\n住这儿的人路过');
-  assert.match(h.llmCalls[1].messages[0].content[0].text, /^（你自己想说的意思：想说自己就住在 DSH 里）\n（在这条帖子下面评论。这里发不了表情包。下面只写要打上去的原话/);
+  assert.match(h.llmCalls[1].messages[0].content[0].text, /^（你想表达的意思，不是原话：想说自己就住在 DSH 里）\n（在这条帖子下面评论。这里发不了表情包。下面只写要打上去的原话/);
   assert.equal(await h.pre('h1', 'phone_type', { text: '住这儿的人路过' }), 'ran', 'the words are hers to type from');
   assert.equal((await h.pre('h1', 'phone_type', { text: '哈哈确实，我也这么觉得' })).kind, 'deny', 'their own are not');
   // she would rather not say it: nothing is handed over
@@ -628,7 +628,7 @@ test('the same error over and over is counted by code: told to change course at 
   h.replies.push('B站连不上');
   h.emit('s1', 'turn/end', { turn: 3, reason: { kind: 'completed' } }); await tick(30);
   assert.match(fed(), /【「打开 B 站」没做成。结果：B 站打不开，ERR_CONNECTION_CLOSED】\n〔换了几个地址都一样〕$/);
-  assert.doesNotMatch(fed(), /你自己想说的意思/, 'what she wrote in her conversation is not passed on: the result has one account');
+  assert.doesNotMatch(fed(), /你想表达的意思/, 'what she wrote in her conversation is not passed on: the result has one account');
   // never ended by the hands: the code ends it at the sixth
   h.emit('s1', 'turn/start', { turn: 4 }); h.emit('s1', 'user/message', { source: ownerSource(), content: [{ type: 'text', text: '再试试' }] });
   await h.tools.hands.execute({ device: 'computer', do: '再开一次 B 站' }); await tick();
@@ -1301,7 +1301,7 @@ test('say to a group he said something about: the voice is told whom and his wor
   assert.deepEqual(r1.told, said);
   assert.match(shown(r1), /^说出去了：\n明早七点[\s\S]*\n（这里他交代过：\n- 这个群里没我允许不准说话，被@也不行）$/);
   const input = h.llmCalls.at(-1).messages[0].content[0].text;
-  assert.match(input, /（你对\[群 123456\] 周末跑团的印象：跑步的群）\n（他交代过这里：这个群里没我允许不准说话，被@也不行）\n（你自己想说的意思：有人问明天几点集合）\n（这次是说给\[群 123456\] 周末跑团，不是说给他。/);
+  assert.match(input, /（你对\[群 123456\] 周末跑团的印象：跑步的群）\n（他交代过这里：这个群里没我允许不准说话，被@也不行）\n（你想表达的意思，不是原话：有人问明天几点集合）\n（这次是说给\[群 123456\] 周末跑团，不是说给他。/);
   // the end for someone else has the same rules for the lines as the end for him (one text, dot.say.end.lines): the
   // ``` wrapping for something of several lines, and progress only as the brackets above say it
   const { prompt } = await import('../src/prompts.js');
@@ -1347,5 +1347,76 @@ test('say to a group he said something about: the voice is told whom and his wor
   const r6 = await h.tools.say.execute({ to: 'user:30003', about: 'x' });
   assert.equal(r6.told, undefined);
   assert.doesNotMatch(shown(r6), /交代/);
+  h.stop();
+});
+
+test('12-01, two kinds of what she gives: an about longer than a sentence is not sent and she is told why; her points are said by the report with the book\'s result, once; together reaches the voice and goes as one message', async () => {
+  const h = harness();
+  const her = h.agentOf('s1');
+  const { prompt } = await import('../src/prompts.js');
+  const { ABOUT_MAX } = await import('../src/dot/say.js');
+  const fed = () => h.llmCalls.at(-1).messages[0].content[0].text;
+  // too long: nothing written, nothing sent, the numbers and where content goes
+  const long = '这游戏开局先别急着点开始，先去设置里把难度调到普通，然后第一天先采集木头和石头，第二天再建工坊，第三天去打第一个首领，打之前记得补满血。';
+  assert.ok([...long].length > ABOUT_MAX);
+  const calls = h.llmCalls.length;
+  const r = await h.tools.say.execute({ about: long });
+  assert.deepEqual(r, { status: 'about-long', chars: [...long].length, max: ABOUT_MAX });
+  assert.equal(h.llmCalls.length, calls, 'no call: nothing was written');
+  assert.equal(h.qqSent.length, 0, 'nothing went out');
+  assert.equal(h.shown('say', r), `没发：about 有 ${[...long].length} 个字，上限是 ${ABOUT_MAX}。about 只写你的意思——看法、要问的事、想怎么接——一句话；要带过去的内容（查到的、问来的、你整理的结论、清单）放进 points，一条一项。什么都没发出去。`);
+  assert.ok(h.audit.some((a) => a.event === 'say-about-long' && a.chars === [...long].length));
+  assert.equal((await h.tools.say.execute({ about: '好'.repeat(ABOUT_MAX) })).status, 'said', 'at the limit it goes');
+  // the tool says what each of them is for
+  const desc = h.tools.say.description;
+  assert.match(desc, new RegExp(`about 是你的意思[^。]*最多 ${ABOUT_MAX} 个字，超了不发[\\s\\S]*放进 points，一条一个事实或一项[\\s\\S]*一行就是一条消息；要这次说的放在同一条消息里、里面分行，填 together`));
+  assert.deepEqual(Object.keys(h.tools.say.parameters.properties), ['to', 'about', 'points', 'together', 'context', 'images', 'again']);
+  // a thing of his comes back; in the turn it wakes she brings what she made of it: one report, said once
+  h.emit('s1', 'turn/start', { turn: 2 }); h.emit('s1', 'user/message', { source: ownerSource(), content: [{ type: 'text', text: '帮我查查这游戏开局怎么玩，发我一条就行' }] });
+  await h.tools.hands.execute({ device: 'computer', do: '查开局攻略' }); await tick();
+  h.emit('s1', 'turn/end', { turn: 2 }); await tick(30);
+  await h.tools.done.execute({ summary: '找到两篇攻略', detail: '一篇在贴吧，一篇在小黑盒', reached: true }); await tick();
+  h.emit('s1', 'turn/start', { turn: 3 }); h.emit('s1', 'user/message', { source: her.got.at(-1).source, content: her.got.at(-1).content });
+  const before = { calls: h.llmCalls.length, sent: h.qqSent.length };
+  h.replies.push('查到了\n第一天先点满采集\n第二天再建工坊');
+  const said = await h.tools.say.execute({ about: '我觉得小黑盒那篇靠谱', points: ['第一天先点满采集', '第二天再建工坊', '第一天先点满采集'], together: true });
+  h.emit('s1', 'turn/end', { turn: 3, reason: { kind: 'completed' } }); await tick(30);
+  assert.equal(h.llmCalls.length - before.calls, 1, 'one call for the book\'s result and her points');
+  assert.equal(h.qqSent.length - before.sent, 1, 'said once: the turn\'s end has nothing left to say');
+  assert.match(fed(), /（他这会儿没说话，是你有事要告诉他。）\n（你想表达的意思，不是原话：我觉得小黑盒那篇靠谱）\n（把下面【】里的话[^\n]*只写你要发的话，这次写的会整段作为一条消息发出去，分行照你写的保留[^\n]*）\n（〔〕里[^\n]*\n【「查开局攻略」做完了。结果：找到两篇攻略\n第一天先点满采集\n第二天再建工坊】\n〔一篇在贴吧，一篇在小黑盒〕$/);
+  assert.doesNotMatch(fed(), /你和他在 QQ 上|他：在干嘛呀/, 'a report: the conversation is not given');
+  assert.ok(fed().includes(prompt('dot.say.together').trim()));
+  // together: one message, its lines kept; she is shown it as one
+  assert.deepEqual(h.qqSent.at(-1), ['owner', '查到了 第一天先点满采集 第二天再建工坊', []]);
+  assert.equal(h.shown('say', said), '说出去了：\n```\n查到了\n第一天先点满采集\n第二天再建工坊\n```');
+  assert.ok(h.audit.some((a) => a.event === 'say-report' && a.book === 1 && a.points === 3 && a.sentences === 3 && a.together));
+  // her points alone, in a turn of his words with nothing in the book: a report of hers, to his words
+  h.emit('s1', 'turn/start', { turn: 4 }); h.emit('s1', 'user/message', { source: ownerSource(), content: [{ type: 'text', text: '那第三天呢' }] });
+  h.replies.push('第三天去打首领');
+  await h.tools.say.execute({ points: ['第三天去打第一个首领'] });
+  h.emit('s1', 'turn/end', { turn: 4, reason: { kind: 'completed' } }); await tick(30);
+  assert.match(fed(), /^（你的表情包夹里现在有：[^\n]*）\n\n（他刚说：那第三天呢）\n（把下面【】里的话[^\n]*只写你要发的话，一行一条消息。）\n【第三天去打第一个首领】$/);
+  assert.deepEqual(h.qqSent.at(-1), ['owner', '第三天去打首领', []]);
+  h.stop();
+});
+
+test('12-01: her points to a group go by the report too — whom it is for, what she knows of them, his words there; [不回] stays hers; a too-long about comes back with his words there', async () => {
+  const h = harness();
+  const said = ['有人问时间地点可以回'];
+  h.services.dotMemory.object = (handle) => (handle === 'qq:group:123456' ? { name: '周末跑团', impression: '跑步的群', said } : null);
+  h.replies.push('明早七点 东门见');
+  const r = await h.tools.say.execute({ to: 'group:123456', context: '有人 @ 你问明天几点集合', points: ['集合时间是明早七点', '地点在体育中心东门'] });
+  assert.deepEqual([r.status, r.told], ['said', said]);
+  const input = h.llmCalls.at(-1).messages[0].content[0].text;
+  assert.match(input, /\n\n（你对\[群 123456\] 周末跑团的印象：跑步的群）\n（有人 @ 你问明天几点集合）\n（他交代过这里：有人问时间地点可以回）\n（这次是说给\[群 123456\] 周末跑团，不是说给他。把下面【】里的话[^\n]*只写你要发的话，一行一条消息。不想说就只写 \[不回\]。）\n【集合时间是明早七点\n地点在体育中心东门】$/);
+  assert.doesNotMatch(input, /他刚说|你和他在 QQ 上/);
+  assert.deepEqual(h.qqSent.at(-1), ['group:123456', '明早七点 东门见', []]);
+  h.replies.push('[不回]');
+  const sent = h.qqSent.length;
+  assert.deepEqual(await h.tools.say.execute({ to: 'group:123456', points: ['集合时间是明早七点'], images: ['phone:screen'] }), { status: 'silent', told: said });
+  assert.equal(h.qqSent.length, sent, 'silent: nothing goes, the picture neither');
+  const long = await h.tools.say.execute({ to: 'group:123456', about: '集'.repeat(51) });
+  assert.deepEqual(long, { status: 'about-long', chars: 51, max: 50, told: said });
+  assert.match(h.shown('say', long), /^没发：about 有 51 个字[\s\S]*\n（这里他交代过：\n- 有人问时间地点可以回）$/);
   h.stop();
 });

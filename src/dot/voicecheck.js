@@ -6,7 +6,7 @@
 // faults he named (11-19: 过于回复 — saying more than the line needs; 经典句末反问 — a question tacked on the end to keep
 // the chat going), and beside them what can be counted honestly: how long, how many messages, silent, a sticker, the
 // same as one of his. Whether a sticker fits, or what she says is right, is not counted: code cannot see it.
-import { leadInput, parseSaid, reportInput, sayInput, tidy, unfold } from './say.js';
+import { leadInput, mustOf, parseSaid, reportInput, sayInput, tidy, unfold } from './say.js';
 import { prompt } from '../prompts.js';
 
 /** His two named faults, as a share of runs a case may have before it fails. A starting point, to be moved by what he reads. */
@@ -26,13 +26,19 @@ const texts = (a) => [].concat(a ?? []).map(textOf);
 
 /**
  * What the voice is given for a case, by the builder speak() uses for that shape: `reply` sayInput (his line last in the
- * conversation, or none when she speaks first), `report` reportInput (the book's sentences), `lead` leadInput (a thing
- * just given to her hands). A case with `text` is given that text as it is (the old voicetest file).
+ * conversation, or none when she speaks first), `report` reportInput (the book's sentences `must` and her `points`,
+ * joined as speak() joins them; `together`; with `target` it is said to someone else: `facts`, `context`, `said` as the say
+ * tool gives them), `lead` leadInput (a thing just given to her hands). A case with `text` is given that text as it is
+ * (the old voicetest file).
  */
 export function caseInput(k) {
   if (typeof k.text === 'string') return k.text;
   const stickers = k.stickers ?? [], his = String(k.his ?? ''), about = textOf(k.about), unprompted = Boolean(k.unprompted);
-  if (k.shape === 'report') return reportInput({ his, must: texts(k.must), may: texts(k.may), about, stickers, unprompted, lead: k.stopped || k.opened ? { stopped: Boolean(k.stopped), opened: Boolean(k.opened) } : null });
+  if (k.shape === 'report') {
+    const must = mustOf(k.target ? [] : texts(k.must), texts(k.points)), together = Boolean(k.together);
+    if (k.target) return reportInput({ must, about, stickers, target: String(k.target), facts: [...texts(k.facts), textOf(k.context)].filter(Boolean), said: texts(k.said), together });
+    return reportInput({ his, must, may: texts(k.may), about, stickers, unprompted, together, lead: k.stopped || k.opened ? { stopped: Boolean(k.stopped), opened: Boolean(k.opened) } : null });
+  }
   if (k.shape === 'lead') return leadInput({ his, about, stickers, stopped: Boolean(k.stopped), opened: k.opened ?? !k.stopped });
   if (k.shape !== 'reply') throw new Error(`${k.name}: shape is reply, report or lead`);
   const dialogue = [...(k.dialogue ?? []).map((l) => ({ who: l.who, text: textOf(l.text) })), ...(his && !unprompted ? [{ who: 'owner', text: his }] : [])];

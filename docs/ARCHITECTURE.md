@@ -30,9 +30,9 @@ dot 是一个在自己手机上过日子的角色：有自己的手机、账号�
 
 | 地方 | 是什么 | 读什么 | 写什么 | 预设和工具 |
 |---|---|---|---|---|
-| 拿主意 | 她的对话：插件为她开的那一个（`dot/sessions.js`） | 人设卡的 `decide` 部分（`interlude:canon` 段）、`dot.rules`、记忆（`dot:memory`）、手机 / 电脑 / QQ 在她这边的那段（`phone.hers`、`dot.computer.hers`、`qq.channel`）、跟着每次到达的短消息（`dot:now` 带事情簿那几行、`dot:recall`、`dot:facts`、`dot:said`、`dot:pushes`、`dot:woke`、`dot:say`）、进来的东西 | 交代手（`hands`）、要说的意思（`say`）、他的同意（`his_ok`）、记忆（`memory`）、`later`、`~/dot/her/` 下的文件。她在对话里写的字没有人读 | `dot` 预设（`cordis.patch.yml` `preset-dot`：读写文件、定时、目标、压缩）；`dot.lean` 时只留 `HER_TOOLS`（`src/tool-prefixes.js`） |
+| 拿主意 | 她的对话：插件为她开的那一个（`dot/sessions.js`） | 人设卡的 `decide` 部分（`interlude:canon` 段）、`dot.rules`、记忆（`dot:memory`）、手机 / 电脑 / QQ 在她这边的那段（`phone.hers`、`dot.computer.hers`、`qq.channel`）、跟着每次到达的短消息（`dot:now` 带事情簿那几行、`dot:recall`、`dot:facts`、`dot:said`、`dot:pushes`、`dot:woke`、`dot:say`）、进来的东西 | 交代手（`hands`）、要说的意思和要带的内容（`say` 的 `about` / `points`）、他的同意（`his_ok`）、记忆（`memory`）、`later`、`~/dot/her/` 下的文件。她在对话里写的字没有人读 | `dot` 预设（`cordis.patch.yml` `preset-dot`：读写文件、定时、目标、压缩）；`dot.lean` 时只留 `HER_TOOLS`（`src/tool-prefixes.js`） |
 | 动手 | 一件事一个会话（`dot/hands.js`），没有人设、记忆、QQ | 要做的事、手艺簿里那个地方的笔记、`dot.hands.system`、那个地方的操作说明（`phone.device` 等） | 设备上的操作；`done` / `ask_her` / `wait_for` | 四个预设 `dot-hands-phone` / `-computer` / `-host` / `-web`（`HANDS_PRESETS`）；设备工具由 compat 按 `hands:<地方>` 给 |
-| 说 | 一次单独的调用（`dot/say.js`），系统提示词只有人设卡的 `say` 部分 | 最近的原话、事情簿给的事实、她 `about` 里那句、她的表情包、以前怎么回的 | 发出去的话，经一个出口（`dot/outlet.js`） | 不带工具；`dot.sayEffort`（off）、`dot.sayMaxTokens`（600） |
+| 说 | 一次单独的调用（`dot/say.js`），系统提示词只有人设卡的 `say` 部分 | 最近的原话、事情簿给的事实、她 `about` 里那句意思、她的要点（`points`，和事情簿的句子同走「照着说」）、她的表情包、以前怎么回的 | 发出去的话，经一个出口（`dot/outlet.js`） | 不带工具；`dot.sayEffort`（off）、`dot.sayMaxTokens`（600） |
 
 ## 什么叫醒她，从哪进来
 
@@ -74,8 +74,10 @@ dot 是一个在自己手机上过日子的角色：有自己的手机、账号�
 
 ## 说和出口
 
-- **两种**：聊天（这一轮在事情簿上没有事）——给对话和她手上有没有事，自由写；照事情簿说（这一轮有事开始、停了、到头了）——代码先写出第一人称的平白句子（`dot.plain.*`），「说」只拿他刚说的那句和这些句子，不给对话（`reportInput`、`dot.say.report`）。刚交出去的事只给「交给手了、还没东西回来」这个事实，不接固定句子；她可以 `[不回]`。他在场的事——刚交给手的、他说话时她停下的（`knownToHim`）——从不是必须说到的句子，只是摆在她面前的一个事实，不带事情的名字：没有别的要报时走这一种；旁边另有要报的结果时，作为一行事实跟在照事情簿说的那一种里（`dot.say.report.stopped` / `.opened`）。聊天那一种带一行时间（`sayNow`，`dot.say.now`）：现在几点、星期几、时段（代码给的词），和在这之前安静了多久（代码算的）；对话各行不带时间戳，照事情簿说的和手替她打的字不带。
-- **核对**：话里的数字（时间、次数、哈希）必须是给过它的（`unfounded`），不过就重写一次，再不过发平白句子本身（`say-plain`）。`dot.replyCheck`：括号里的动作去掉，命中 `~/dot/persona.checks.txt` 的说法重写一次，第二次照发。聊天那一种的意思没有核对。
+- **她给的两样**（12-01）：`about` 是她的意思（看法、要问的、想怎么接），一句话，最多 `ABOUT_MAX`（50）字，超了 `say` 什么都不写、不发，告诉她字数和内容该放哪（`dot.say.about.long`，审计 `say-about-long`），不截断；给「说」时框成「你想表达的意思，不是原话」（`dot.say.about`，聊天、照着说、刚交出去三种共用）。`points` 是她要带过去的内容，一条一个事实或一项，和事情簿的句子走同一条路：照着说。
+- **两种**：聊天（这一轮在事情簿上没有要说的、她也没给要点）——给对话和她手上有没有事，自由写；照着说（这一轮有事停了、到头了、要他点头，或她给了要点）——要说的是一组句子：事情簿的第一人称平白句子（`dot.plain.*`）在前、她的要点在后，一样的只留一句（`mustOf`），一次说完，「说」只拿他刚说的那句和这些句子，不给对话（`reportInput`、`dot.say.report`）。对别人、群里说时也一样：有要点就照着说（`dot.say.report.other`：说给谁、她对那里的印象、对方刚说的、他交代过这里的话），没有就照聊天说；对方刚说的（`context`）是摆在前面的一个事实，不当成她的意思。照着说时对他不能 `[不回]`（事情簿的结果欠着他，要点是她自己要带的），对别人可以。刚交出去的事只给「交给手了、还没东西回来」这个事实，不接固定句子；她可以 `[不回]`。他在场的事——刚交给手的、他说话时她停下的（`knownToHim`）——从不是必须说到的句子，只是摆在她面前的一个事实，不带事情的名字：没有别的要报时走这一种；旁边另有要报的结果时，作为一行事实跟在照事情簿说的那一种里（`dot.say.report.stopped` / `.opened`）。聊天那一种带一行时间（`sayNow`，`dot.say.now`）：现在几点、星期几、时段（代码给的词），和在这之前安静了多久（代码算的）；对话各行不带时间戳，照事情簿说的和手替她打的字不带。
+- **一条还是几条**：发出去一行一条消息；单独一行的 ``` 包起来的几行是一条。她填 `together` 时这次写的整段由代码合成一条（行内换行用 `WITHIN`，到 QQ 再换回来），照着说的那种同时告诉「说」（`dot.say.together` 替换 `dot.say.report.lines` 那句「一行一条消息」），聊天那种只由代码合并、不改它的输入。说出去后给她看的原话里，一条里分了行的用 ``` 框起来（`say.js` `shown`）。
+- **核对**：话里的数字（时间、次数、哈希）必须是给过它的（`unfounded`；她的要点、对别人说时的印象和对方的话也算给过的），不过就重写一次，再不过发句子本身（事情簿的句子和她的要点，`say-plain`）。`dot.replyCheck`：括号里的动作去掉，命中 `~/dot/persona.checks.txt` 的说法重写一次，第二次照发。聊天那一种的意思没有核对。
 - **说话的样子**：只从卡里「## 怎么说话」来（切成 `persona/voice.md`，只给「说」）；卡里认不出这一节时，卡后面接上插件的几句（`dot.say.style`），并告诉他一次（`dot.card.no-voice`）。提示词只管格式：一行一条气泡，单独一行的 ``` 包起来的几行是一条消息；进展只照括号里说；`[不回]`。
 - **以前怎么回的**（`memory.sayings`）：回他的那种按他最后一句话找以前聊到差不多、他半小时内接着说下去的几段，最多 `sayPast`（4）段，等 `sayPastWaitMs`（1.5 秒）。用了哪几段记在 `~/dot/her/sayings/used.jsonl`；她在 `~/dot/her/sayings.md` 写「不看 …」「常看 …」决定以后看不看。
 - **表情包**：她挑过的、有名字的、其余，取 12 张，每张给名字、画面（`looks`）、谁发的几次；在单独一行写 `[表情包 sticker:<id>]` 或 `[face:<编号>]`。挑了没有的记 `sticker-unknown`。

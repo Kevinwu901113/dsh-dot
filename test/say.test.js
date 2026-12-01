@@ -17,12 +17,12 @@ test('say: what the call wrote is what goes out — lines, stickers she has, fac
 
 test('say: the one message the call is given — her stickers first, the conversation as it went, what is in her hands, what she knows', () => {
   const text = sayInput({ dialogue: [{ who: 'owner', text: '开机' }, { who: 'her', text: '醒啦\n我在呢' }, { who: 'owner', text: '在干嘛呀' }], stickers: [{ id: '31d44003ce', note: '开心猫' }], facts: ['你手上没有在做的事，这一轮也没有开始做任何事'], about: '刚把余额提醒脚本写好了' });
-  assert.match(text, /^（你的表情包夹里现在有：sticker:31d44003ce 开心猫。要发就单独一行写 \[表情包 sticker:编号\]。QQ 小表情单独一行写 \[face:编号\]：14 微笑[^\n]*）\n\n（你和他在 QQ 上刚才的对话，最后一句是他刚发的）\n他：开机\n你：醒啦 \/ 我在呢\n他：在干嘛呀\n\n（你手上没有在做的事，这一轮也没有开始做任何事）\n（你自己想说的意思：刚把余额提醒脚本写好了）\n（下面写你这次发给他的消息，照你平时跟他说话的样子。[^\n]*不想回就只写 \[不回\]。）$/);
+  assert.match(text, /^（你的表情包夹里现在有：sticker:31d44003ce 开心猫。要发就单独一行写 \[表情包 sticker:编号\]。QQ 小表情单独一行写 \[face:编号\]：14 微笑[^\n]*）\n\n（你和他在 QQ 上刚才的对话，最后一句是他刚发的）\n他：开机\n你：醒啦 \/ 我在呢\n他：在干嘛呀\n\n（你手上没有在做的事，这一轮也没有开始做任何事）\n（你想表达的意思，不是原话：刚把余额提醒脚本写好了）\n（下面写你这次发给他的消息，照你平时跟他说话的样子。[^\n]*不想回就只写 \[不回\]。）$/);
   assert.match(sayInput({ stickers: [], facts: ['x'] }), /^（你的表情包夹现在是空的。/);
-  assert.doesNotMatch(sayInput({ dialogue: [{ who: 'owner', text: '好' }], stickers: [], facts: ['x'] }), /你自己想说的意思/, 'nothing to tell: no such line');
+  assert.doesNotMatch(sayInput({ dialogue: [{ who: 'owner', text: '好' }], stickers: [], facts: ['x'] }), /你想表达的意思/, 'nothing to tell: no such line');
   assert.match(sayInput({ dialogue: [{ who: 'owner', text: '好' }], stickers: [], facts: ['x'], unprompted: true }), /（你和他在 QQ 上最近的对话）[\s\S]*（他这会儿没说话，是你有事要告诉他。/);
   const typed = sayInput({ about: '想说自己就住在 DSH 里', where: '小黑盒一条帖子的评论框，所有人都看得到' });
-  assert.equal(typed, '（你自己想说的意思：想说自己就住在 DSH 里）\n（小黑盒一条帖子的评论框，所有人都看得到。这里发不了表情包。下面只写要打上去的原话；不想写就只写 [不回]。）');
+  assert.equal(typed, '（你想表达的意思，不是原话：想说自己就住在 DSH 里）\n（小黑盒一条帖子的评论框，所有人都看得到。这里发不了表情包。下面只写要打上去的原话；不想写就只写 [不回]。）');
 });
 
 function harness({ replies = [], unread = () => false, checks = /综上所述/ } = {}) {
@@ -69,7 +69,7 @@ test('say to someone else: the clock and the stickers as for him, his words abou
   const text = h.calls[0].text;
   assert.match(text, /^（你的表情包夹里现在有：sticker:31d44003ce 开心猫/);
   assert.doesNotMatch(text, /他：在吗|你和他在 QQ 上/, 'nothing of the chat with him');
-  assert.match(text, /\n（现在 \d{4}-\d\d-\d\d \d\d:\d\d 星期. \S+）\n（你对周末跑团的印象：跑步的群）\n（他交代过这里：这个群里没我允许 \/ 不准说话，被@也不行）\n（你自己想说的意思：有人 @ 你问明天几点集合）\n（这次是说给群「周末跑团」（群号 123456），不是说给他。[^\n]*不想说就只写 \[不回\]。）$/);
+  assert.match(text, /\n（现在 \d{4}-\d\d-\d\d \d\d:\d\d 星期. \S+）\n（你对周末跑团的印象：跑步的群）\n（有人 @ 你问明天几点集合）\n（他交代过这里：这个群里没我允许 \/ 不准说话，被@也不行）\n（这次是说给群「周末跑团」（群号 123456），不是说给他。[^\n]*不想说就只写 \[不回\]。）$/);
   // for him: as before (no target, no said)
   assert.equal(sayInput({ dialogue: [{ who: 'owner', text: '好' }], stickers: [], facts: ['x'], now }), sayInput({ dialogue: [{ who: 'owner', text: '好' }], stickers: [], facts: ['x'], said: [], target: '', now }));
   // again: as it was written — unless what he said there changed since
@@ -278,4 +278,54 @@ test('say: the marks the book\'s sentences stand between are not hers — writte
   assert.deepEqual(parseSaid('【「发短信」没做成。】').lines, ['「发短信」没做成。']);
   assert.deepEqual(parseSaid('好\n〔后天转晴〕').lines, ['好', '后天转晴']);
   assert.deepEqual(parseSaid('【重要】明天开会').lines, ['【重要】明天开会'], 'marks inside a line of hers are hers');
+});
+
+test('12-01: her points are said the way the book\'s sentences are — the report, the figure check, the plain sentences at last; beside a thing just begun they make a report with that fact; with nothing of hers the chat is as it was', async () => {
+  const { reportInput, mustOf, pointsOf, ABOUT_MAX, aboutChars, WITHIN } = await import('../src/dot/say.js');
+  assert.equal(ABOUT_MAX, 50);
+  assert.equal(aboutChars('  记住了，汇报一整条  '), 9);
+  assert.deepEqual(pointsOf([' a ', '', null, 'b']), ['a', 'b']);
+  assert.deepEqual(mustOf(['「查」做完了。', 'x'], ['x', ' y ']), ['「查」做完了。', 'x', 'y'], 'the book first, then hers, the same sentence once');
+  const mk = (replies, recent = [{ who: 'owner', text: '几点集合' }]) => { const calls = [], sent = [], audits = []; const say = createSay({ card: () => '# 卡', call: async (o) => { calls.push(o); return replies.shift() ?? '好'; }, recent: () => recent, stickers: () => [], check: (t) => ({ lines: String(t).split('\n').filter(Boolean), hits: [] }), send: async (o) => { sent.push(o); return { said: o.text.split('\n') }; }, audit: (e, d) => audits.push([e, d]) }); return { say, calls, sent, audits }; };
+  // the figure check holds her points as it holds the book: a time nobody gave is written once more, then the points go as they are
+  const plan = { his: '几点集合', must: [], may: [], underway: false, lead: null, things: [] };
+  const off = mk(['6 点半', '6:30 见']);
+  await off.say.speak({ plan, points: ['集合时间是明早 7:00'] });
+  assert.equal(off.calls.length, 2);
+  assert.equal(off.calls[0].text, reportInput({ his: '几点集合', must: ['集合时间是明早 7:00'], stickers: [] }));
+  assert.deepEqual(off.sent.map((o) => o.text), ['集合时间是明早 7:00']);
+  assert.deepEqual(off.audits.filter(([e]) => e.startsWith('say-unfounded') || e === 'say-plain').map(([e]) => e), ['say-unfounded', 'say-unfounded', 'say-plain']);
+  const ok = mk(['明早七点，7:00']);
+  await ok.say.speak({ plan, points: ['集合时间是明早 7:00'] });
+  assert.deepEqual(ok.sent.map((o) => o.text), ['明早七点，7:00']);
+  // together: the plain sentences too go as one message
+  const plain = mk(['8 点', '9 点']);
+  await plain.say.speak({ plan, points: ['集合 7:00', '东门'], together: true });
+  assert.deepEqual(plain.sent.map((o) => o.text), [`集合 7:00${WITHIN}东门`]);
+  // a thing just begun, and her points: one report with that fact beside it (not her line alone)
+  const lead = mk(['在查了\n先说一句：第一天别乱点']);
+  await lead.say.speak({ plan: { his: '帮我查查', must: [], may: [], underway: true, lead: { opened: true, stopped: false }, things: [] }, points: ['第一天别乱点'] });
+  assert.match(lead.calls[0].text, /（他刚说：帮我查查）\n（另外：他要的另一件事你已经交给自己的手去做了[^\n]*\n（把下面【】里的话[^\n]*\n【第一天别乱点】$/);
+  // nothing of hers: what the chat is given does not change (the same as sayInput with the same lines; no points, no together)
+  const now = new Date(2026, 11, 1, 15, 0).getTime();
+  const chat = createSay({ card: () => '# 卡', call: async (o) => { chat.calls.push(o); return '在'; }, recent: () => [{ who: 'owner', text: '在吗', at: now - 1000 }], stickers: () => [], check: (t) => ({ lines: [t], hits: [] }), send: async (o) => ({ said: [o.text] }), clock: () => now });
+  chat.calls = [];
+  await chat.speak({ facts: ['x'] });
+  await chat.speak({ facts: ['x'], points: [], together: false });
+  await chat.speak({ facts: ['x'], points: ['  '] });
+  assert.equal(chat.calls.length, 3);
+  for (const c of chat.calls) assert.equal(c.text, sayInput({ dialogue: [{ who: 'owner', text: '在吗', at: now - 1000 }], stickers: [], facts: ['x'], now, quietSince: 0 }));
+  // together in a chat: the lines she wrote go as one message
+  const two = mk(['好\n记住了']);
+  const r = await two.say.speak({ facts: ['x'], together: true });
+  assert.deepEqual(two.sent.map((o) => o.text), [`好${WITHIN}记住了`]);
+  assert.deepEqual(r.said, [`好${WITHIN}记住了`]);
+  assert.doesNotMatch(two.calls[0].text, /整段作为一条消息/, 'the chat\'s end is as it was: the voice is told only in a report');
+});
+
+test('12-01: what she is shown of what went out — a message of several lines fenced as one', async () => {
+  const { shown, WITHIN } = await import('../src/dot/say.js');
+  assert.equal(shown('在的'), '在的');
+  assert.equal(shown(`一${WITHIN}二`), '```\n一\n二\n```');
+  assert.equal(shown('一\n二'), '```\n一\n二\n```');
 });
