@@ -195,7 +195,8 @@ export function createVoice(dot) {
     // Her points with nothing of the book's: a report of hers alone, to his words in this turn (say.js speak).
     const plan = booked ?? (pointsOf(points).length ? { his: t?.hisWords ?? '', must: [], may: [], underway: false, lead: null, things: [] } : null);
     // Results from before this turn he has not heard: in front of her when she is simply talking with him and he is there.
-    const untold = !plan && heSpoke(t) ? later : [];
+    // Once each (`shown`): after that it is not put before her voice again, and the book still has it as not heard.
+    const untold = !plan && heSpoke(t) ? later.filter((e) => !e.shown) : [];
     const facts = plan ? [] : factsFor(t, untold);
     audit('say-facts', { facts: (plan ? plan.must : facts).map((f) => f.slice(0, 160)), about: String(about ?? '').slice(0, 160), ...(pointsOf(points).length ? { points: pointsOf(points).map((f) => f.slice(0, 160)) } : {}), ...(plan ? { report: true, may: plan.may.length } : {}), ...(untold.length ? { untold: untold.map((e) => e.id) } : {}), ...(later.length && !untold.length ? { later: later.map((e) => e.id) } : {}) });
     // A question for him that needs the screen (a QR code to scan): it goes with what she says.
@@ -212,8 +213,10 @@ export function createVoice(dot) {
     if (pictureOwed) audit('told-without-picture', { session: sessions.last(), thing: ended?.id, failed: r.failed.map((f) => f.image) });
     if (plan?.things?.length && !r.unsent?.length && !pictureOwed) for (const id of plan.things) dot.ledger.note(id, { told: Date.now() });
     // She had them in front of her with him there and spoke: said or left for now, they are no longer put before her
-    // voice (her conversation still has each result; he can ask).
-    if (untold.length && !r.unsent?.length) for (const e of untold) dot.ledger.note(e.id, { told: Date.now(), toldAs: 'hers-to-raise' });
+    // voice (her conversation still has each result; he can ask). That is `shown`, not `told`: whether her line spoke
+    // of it the code does not know, so the book keeps it as not heard by him (/dot owed) until it is told or he closes
+    // it (until 12-02 this wrote `told`, and a result of his could leave the owed list without having reached him).
+    if (untold.length && !r.unsent?.length) for (const e of untold) dot.ledger.note(e.id, { shown: Date.now() });
     saidNote = saidText(r); // hers to know: shown with whatever reaches her next
     // She wrote to him in a turn that is not on his business: kept as a fact of the day (reachText), with what came of it.
     if (t && !heSpoke(t) && !forHim(t) && !reachedIn.has(t)) { reachedIn.add(t); reaches.push({ at: Date.now() }); saveReaches(); audit('reached-out', { session: sessions.last(), origin: t.by.form ?? (t.by.whose === 'schedule' ? 'schedule' : '') }); }

@@ -5,6 +5,11 @@
 // external: written by someone else than him or her (kept; nothing reads it yet). What has not gone in waits in one
 // list; when it may go in is decided in one place (holdFor). Holds besides: his buffer's and the batch's clocks, whether
 // QQ says he is typing, the last notifications seen (for wait_for), her own thing running, the devices announced ready.
+// His words and what someone wrote are also kept on disk while they wait (`pendingArrivals` in the state file): until
+// 12-02 the list was in memory alone, and what her QQ had brought while she slept went with a restart of dsh — her QQ
+// does not bring a message twice. Kept from the moment it comes to the moment it is handed to her conversation (or
+// dropped); what a restart finds there comes in again by arrive(), once. What had already been handed over is not
+// kept: her conversation has it, and bringing it again would have her do a thing twice.
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { prompt } from '../prompts.js';
 import { head } from '../cut.js';
@@ -15,6 +20,10 @@ import { PHONE_NOTIFICATION_SOURCE, ownerSource, ownerUnread, ownerWords, withIm
 import { addSpend } from '../price.js';
 
 export const SETUP_SOURCE = Object.freeze({ kind: 'dsh-dot', form: 'setup' });
+/** What waits is kept across a restart of dsh under this key of the state file, for these kinds, this long. */
+export const PENDING_KEY = 'pendingArrivals';
+const KEPT_KINDS = ['his', 'person'];
+export const PENDING_KEPT_MS = 12 * 3600_000; // as long as a notification missed while dsh was down still wakes her (phone.js notifyCatchUpMs)
 
 /**
  * @param dot  the plugin's parts (core.js apply): ctx, cfg, audit, logger, im, bump, sessions, things, turns, voice;
@@ -24,9 +33,22 @@ export const SETUP_SOURCE = Object.freeze({ kind: 'dsh-dot', form: 'setup' });
  *     pushesNote, seenNotes, herState, quiet, enqueueTask, nextTask, taskTurnEnded, watchSetup }
  */
 export function createArrive(dot) {
-  const { ctx, cfg, audit, logger, im, bump, sessions, things, turns, voice } = dot;
+  const { ctx, cfg, audit, logger, im, bump, sessions, things, turns, voice, store } = dot;
   const { resolveLive, openConversation, retired } = sessions;
   const waiting = []; // what has not gone in yet, in the order it came
+  // The same, of his words and of someone writing, as it is on disk: { pid, kind, for, at, text, images, thing, external, n }.
+  let kept = (Array.isArray(store?.get(PENDING_KEY)) ? store.get(PENDING_KEY) : []).filter((x) => x && x.pid && KEPT_KINDS.includes(x.kind));
+  let pids = kept.reduce((m, x) => Math.max(m, Number(String(x.pid).slice(1)) || 0), 0);
+  const keep = (e) => {
+    if (!store || !KEPT_KINDS.includes(e.kind) || e.again) return e;
+    const { into, held, batched, whileBusy, ...plain } = e; // what holds it now is this run's, not the next one's
+    void into; void held; void batched; void whileBusy;
+    const k = { ...plain, pid: e.pid ?? `p${++pids}` };
+    kept = [...kept.filter((x) => x.pid !== k.pid), k]; store.set(PENDING_KEY, kept);
+    return { ...e, pid: k.pid };
+  };
+  /** Handed to her conversation, or dropped: no longer kept. */
+  const letGo = (es) => { const gone = new Set(es.map((e) => e.pid).filter(Boolean)); if (!gone.size || !kept.some((x) => gone.has(x.pid))) return; kept = kept.filter((x) => !gone.has(x.pid)); store.set(PENDING_KEY, kept); };
   let frozen = 0;     // her conversation is being handed over (dsh-dot/memory)
   // His buffer closes (`due`) once he has been quiet ownerQuietMs after his last word or his typing, at the latest
   // ownerMaxWaitMs after the first (ownerTypingMaxMs once QQ said he was typing).
@@ -119,7 +141,19 @@ export function createArrive(dot) {
   /** The way in: the arrival waits in the list, and whatever may go in now goes. */
   const arrive = (e) => {
     if (e.kind === 'his' && !e.again) { if (!onTheWay('his').length) his.firstAt = Date.now(); his.typing = false; armHis(); } // he pressed send
-    waiting.push({ at: Date.now(), for: 'her', external: false, ...e }); pump();
+    waiting.push(keep({ at: Date.now(), for: 'her', external: false, ...e })); pump();
+  };
+  /**
+   * What a restart of dsh found waiting (core.js, once her conversation can be reached): it comes in again as it came,
+   * with the time it came then. Older than PENDING_KEPT_MS it is let go unsaid (audited) — an answer to yesterday's
+   * line is not what he is waiting for. His words wake her, as they did.
+   */
+  const restore = (now = Date.now()) => {
+    const found = kept; kept = [];
+    const fresh = found.filter((x) => now - (x.at ?? 0) <= PENDING_KEPT_MS), stale = found.filter((x) => !fresh.includes(x));
+    if (found.length) { store.set(PENDING_KEY, kept); audit('arrivals-restored', { count: fresh.length, kinds: fresh.map((x) => x.kind), ...(stale.length ? { lapsed: stale.length } : {}) }); }
+    for (const x of fresh) { arrive({ ...x, restored: true }); if (x.kind === 'his') dot.sleep?.wakeUp?.('him'); }
+    return fresh.length;
   };
 
   let timer = null, settling = false;
@@ -154,7 +188,7 @@ export function createArrive(dot) {
     if (words.length || persons.length) {
       const pkgs = [...new Set([...words, ...persons].map((e) => e.n.pkg))];
       const controller = ctx.get('sessionController');
-      if (!controller) audit('notification-dropped', { pkgs, why: 'no sessionController' });
+      if (!controller) { letGo([...words, ...persons]); audit('notification-dropped', { pkgs, why: 'no sessionController' }); }
       else {
         going = going.then(async () => {
           // No conversation yet (first run, or after a reset): his words open one. Anything else has nowhere to go.
@@ -177,7 +211,8 @@ export function createArrive(dot) {
           found.agent.followup(createUserMessage({ content: contentFor(wakeText(items, { whileBusy, cards }) + noted, items), source: answer ? { ...PHONE_NOTIFICATION_SOURCE, thing: answer.answers, ...(answer.forHim ? { for: 'him' } : {}) } : PHONE_NOTIFICATION_SOURCE }));
           bump('woke', 1);
           audit('notification-woke', { session: id, count: items.length, pkgs: [...new Set(items.map((n) => n.pkg))], whileBusy, sinceSeenMs: Date.now() - Date.parse(items[0].at), sincePostedMs: items[0].postedAt ? Date.now() - items[0].postedAt : undefined });
-        }).catch((err) => { logger.warn(`wake for notification failed: ${err.message}`); audit('notification-dropped', { pkgs, why: err.message }); });
+        }).catch((err) => { logger.warn(`wake for notification failed: ${err.message}`); audit('notification-dropped', { pkgs, why: err.message }); })
+          .finally(() => letGo([...words, ...persons])); // handed over or dropped, as this run decided: either way not the next run's
       }
     }
     // The rest goes in its own way (`into`), into her conversation as it is then; what it does (a screenshot) holds up nothing.
@@ -234,7 +269,8 @@ export function createArrive(dot) {
         if (typeof agent.send === 'function') agent.send(message, 'next-turn', true); else agent.followup(message);
       } else if (via === 'steer') agent.steer(message); else if (via === 'send') agent.send(message, 'next-step', true); else agent.followup(message);
     } catch (err) { logger.warn(`${via} failed (${err.message}); followup instead`); for (const s of sent) if (es.includes(s.e)) s.turn = null; agent.followup(message); }
-    audit('owner-message', { session: id, count: items.length, whileBusy: busy, via }); bump('owner', items.length);
+    letGo(es);
+    audit('owner-message', { session: id, count: items.length, whileBusy: busy, via, ...(es.some((e) => e.restored) ? { restored: es.filter((e) => e.restored).length } : {}) }); bump('owner', items.length);
     turns.owe(id);
   };
   // The pictures in what wakes her (dsh-dot/qq saved them in the attachment store): image blocks in the
@@ -470,7 +506,7 @@ export function createArrive(dot) {
   };
   const watchSetup = (device, label, waits) => { let wasWaiting = false; return (s) => { if (waits(s)) wasWaiting = true; else if (wasWaiting && s.state === 'ready') announceReady(device, label); }; };
   return {
-    arrive, wake, qqMessage, ownerTypingNow, flushOwner,
+    arrive, restore, wake, qqMessage, ownerTypingNow, flushOwner,
     /** His messages waiting in his buffer (or for her bubbles to be out). */
     ownerPending: () => onTheWay('his').length,
     hisUnread, freeze, turnStarted, turnEnded, overflowed, comingAgain, movedOn, notMoved, note, pushesNote, hisGroupLines,

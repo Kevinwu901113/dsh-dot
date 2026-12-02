@@ -9,6 +9,8 @@
 //             shot?: path of the screen as it was at the end, back?: when its end was put in front of her,
 //             met?: the start of the first turn of hers that had its end in front of her (its own turn: voice.js),
 //             told?: when he was told how it ended (what the voice said of it reached him),
+//             shown?: when an end he had not heard was put before her voice with him there, once (voice.js): hers to
+//                     raise — it is not `told`, and stays owed until it is told or he closes it,
 //             closed?: { at, why } — no longer owed, for a reason other than the ones below (an entry from before the
 //             book kept owed things apart, 0.25.3) }
 // The book is two things kept in one list: what is still owed (openOf: under way; an end of his he has not heard; a

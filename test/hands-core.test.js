@@ -335,6 +335,10 @@ test('a turn he is in that ends is answered by the voice, from the book and her 
   h.replies.push('睡吧');
   h.emit('s1', 'turn/end', { turn: 18, reason: { kind: 'completed' } }); await tick(30);
   assert.doesNotMatch(last(), /还没听到/, 'she had it in front of her once with him there: not put before her voice again');
+  // put before her is not heard by him: the book still owes it (12-02: it was written `told` and left /dot owed unsaid)
+  const owed = await h.command('owed');
+  assert.match(JSON.stringify(owed), /给她看过，没照着说/, 'still owed, marked as shown to her');
+  assert.equal(h.audit.filter((e) => e.event === 'say-facts' && e.untold?.length).length, 1, 'shown to her voice once');
   h.stop();
 });
 

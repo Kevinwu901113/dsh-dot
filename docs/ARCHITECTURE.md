@@ -37,6 +37,7 @@ dot 是一个在自己手机上过日子的角色：有自己的手机、账号�
 ## 什么叫醒她，从哪进来
 
 - **一个入口**：进她对话的一切都是 `arrive({ kind, for, … })`（`dot/arrive.js`）。`kind`：`his`（他的话）、`person`（有人写来：通知、QQ 消息、一件事在等的回复）、`push`（App 自己的推送，不单独进，跟着下一次）、`hands`（手回来）、`setup`（设备装好）、`own`（自己的时间）、`note`（插件留的一句，不叫醒）。
+- **等着的落盘**：他的话和有人写来的，从到达到交进她的对话（或被丢掉）这一段记在状态文件的 `pendingArrivals` 里；dsh 重启 20 秒后把还在的再经 `arrive()` 送一次（`arrive.restore`，审计 `arrivals-restored`），超过 12 小时的不送。已经交进对话的不记、不重送。推送、手的结果、插件留的话不记（手的结果有事情簿）。
 - **能不能进只由 `holdFor` 一处说**：他的话等缓冲关（`ownerQuietMs` 1500 / `ownerMaxWaitMs` 6000 / `ownerTypingMaxMs` 15000）、气泡发完、交接完；她睡着和一轮在跑都不挡（他叫得醒她，跑着的一轮 steer 进去）。有人写来的等她醒、等合批（`notifyBatchMs`）、等交接、等她这一轮结束。自己的时间等她醒、等她什么都不在做（`quiet()`）。其余只等交接。
 - **通知**：有人发来的才叫醒她（认得出发信人，或 App 标成消息 / 来电）；App 自己的推送留最近 `pushesKept`（12）条。QQ 连着时手机 QQ 的通知不进。
 - **一轮是谁的**（`dot/turns.js`）：一个字段 `by`（`whose` him / her / schedule，`where` qq / desk，`form`，`thing`），只由 `turns.js` 按进这一轮的东西写，别处只用 `heSpoke`、`forHim`、`overQq`、`atHisWindow` 读。
@@ -57,10 +58,10 @@ dot 是一个在自己手机上过日子的角色：有自己的手机、账号�
 
 ## 两本账
 
-**事情簿**（`dot/ledger.js`，只由代码写）。一件事一条：`id`、`asker`（him / her）、`device`、`task`、`state`（running / ended）、`outcome`（done / stopped / failed / timeout / stuck）、`by`（him / her / code）、`cause`（restart、no-session、interrupted、broke-off、no-result、timeout、stopped、command、over-cap、not-reached、same-error、he-spoke 等）、`error`、`summary`、`detail`、`name`、`question`、`ask { for, kind, subject, tier, what, screen }`、`steps`、`tokens`、`units`、`yuan`、`awaiting`、`back`（结局送到她面前的时刻）、`told`（他真听到的时刻：「说」那次的话里有它且整段送到了）、`closed`。
+**事情簿**（`dot/ledger.js`，只由代码写）。一件事一条：`id`、`asker`（him / her）、`device`、`task`、`state`（running / ended）、`outcome`（done / stopped / failed / timeout / stuck）、`by`（him / her / code）、`cause`（restart、no-session、interrupted、broke-off、no-result、timeout、stopped、command、over-cap、not-reached、same-error、he-spoke 等）、`error`、`summary`、`detail`、`name`、`question`、`ask { for, kind, subject, tier, what, screen }`、`steps`、`tokens`、`units`、`yuan`、`awaiting`、`back`（结局送到她面前的时刻）、`told`（他真听到的时刻：「说」那次的话里有它且整段送到了）、`shown`（没说成的旧结果摆到她面前的那一次；不算他听到）、`closed`。
 - **还欠着的**（`openOf`）：在做的；他的事结束了他还没听到的（`owedToHim`）；问他的还没答的（他下一句话读过就算答了：`askSettled`）；在等别人回的。不因条数或时间被挤掉，了结才离开。其余是历史，留最新 100 件。
 - 她每轮那几行（`things.thingsLines`，最多 `THINGS_LINES_MAX` 8 行）、「说」拿到的事实、面板，都从这里读。`/dot owed` 列欠他的，`/dot close <id> [原因]` 由他关掉。重启时没结束的一律记 `failed`（`restart`），告诉她一次。
-- **欠他的结果什么时候说**：在它自己的那一轮——第一个拿到这个结果的那一轮（`met`，那一轮开始时记下，`turns.js`），照事情簿说、必须说到。那一轮断了（余额用完、重启）没说成的，不塞进他下一句不相干的话里：她只是在和他说话时，作为一行事实摆在她面前（`dot.say.fact.untold`），提不提是她的；摆过一次、她开过口，就不再摆（`told`，`toldAs: hers-to-raise`）。等着他的——要他点头的一步、问他的话、别人欠的回复——只要还开着就一直说。对他说的句子里，事情的名字用手收尾时给的短名（`things.whatOf`），没有才用她交代手的第一句。
+- **欠他的结果什么时候说**：在它自己的那一轮——第一个拿到这个结果的那一轮（`met`，那一轮开始时记下，`turns.js`），照事情簿说、必须说到。那一轮断了（余额用完、重启）没说成的，不塞进他下一句不相干的话里：她只是在和他说话时，作为一行事实摆在她面前（`dot.say.fact.untold`），提不提是她的；摆过一次、她开过口，就不再摆，她每轮那几行里也不再列（`shown`）；这不算他听到了：事情簿上它还欠着，`/dot owed` 里标「给她看过，没照着说」，她后来照着说到了、或他 `/dot close` 才了结。等着他的——要他点头的一步、问他的话、别人欠的回复——只要还开着就一直说。对他说的句子里，事情的名字用手收尾时给的短名（`things.whatOf`），没有才用她交代手的第一句。
 
 **手艺簿**（`dot/howto.js`，`~/dot/her/howto/`）。地方是手机本身、每个 App、电脑。一件事结束按地方各记一行进 `_log.jsonl`（步数、错、事情簿的结局、用时、花费、占这件事的几成）；做成的一次记下走通的路（`route`），同一件事最短的那条是捷径。值得学的地方（有错、没做成、步数明显多于平常且 ≥ `howtoMinSteps`）由一次小调用重写 `<地方>.md`（≤ `howtoMaxChars`）。一件事里第一次到某地方，有笔记才给手（`dot.howto.given`）。她睡着时核对一遍（`dot/nightcheck.js`，`dot.nightcheck`）：去掉教训里的原因推测、去掉和后来在册记录对不上的，改前原样在 `_nightcheck.json`。**手艺簿和夜间核对留不留没定**，等有 / 无对照的结果。 每一行记着这件事在这个地方有没有拿到笔记和捷径（`notes` / `shortcut`：given、none、review、withheld）。有 / 无对照：`dot.howtoTrial`（默认关）开着时，到了有笔记的地方给不给由事情 id 的一个哈希位定，`/dot howto trial` 按两边列件数、做到几成、步数、错、用时、花费的中位数，一边不到 10 件就写明还分不出。
 

@@ -327,6 +327,57 @@ test('with memory: the people in a QQ message are touched and their card rides a
   stop(h);
 });
 
+test('what waits to go in is kept on disk until it is handed to her conversation; a restart brings it in again, once; old ones lapse; what was handed over is not brought again', async () => {
+  const h = harness();
+  const followups = [];
+  let onMessage;
+  const mk = (list) => ({ sessionController: { resolveAgent: async (id) => ({ agent: { session: { id }, followup: (m) => list.push({ id, m }) } }) }, dshQq: { connected: true, onMessage: (fn) => { onMessage = fn; return () => {}; } } });
+  const services = mk(followups);
+  h.ctx.get = ((orig) => (name) => services[name] ?? orig(name))(h.ctx.get);
+  h.ctx.provide = (n, v) => { services[n] = v; };
+  apply(h.ctx, h.config);
+  const file = join(process.env.DSH_HOME, 'dsh-dot-state.json'), pending = (f = file) => JSON.parse(readFileSync(f, 'utf8')).pendingArrivals ?? [];
+  h.emit(h.home, 'turn/start', { turn: 1 }); h.emit(h.home, 'turn/end', { turn: 1, reason: 'completed' });
+  // handed over at once: kept only for the moment it waits
+  onMessage({ kind: 'private', userId: '42', who: '阿满', text: '在吗', at: new Date().toISOString(), messageId: 7 });
+  assert.equal(pending().length, 1, 'on disk as soon as it comes');
+  await wait(40);
+  assert.equal(followups.length, 1);
+  assert.deepEqual(pending(), [], 'let go once her conversation has it');
+  // held (a handoff under way), then dsh stops: both his words and someone's are on disk
+  services.dshDot.freeze();
+  onMessage({ kind: 'private', userId: '42', who: '阿满', text: '明天来吗', at: new Date().toISOString(), messageId: 8 });
+  onMessage({ kind: 'private', userId: '1', who: 'Kevin', text: '帮我看下快递', fromOwner: true, at: new Date().toISOString(), messageId: 9 });
+  await wait(60);
+  assert.equal(followups.length, 1, 'held');
+  assert.deepEqual(pending().map((x) => [x.kind, x.n.text]), [['person', '明天来吗'], ['his', '帮我看下快递']]);
+  assert.ok(pending().every((x) => !('into' in x) && !('held' in x) && !('batched' in x)), 'only what came, not what held it');
+  const left = pending();
+  stop(h);
+  // the next run: nothing comes by itself before restore; then each comes once, with the time it came
+  const old = { ...left[0], pid: 'p99', at: Date.now() - 13 * 3600_000, n: { ...left[0].n, text: '前天的' } };
+  const h2 = harness({ state: { pendingArrivals: [...left, old] } });
+  const again = [], file2 = join(process.env.DSH_HOME, 'dsh-dot-state.json');
+  const services2 = mk(again);
+  h2.ctx.get = ((orig) => (name) => services2[name] ?? orig(name))(h2.ctx.get);
+  h2.ctx.provide = (n, v) => { services2[n] = v; };
+  apply(h2.ctx, h2.config);
+  await wait(40);
+  assert.equal(again.length, 0);
+  assert.equal(services2.dshDot.restoreArrivals(), 2, 'the two that are not too old');
+  await wait(80);
+  const texts = again.map((f) => f.m.content[0].text).join('\n');
+  assert.match(texts, /帮我看下快递/); assert.match(texts, /明天来吗/);
+  assert.doesNotMatch(texts, /前天的/, 'older than the window: let go unsaid');
+  assert.equal(again.length, 2);
+  assert.deepEqual(pending(file2), [], 'handed over: not kept');
+  assert.ok(h2.audit.some((e) => e.event === 'arrivals-restored' && e.count === 2 && e.lapsed === 1));
+  assert.equal(services2.dshDot.restoreArrivals(), 0, 'nothing comes twice');
+  await wait(40);
+  assert.equal(again.length, 2);
+  stop(h2);
+});
+
 test('object cards: in a group his number is him (marked, not flagged, counted on his card); a newcomer under his name is flagged and counted on a card of its own; two speakers in one batch keep their own lines; the group gets a card', async () => {
   const h = harness();
   const followups = [], items = [];

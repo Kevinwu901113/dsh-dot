@@ -93,6 +93,7 @@ export function createThings(dot) {
       // he said yes and the thing was taken up, or he said no or something else — either way it is not "stuck" now.
       else if (e.outcome === 'stuck' && e.ask?.for === 'him' && e.askSettled) continue;
       else if (e.outcome === 'stuck') lines.push(prompt('dot.things.stuck', { what: title(e.task), question: e.question ?? '' }).trim());
+      else if (untold.has(e.id) && e.shown) continue; // put before her once with him there (voice.js): hers to raise, not said again each turn
       else if (untold.has(e.id)) lines.push(prompt('dot.things.untold', { what: title(e.task), how: voiceHow(e) || prompt('dot.things.untold.done').trim(), summary: e.summary ? prompt('dot.plain.summary', { summary: e.summary }).trim() : '' }).trim());
     }
     for (const e of awaited(now)) lines.push(prompt('dot.things.awaiting', { what: title(e.task), from: e.awaiting.from, since: ago(e.awaiting.since, now) || '刚' }).trim());

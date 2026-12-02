@@ -353,6 +353,8 @@ export function apply(ctx, config = {}) {
   hw.makeHands();
   // A thing a restart cut off is told to her once, when her conversation can be reached.
   ctx.effect(hw.restartCut, 'dsh-dot: what a restart cut off');
+  // What was waiting to go in when dsh stopped (arrive.js pendingArrivals) comes in again, once her conversation can be reached (as restartCut: 20 s).
+  ctx.effect(() => { const t = setTimeout(() => arrive.restore(), 20000); t.unref?.(); return () => clearTimeout(t); }, 'dsh-dot: what waited through a restart');
   ctx.inject(['tools'], (scope) => tools.register(scope));
   ctx.inject(['systemPrompt'], (scope) => {
     scope.effect(() => scope.systemPrompt.section({ name: 'dot:hands', order: 59, text: (c) => (dot.hands?.isHands(c.agent?.session?.id, c.agent?.session?.header?.cwd) ? prompt('dot.hands.system') : '') }), 'dsh-dot: hands section');
@@ -411,7 +413,7 @@ export function apply(ctx, config = {}) {
       // His stop is a command, not a message she gets round to: what is in her hands ends now, and she is told it was him.
       // Everything in her hands stops, in every place: what was under way is named.
       stop: () => { const d = dot.hands?.things?.() ?? []; return dot.hands?.stop({ by: 'him', cause: 'command' }) ? `停下了：${d.map((t) => t.task ?? '').join('、')}` : '她手上现在没有事'; },
-      owed: () => { const l = dot.ledger.owed(); return l.length ? l.map((e) => `${e.id} ${e.asker === 'him' ? '他要的' : '她自己的'} · ${e.state === 'ended' ? e.outcome : '在做'} · ${String(e.task ?? '').replace(/^（[^）]*）/, '').split(/[。\n]/)[0].slice(0, 50)}`).join('\n') + '\n（/dot close <id> [原因]：不再算欠他的）' : '没有欠他的事'; },
+      owed: () => { const l = dot.ledger.owed(); return l.length ? l.map((e) => `${e.id} ${e.asker === 'him' ? '他要的' : '她自己的'} · ${e.state === 'ended' ? e.outcome : '在做'}${e.shown && !e.told ? ' · 给她看过，没照着说' : ''} · ${String(e.task ?? '').replace(/^（[^）]*）/, '').split(/[。\n]/)[0].slice(0, 50)}`).join('\n') + '\n（/dot close <id> [原因]：不再算欠他的）' : '没有欠他的事'; },
       close: (id, why) => { const e = dot.ledger.get(id); if (!e) return `没有 ${id}`; if (e.state !== 'ended') return `${id} 还在做：先 /dot stop`; dot.ledger.close(id, why || '他说不用了'); audit('owed-closed', { thing: id, by: 'him' }); return `${id} 不再算欠他的`; },
       memory: () => ctx.get('dotMemory'), howto, checkup, prompts, status: status.statusText, nightcheck, voicetest: status.voicetest, replay: status.replay,
     })), 'dsh-dot: /dot command');
@@ -494,6 +496,8 @@ export function apply(ctx, config = {}) {
     llmGate: () => llmGate?.status() ?? null,
     /** Hold deliveries to her conversation (a handoff is moving it); the returned function releases them to the new one. */
     freeze: () => arrive.freeze(),
+    /** What waited to go in when dsh last stopped comes in again now (arrive.js restore; done by itself 20 s after start). → how many */
+    restoreArrivals: () => arrive.restore(),
   });
 
   // The panel: `/dsh-dot/` on dsh's own web server (the "dot" sidebar tab is an iframe of it).
