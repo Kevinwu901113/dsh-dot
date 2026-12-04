@@ -8,7 +8,6 @@
 //   the one way in — QQ messages, batched per place (channel.js), go in as one user message: a turn of their own,
 //     or, while she is in a turn, into it at its next step (the host's steering).
 //   the one way out — her `send` tool. What she writes besides tool calls is hers alone: nothing here reads it.
-//     What did not go because QQ was not connected, she is told about when it connects again (channel.js).
 //   her tools — send, stickers (her QQ sticker collection, read only), ask (dot/ask.js as it is, when dot.ask is set) and the host's read / write / edit, kept to
 //     her own folder: registered on her agent alone (agent.ctx), everything global hidden from it and refused.
 //   /dot — status and the probe (probe.js), which says what the host really did, for step 0.
@@ -144,7 +143,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     const message = createUserMessage({ content, source: { ...MESSAGE_SOURCE, place } });
     if (agent.status === 'running' && typeof agent.steer === 'function') agent.steer(message); else agent.followup(message);
   }
-  const channel = createChannel({ qq: () => ctx.get('dshQq'), into, origin: () => origin, store: () => ctx.get('attachments'), quietMs: deps.quietMs ?? QUIET_MS, maxMs: deps.maxMs ?? MAX_MS, ...(deps.sleep ? { sleep: deps.sleep } : {}), missed: { get: () => store.get('missed') ?? [], set: (v) => store.set('missed', v) }, audit, logger });
+  const channel = createChannel({ qq: () => ctx.get('dshQq'), into, origin: () => origin, store: () => ctx.get('attachments'), quietMs: deps.quietMs ?? QUIET_MS, maxMs: deps.maxMs ?? MAX_MS, ...(deps.sleep ? { sleep: deps.sleep } : {}), audit, logger });
 
   // ── her tools ──
   const sendTool = {
@@ -287,11 +286,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   }, { global: true });
   { const a = sessionId ? ctx.get('agents')?.get?.(sessionId) : null; if (a) setup(a); }
 
-  ctx.inject(['dshQq'], (c) => {
-    c.effect(() => c.dshQq.onMessage?.(channel.heard) ?? (() => {}), 'dsh-dot/trunk: qq messages');
-    // QQ back after sends of hers did not go: she is told (channel.status); nothing is sent again by itself.
-    c.effect(() => c.dshQq.onStatus?.(channel.status) ?? (() => {}), 'dsh-dot/trunk: qq connected again');
-  });
+  ctx.inject(['dshQq'], (c) => c.effect(() => c.dshQq.onMessage?.(channel.heard) ?? (() => {}), 'dsh-dot/trunk: qq messages'));
   ctx.effect(() => () => channel.stop(), 'dsh-dot/trunk: batches waiting');
   ctx.provide?.('dshDotTrunk', { home, session: () => sessionId, hers: (id, cwd) => Boolean(id) && (id === sessionId || (making > 0 && cwd === herDir)), send: (args) => channel.send(args) });
 
@@ -304,7 +299,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       `预设：${snap.preset.sessionHeader ?? snap.preset.answered ?? '还不知道'}（要的是 ${TRUNK_PRESET}${snap.preset.accepted === false ? `，被拒：${snap.preset.why}` : ''}）`,
       `工具：${snap.request.tools ? `${snap.request.tools.join(', ')}（她最近一次请求里列的）` : `${[...allowed].join(', ')}（插件给的；她的请求里实际列了什么，等一次请求后再看）`}`,
       `系统提示：${sys.length} 字（人设卡 ${sys.includes('\n\n') ? '在' : '不在'}，记忆文件 ${memory.trim() ? `${memory.length} 字` : '空'}：${memoryFile}）`,
-      `QQ：${q?.connected ? `连着，主人 ${q.owner || '没设'}` : '没连上'} · 来处：${origin || '还没有'} · 等着送进去的：${JSON.stringify(channel.pending())} · 没连上时没发出去、还没告诉她的：${channel.missed().length}`,
+      `QQ：${q?.connected ? `连着，主人 ${q.owner || '没设'}` : '没连上'} · 来处：${origin || '还没有'} · 等着送进去的：${JSON.stringify(channel.pending())}`,
       `降级：${snap.degraded.length ? snap.degraded.map((d) => `${d.what}（${d.why}）`).join('；') : '没有'}`,
       `探针：/dot trunk probe（${join(dshHome(), PROBE_FILE)}）`,
     ].join('\n');

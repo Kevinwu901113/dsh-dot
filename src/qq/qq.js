@@ -607,16 +607,7 @@ export function apply(ctx, config = {}, deps = {}) {
   /** Is this number his? In a group as in a private chat: the number is what is checked, never a name. */
   qq.isOwner = (userId) => Boolean(qq.owner) && String(userId ?? '') === String(qq.owner);
   qq.status = () => ({ state: qq.state, connected: qq.connected, qq: qq.qq, owner: qq.owner, selfId: qq.selfId, error: qq.error, wsPort: cfg.wsPort, backend: cfg.backend });
-  // Whoever wants to know when her QQ's state changes (the new trunk: to tell her QQ is back): qq.onStatus(fn) → off.
-  const statusListeners = new Set();
-  qq.onStatus = (fn) => { statusListeners.add(fn); return () => statusListeners.delete(fn); };
-  const setState = (state, error) => {
-    if (qq.state !== state || qq.error !== error) {
-      qq.state = state; qq.error = error; audit({ kind: 'status', state, error });
-      for (const fn of statusListeners) { try { fn(qq.status()); } catch (err) { logger.warn(`qq status listener: ${err.message}`); } }
-    }
-    if (state === 'connected') void mountMcp();
-  };
+  const setState = (state, error) => { if (qq.state !== state || qq.error !== error) { qq.state = state; qq.error = error; audit({ kind: 'status', state, error }); } if (state === 'connected') void mountMcp(); };
   // ---- SnowLuma's MCP server (backend snowluma): her 219 OneBot actions as mcp__dot-qq__* ----
   let mcpFork = null;
   async function mountMcp() {

@@ -13,8 +13,8 @@ import { apply as applyInterlude } from '../src/interlude/core.js';
 import { apply as applyQq } from '../src/qq/qq.js';
 import { newTrunk } from '../src/settings.js';
 import { applyTrunk, TRUNK_PRESET, TRUNK_SECTION, PROBE_FILE } from '../src/trunk/index.js';
-import { createChannel, placeKey, NOT_CONNECTED } from '../src/trunk/channel.js';
-import { gapMs, messageText, reconnectedText, sendProblem, stickerLine, systemText, MESSAGE_SOURCE } from '../src/trunk/text.js';
+import { createChannel, placeKey } from '../src/trunk/channel.js';
+import { gapMs, messageText, sendProblem, stickerLine, systemText, MESSAGE_SOURCE } from '../src/trunk/text.js';
 import { createStickers } from '../src/qq/stickers.js';
 
 const HIM = '987654321';
@@ -27,9 +27,6 @@ function fakeQq() {
   return {
     sent, connected: true, owner: HIM, selfId: '10001', imageSeeMax: 4,
     onMessage(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    statusListeners: new Set(),
-    onStatus(fn) { this.statusListeners.add(fn); return () => this.statusListeners.delete(fn); },
-    setConnected(v) { this.connected = v; for (const fn of this.statusListeners) fn({ state: v ? 'connected' : 'reconnecting', connected: v }); },
     emit(m) { for (const fn of listeners) fn(m); },
     isOwner: (u) => String(u) === HIM,
     gateFor: ({ to }) => (to === 'group:555' ? 'dsh-dot/qq: message to group:555, who has not written to her recently: …' : null),
@@ -503,105 +500,5 @@ test('qq: stickerList gives the day each was kept, stickerBytes reads one (by id
     assert.equal(ctx.dshQq.stickerBytes('sticker:AB12CD34EF').toString('hex'), '89504e470d0a1a0a');
     assert.equal(ctx.dshQq.stickerBytes('0000000000'), null);
     assert.equal(ctx.dshQq.stickerBytes('../x'), null);
-  } finally { effects.forEach((d) => typeof d === 'function' && d()); }
-});
-
-test('trunk reconnect: a send refused because QQ is not connected is written down (once per place and words); when QQ connects again she is told, as the system, what did not go — nothing is sent by itself', async () => {
-  const qq = fakeQq(), told = [];
-  const ch = createChannel({ qq: () => qq, into: async (place, content, text) => { told.push({ place, content, text }); }, origin: () => `user:${HIM}`, sleep: async () => {} });
-  ch.status({ state: 'connected', connected: true });
-  await settle(); await settle();
-  assert.equal(told.length, 0, 'nothing written down: nothing said');
-  qq.connected = false;
-  for (let i = 0; i < 3; i++) {
-    const r = await ch.send({ bubbles: ['刚看到', '那家粉店关门了'] });
-    assert.equal(r.status, 'refused'); assert.equal(r.why, NOT_CONNECTED);
-  }
-  await ch.send({ sticker: 'ab12cd34ef' });
-  assert.equal(ch.missed().length, 2, 'the same words tried three times are one');
-  assert.deepEqual(ch.missed()[1].pictures, ['sticker:ab12cd34ef']);
-  assert.equal(qq.sent.length, 0);
-  ch.status({ state: 'reconnecting', connected: false });
-  await settle(); await settle();
-  assert.equal(told.length, 0, 'not connected yet');
-  qq.connected = true;
-  ch.status({ state: 'connected', connected: true });
-  ch.status({ state: 'connected', connected: true });
-  await settle(); await settle(); await settle();
-  assert.equal(told.length, 1, 'told once');
-  assert.equal(told[0].place, `user:${HIM}`);
-  const lines = told[0].text.split('\n');
-  assert.match(lines[0], /^\[\d\d-\d\d \d\d:\d\d\] 系统（这不是谁发来的消息）$/);
-  assert.equal(lines[1], 'QQ 连上了。刚才没连上的时候，这些没发出去：');
-  assert.match(lines[2], new RegExp(`^- \\d\\d:\\d\\d 发给 user:${HIM}：「刚看到」「那家粉店关门了」$`));
-  assert.match(lines[3], new RegExp(`^- \\d\\d:\\d\\d 发给 user:${HIM}：\\[表情包 sticker:ab12cd34ef\\]$`));
-  assert.equal(lines[4], '现在发不发、怎么说，你自己定。');
-  assert.equal(qq.sent.length, 0, 'nothing resent by itself');
-  assert.equal(ch.missed().length, 0);
-  ch.status({ state: 'connected', connected: true });
-  await settle(); await settle();
-  assert.equal(told.length, 1);
-  ch.stop();
-});
-
-test('trunk reconnect: the connection drops in the middle of a send — what went is said, the rest is written down; telling her failed keeps it for next time', async () => {
-  const qq = fakeQq();
-  let fail = true;
-  const tries = [];
-  qq.send = async (to, text) => { if (qq.sent.length) { qq.connected = false; throw new Error('QQ is not connected'); } qq.sent.push({ to, text }); return { sent: 1 }; };
-  const ch = createChannel({ qq: () => qq, into: async (p, c, text) => { tries.push(text); if (fail) throw new Error('no sessionController'); }, origin: () => `user:${HIM}`, sleep: async () => {} });
-  const r = await ch.send({ bubbles: ['一', '二', '三'] });
-  assert.equal(r.sent, 1); assert.equal(r.failed, NOT_CONNECTED); assert.deepEqual(r.unsent, ['二', '三']);
-  assert.match(reconnectedText(ch.missed()), /「二」「三」/);
-  qq.connected = true;
-  ch.status({ state: 'connected', connected: true });
-  await settle(); await settle(); await settle();
-  assert.equal(tries.length, 1); assert.equal(ch.missed().length, 1, 'not told: still written down');
-  fail = false;
-  ch.status({ state: 'connected', connected: true });
-  await settle(); await settle(); await settle();
-  assert.equal(tries.length, 2); assert.equal(ch.missed().length, 0);
-  ch.stop();
-});
-
-test('trunk reconnect wiring: what did not go is kept in dsh-dot-trunk.json, and QQ\'s onStatus brings the message into her conversation', async () => {
-  const h = host();
-  bootNew(h);
-  h.qq.emit(msg({ text: '在吗' }));
-  await new Promise((r) => setTimeout(r, 40));
-  const a = her(h), send = a.ctx.tools.registered[0];
-  h.qq.setConnected(false);
-  const r = await send.execute({ bubbles: ['在'] });
-  assert.equal(send.output.render({}, r)[0].text, '没发出去：QQ 没连上，连上了会告诉你');
-  assert.equal(JSON.parse(readFileSync(join(h.dsh, 'dsh-dot-trunk.json'), 'utf8')).missed.length, 1);
-  assert.match((await h.cmd().handler({ rawInput: '' })).text, /没连上时没发出去、还没告诉她的：1/);
-  h.qq.setConnected(true);
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(a.followed.length, 2);
-  assert.match(a.followed[1].content[0].text, /系统（这不是谁发来的消息）\nQQ 连上了。[\s\S]*「在」/);
-  assert.equal(a.followed[1].source.kind, MESSAGE_SOURCE.kind);
-  assert.deepEqual(JSON.parse(readFileSync(join(h.dsh, 'dsh-dot-trunk.json'), 'utf8')).missed, []);
-  h.stop();
-});
-
-test('qq: onStatus hears every change of state — connected, and reconnecting when the socket closes', async () => {
-  process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'dsh-'));
-  let onReady;
-  const effects = [];
-  const computer = { port: 18080, authHeaders: () => ({}), keyHeader: 'K', backend: { rootShell: async () => '' }, ready: new Promise((r) => { onReady = r; }) };
-  const ctx = {
-    logger: () => ({ debug() {}, info() {}, warn() {}, error() {} }), effect(fn) { effects.push(fn()); }, on() {}, provide(n, v) { ctx[n] = v; },
-    inject(deps, fn) { if (deps.every((d) => ctx.get(d))) fn({ ...ctx, ...Object.fromEntries(deps.map((d) => [d, ctx.get(d)])) }); },
-    get: (n) => ({ dshComputer: computer }[n]),
-  };
-  applyQq(ctx, { qq: '10001', owner: HIM, typingMsPerChar: 0, reconnectMs: 60000 }, { WebSocket: FakeSocket, rootShell: async (s) => (s.includes('test -x') ? 'yes\n' : '') });
-  try {
-    const seen = [];
-    const off = ctx.dshQq.onStatus((st) => seen.push([st.state, st.connected]));
-    onReady(); await new Promise((r) => setTimeout(r, 30));
-    FakeSocket.last.emit('message', JSON.stringify({ post_type: 'meta_event', meta_event_type: 'lifecycle', sub_type: 'connect', self_id: 10001 }));
-    FakeSocket.last.emit('close');
-    assert.deepEqual(seen.filter(([s]) => s === 'connected' || s === 'reconnecting'), [['connected', true], ['reconnecting', false]]);
-    off();
   } finally { effects.forEach((d) => typeof d === 'function' && d()); }
 });
