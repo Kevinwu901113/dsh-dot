@@ -12,11 +12,6 @@ import { gapMs, markOf, messageText, placeOf, reconnectedText, sendProblem, with
 export const NOT_CONNECTED = 'QQ 没连上，连上了会告诉你';
 const memoryList = () => { let v = []; return { get: () => v, set: (x) => { v = x; } }; };
 
-/** How many of the pictures she was shown are kept by their link, for ask (the newest). */
-export const PICTURES_KEPT = 50;
-/** A picture's link out of what she may write for it: the link itself, or the `[图片 …]` it stands in. '' when none. */
-export const pictureKey = (s) => /https?:\/\/[^\s\]]+/i.exec(String(s ?? ''))?.[0] ?? '';
-
 /** "owner" / a bare number / "user:<n>" / "group:<n>" → the place key a message from there would have. */
 export function placeKey(to, owner) {
   const s = String(to ?? '').trim();
@@ -39,7 +34,6 @@ export const MISSED_MAX = 10;
 export function createChannel({ qq, into, origin, store = () => undefined, quietMs = 2000, maxMs = 8000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), audit = () => {}, logger = {}, missed = memoryList() }) {
   const batches = new Map(); // place → { items, first, timer }
   const heardAt = new Map(); // place → when a message from it last came (a send to it stops for that)
-  const pictures = new Map(); // a picture's link, as in the message she read → its attachment ref (the last PICTURES_KEPT)
   let chain = Promise.resolve();
 
   function heard(msg) {
@@ -77,8 +71,6 @@ export function createChannel({ qq, into, origin, store = () => undefined, quiet
     for (const id of new Set(items.map((m) => m.replyTo).filter(Boolean).map(String))) quotes.set(id, await quoteOf(id));
     const text = messageText(items, quotes);
     const images = items.flatMap((m) => m.images ?? []);
-    for (const im of images) { const k = pictureKey(im?.text); if (k && im.ref) { pictures.delete(k); pictures.set(k, im.ref); } }
-    while (pictures.size > PICTURES_KEPT) pictures.delete(pictures.keys().next().value);
     const s = store(), limits = s?.imageLimits ?? {};
     const content = images.length && s ? withImages(text, images, { max: Math.min(qq()?.imageSeeMax ?? 4, limits.maxImagesPerMessage || Infinity), maxBytes: limits.maxMessageImageBytes || Infinity }) : [{ type: 'text', text }];
     await into(place, content, text);
@@ -164,8 +156,6 @@ export function createChannel({ qq, into, origin, store = () => undefined, quiet
 
   return {
     heard, send, status,
-    /** The attachment ref of a picture she was shown, by its link (or its whole `[图片 …]`), or undefined. */
-    picture: (link) => pictures.get(pictureKey(link)),
     /** What did not go for want of a connection and she has not been told about yet. */
     missed: () => missed.get() ?? [],
     /** Places with messages waiting for their clock, and how many each. */

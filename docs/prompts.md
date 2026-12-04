@@ -23,8 +23,6 @@
 | 新主干：工具 | `send` 的说明 / 发出去了、没发的、后面出错的、没发出去 | `dot.trunk.send-tool` / `dot.trunk.sent` `.sent.cancelled` `.sent.failed` `.send.refused`；`ask` 用的是下面那几个 `dot.ask.*` |
 | | 不是她的工具 / 不在她文件夹里的文件 | `dot.trunk.refused.tool` / `dot.trunk.refused.path` |
 | | `stickers` 的说明 / 清单的开头 / 还没有 / 看不了 | `dot.trunk.stickers-tool` / `dot.trunk.stickers` / `dot.trunk.stickers.none` / `dot.trunk.stickers.failed` |
-| | QQ 又连上了、之前有没发出去的（系统说的一条消息） | `dot.trunk.reconnected` |
-| | `ask` 的 `image` 参数说明（`dot.ask.command` 里有 `{image}` 才有） | `dot.trunk.ask-image` |
 | | 手机、电脑在她对话里的那一段 | `phone.hers` `dot.computer.hers`（操作说明 `phone.device` 只给手） |
 | | 电脑上的 QQ | `qq.channel` `qq.channel.owner` `qq.channel.score` `qq.stickers` `qq.channel.no-stickers` `qq.faces` |
 | | 手机/电脑还在装（只在第一次装、开机没好时） / 装好那一刻 | `dot.setup` / `dot.setup-done` |

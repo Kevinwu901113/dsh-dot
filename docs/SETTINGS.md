@@ -271,14 +271,13 @@ setx DSH_DOT_COMPUTER off
 
 | 键 | 默认 | 作用 |
 |---|---|---|
-| `command` | — | 要起的命令，**参数数组**（不经过 shell；新主干里可以带 `{image}`，见下「带图」）。第一项是可执行文件：裸命令名在 dsh 进程的 `PATH` 之外还会找 `~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin`（从程序坞打开的 dsh 的 `PATH` 往往没有这些）；也可以写绝对路径或 `~/` 开头。哪一项里有 `{question}`，就把要发出去的整段文字（框 + 她的问题）放在那里，作为同一个参数；没有一项有 `{question}` 时放在最后一个参数。没有这个键就没有 `ask` 工具 |
+| `command` | — | 要起的命令，**参数数组**（不经过 shell）。第一项是可执行文件：裸命令名在 dsh 进程的 `PATH` 之外还会找 `~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin`（从程序坞打开的 dsh 的 `PATH` 往往没有这些）；也可以写绝对路径或 `~/` 开头。哪一项里有 `{question}`，就把要发出去的整段文字（框 + 她的问题）放在那里，作为同一个参数；没有一项有 `{question}` 时放在最后一个参数。没有这个键就没有 `ask` 工具 |
 | `name` | 命令的文件名 | 她看到的名字（「可以拿去问 Gemini」「以上是 Gemini 说的」） |
 | `timeoutSec` | `90` | 等这么久没结束就停掉（整个进程组），告诉她超时了 |
 | `perDay` | `50` | 一天最多问几次（本地日，重启不清零；`0` 不限） |
 
 - **Antigravity CLI（`agy`）**：先在终端里装好、登录一次，`agy -p "你好"` 能回答就行。模型可换 `gemini-4-hydrogen-low` / `-medium` / `-high` / `-xhigh`（越往后越慢）。
 - **换成别的命令**：任何「把问题当参数、回答打在标准输出」的命令都行，比如 `["ollama", "run", "qwen3", "{question}"]`，或者你自己写的脚本 `["~/bin/ask.sh", "{question}"]`。标准输入是关着的，工作目录是一个空的临时目录，标准错误只进审计。
-- **带图（只在新主干里，12-04）**：`command` 里哪里写了 `{image}`，她的 `ask` 就多一个 `image` 参数（她写 `"sticker:编号"`，或消息里那张图的链接）。问的时候代码把那张图写进这次问的空临时目录（`image.png` / `.jpg` / `.gif` / `.webp`），`{image}` 换成它的绝对路径；不带图时，含 `{image}` 的那一行（一项里只有它就整项）去掉，命令和没写一样。没写 `{image}` 就没有这个参数，和以前一样。`agy` 的 `-p` 模式文档里没有传图片的参数，只能把路径写进问题里让它自己去读，例如 `["agy", "--model", "gemini-4-hydrogen-low", "-p", "{question}\n附图：{image}（先看这张图再回答）"]`——这样能不能看到图**没验证过**，先在终端里试：`cd "$(mktemp -d)" && cp ~/某张图.png image.png && agy --model gemini-4-hydrogen-low -p "这张图里是什么？附图：$PWD/image.png（先看这张图再回答）"`。
 - 发出去前面那句固定的话是提示词 `dot.ask.frame`，可以在 `/dot prompts` 里改。
 - 这一项是对象，dot 设置页上没有它，直接改文件。
 
