@@ -108,7 +108,8 @@ test('trunk switch: the old trunk unless dsh-dot.json says dot.trunk = "new"; th
   assert.equal(newTrunk(), true);
   applyDot(h.ctx, { home: h.home, budgetPollSeconds: 0 });
   assert.deepEqual(Object.keys(h.provided), ['dshDotTrunk'], 'no dshDot: nothing of the old body is made');
-  for (const old of ['agent/pre-step', 'approval/request', 'tools/pre-execute', 'tools/post-execute']) assert.equal(h.handlers[old], undefined, `${old}: an old trunk hook`);
+  for (const old of ['agent/pre-step', 'approval/request', 'tools/post-execute']) assert.equal(h.handlers[old], undefined, `${old}: an old trunk hook`);
+  assert.equal(h.handlers['tools/pre-execute']?.length, 1, 'one pre-execute hook: the new trunk\'s gates on her hands');
   // memory and interlude are the old trunk's: they do not start
   const mem = { ...h.ctx, provide: (n) => assert.fail(`memory provided ${n}`), on: () => assert.fail('memory hooked something') };
   assert.equal(applyMemory(mem, {}), undefined);
@@ -481,5 +482,37 @@ test('trunk hands: one thing a place — `hand` is refused while that place has 
   await h.emit('agent/disposed', { agent: kid });
   assert.equal(guard({ name: 'hand', input: { agent_preset: 'dot-hands-phone' } }), undefined);
   assert.ok(h.audit.some((e) => e.event === 'trunk-hand-started' && e.place === 'phone'));
+  h.stop();
+});
+
+test('trunk gates: her hands\' calls are judged by dot/gates.js and a step that needs him is refused with why; nothing is remembered; other sessions pass', async () => {
+  const h = host();
+  const g0 = h.ctx.get;
+  const phone = { lastScreen: { items: [], at: Date.now() }, foreground: async () => 'com.android.launcher', screenItems: async () => [] };
+  const computer = { audit: (e) => h.audit.push(e), gate: { acts: () => false, riskOf: (e) => (String(e.input?.command ?? '').includes('sudo') ? { cat: 'shell', command: e.input.command } : null) } };
+  h.ctx.get = (n) => (n === 'dshPhone' ? phone : n === 'dshComputer' ? computer : g0(n));
+  bootNew(h);
+  h.qq.emit(msg({ text: '在吗' }));
+  await new Promise((r) => setTimeout(r, 40));
+  const pre = h.handlers['tools/pre-execute'][0];
+  const next = async () => 'next';
+  const kid = asChild(child('c1', 'phone')), pc = asChild(child('c2', 'computer')), box = asChild(child('c3', 'host'));
+  const r1 = await pre({ name: 'mcp__dot-phone__mobile_install_app', input: { path: 'x.apk' }, agent: kid }, next);
+  assert.equal(r1.kind, 'deny'); assert.match(r1.reason, /^这一步要先问过他：在手机上装 App。现在没做。/);
+  const again = await pre({ name: 'mcp__dot-phone__mobile_install_app', input: { path: 'x.apk' }, agent: kid }, next);
+  assert.equal(again.kind, 'deny', 'no yes is kept: asked again, refused again');
+  assert.match((await pre({ name: 'mcp__dot-phone__mobile_launch_app', input: { packageName: 'com.eg.android.AlipayGphone' }, agent: kid }, next)).reason, /^这一步不做：打开 com\.eg\.android\.AlipayGphone/);
+  assert.equal(await pre({ name: 'mcp__dot-phone__mobile_list_apps', input: {}, agent: kid }, next), 'next');
+  const e = { name: 'bash', input: { command: 'sudo rm -rf /' }, agent: pc };
+  assert.match((await pre(e, next)).reason, /要先问过他：用管理员权限/);
+  assert.equal(e.dotGated, true, 'computer/gate.js leaves it to these gates');
+  assert.equal(await pre({ name: 'bash', input: { command: 'ls' }, agent: pc }, next), 'next');
+  assert.match((await pre({ name: 'bash', input: { command: 'ls', workdir: '/x' }, agent: box }, next)).reason, /^这一步没做：本机上的命令不填 workdir/);
+  // not a hand of hers: her own calls, another tree's subagent, a plain session
+  for (const agent of [her(h), asChild(child('z1', 'phone'), 'someone-else'), makeAgent('x1', '/elsewhere')]) assert.equal(await pre({ name: 'mcp__dot-phone__mobile_install_app', input: {}, agent }, next), 'next');
+  await h.cmd().handler({ rawInput: 'trunk probe' });
+  const g = JSON.parse(readFileSync(join(h.dsh, PROBE_FILE), 'utf8')).hands.gate;
+  assert.equal(g.calls, 7); assert.equal(g.refused, 5); assert.equal(g.last.tool, 'bash'); assert.equal(g.last.place, 'host');
+  assert.ok(h.audit.some((x) => x.event === 'trunk-gate' && x.tier === 'forbid'));
   h.stop();
 });

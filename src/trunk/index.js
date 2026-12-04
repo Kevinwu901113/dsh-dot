@@ -11,9 +11,10 @@
 //   her tools — send, ask (dot/ask.js as it is, when dot.ask is set) and the host's read / write / edit, kept to
 //     her own folder: registered on her agent alone (agent.ctx), everything global hidden from it and refused.
 //   her hands — the host's own subagents (preset-dot-chat: `hand`, `interrupt_agent`), one of four places a thing.
-//     Here only: one thing a place (her guard on `hand`).
+//     Here only: one thing a place (her guard on `hand`), and the gates (dot/gates.js) on their calls, as a
+//     tools/pre-execute hook that refuses with the reason — nothing is remembered, a refused step is theirs to bring back.
 //   /dot — status and the probe (probe.js), which says what the host really did, for step 0.
-// Not here, on purpose (steps 2–4): her old memory, gates, schedules, reaching out by herself, the panel.
+// Not here, on purpose (steps 2–4): her old memory, schedules, reaching out by herself, the panel.
 // Nothing of the old trunk (src/dot/*, interlude, memory) is loaded with this one; what the two share is the floor
 // under both: the QQ service, cut.js, the prompt files, settings, fsstore, the model gate.
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
@@ -27,7 +28,9 @@ import { effortFor } from '../llm-gate.js';
 import { buildText } from '../build.js';
 import { head } from '../cut.js';
 import { askSettings, createAsk } from '../dot/ask.js';
-import { handsPlaceOf } from '../tool-prefixes.js';
+import { classify, classifyComputer, classifyHost } from '../dot/gates.js';
+import { handsPlaceOf, PHONE_TOOL_PREFIX, PHONE_TYPE_TOOL, VM_TOOL_PREFIX } from '../tool-prefixes.js';
+import { deny } from '../refusals.js';
 import { MEMORY_FILE, MESSAGE_SOURCE, sentText, systemText } from './text.js';
 import { createChannel } from './channel.js';
 import { createProbe } from './probe.js';
@@ -91,6 +94,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   // Her hands now: child session id → place, from the session header the host writes (origin, parentSession, preset).
   const hands = new Map(), starting = new Map(); // place → when a `hand` for it was let through (until its child shows)
   const handOf = (h) => (sessionId && h?.origin === 'subagent' && h.parentSession === sessionId ? handsPlaceOf(h.agentPreset) || '?' : '');
+  const gated = { calls: 0, refused: 0, last: null };
 
   // ── her conversation ──
   let making = 0;
@@ -262,6 +266,33 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     } else if (hers(agent)) setup(agent);
   });
   ctx.on('agent/disposed', ({ agent } = {}) => { if (current?.agent === agent) current = null; hands.delete(agent?.id); });
+  // The gates on her hands' calls (dot/gates.js, as the old trunk judged them), first of the hooks: a step that needs him
+  // or is not done at all is refused with why, and nothing else is kept — the hand stops and says so in its last words.
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    const place = handOf(exec?.agent?.session?.header);
+    if (!place) return next();
+    const name = String(exec.name ?? ''), input = exec.input ?? exec.args ?? exec.arguments ?? {};
+    let g = null;
+    gated.calls++;
+    if (place === 'host') { exec.dotGated = true; g = classifyHost({ tool: name, input }); }
+    else if (name.startsWith(PHONE_TOOL_PREFIX) || name === PHONE_TYPE_TOOL) {
+      const ph = ctx.get('dshPhone');
+      let fg = null, seen = ph?.lastScreen ?? null;
+      try { fg = String((await ph?.foreground?.()) ?? '') || null; } catch { /* not known: the gates ask */ }
+      if (/click|tap|press|batch/.test(name) && (!seen || Date.now() - (seen.at ?? 0) > 5000)) { try { await ph?.screenItems?.(); seen = ph?.lastScreen ?? null; } catch { seen = null; } }
+      g = classify({ tool: name, input, screen: seen, fg });
+    } else if (name === 'bash' || name.startsWith(VM_TOOL_PREFIX)) {
+      const pc = ctx.get('dshComputer'), acts = Boolean(pc?.gate?.acts?.(name));
+      exec.dotGated = true; // computer/gate.js leaves these calls to the gates here
+      g = classifyComputer({ tool: name, input, risk: pc?.gate?.riskOf?.(exec) ?? null, acts, page: acts ? (await pc?.page?.()) ?? null : null });
+    }
+    const why = g && prompt({ refuse: 'dot.gates.refuse', forbid: 'dot.trunk.gate.forbid', him: 'dot.trunk.gate.him' }[g.tier] ?? 'dot.trunk.gate.ask', { what: g.what });
+    if (g) { gated.refused++; gated.last = { tool: name, place, tier: g.tier, why }; }
+    probe.note('hands.gate', { ...gated });
+    if (!g) return next();
+    audit('trunk-gate', { session: exec.agent.session.id, place, tool: name, tier: g.tier, kind: g.kind, what: g.what });
+    return deny(why);
+  }, { prepend: true });
   ctx.on('tools/change', () => current?.hide());
   ctx.on('session/event', (session, event) => {
     if (!sessionId || session?.id !== sessionId) return;
