@@ -69,6 +69,7 @@ function host({ settings = { dot: { trunk: 'new' } }, agentOpts, refusePreset = 
   writeFileSync(join(home, 'persona.md'), PERSONA);
   const handlers = {}, audit = [], provided = {}, effects = [], agents = new Map(), created = [];
   const qq = fakeQq();
+  const attachments = { imageLimits: {}, saved: new Map(), async saveImages(xs) { return xs.map((x) => { const ref = { attachmentId: `att-${x.name}-${this.saved.size}`, mediaType: x.mediaType, bytes: x.data.length }; this.saved.set(ref.attachmentId, x.data); return ref; }); }, async readImage(ref) { if (!this.saved.has(ref.attachmentId)) throw new Error('attachment gone'); return { ref, data: this.saved.get(ref.attachmentId) }; } };
   let cmd;
   const emit = async (name, ...args) => { for (const fn of handlers[name] ?? []) await fn(...args); };
   const controller = {
@@ -92,12 +93,12 @@ function host({ settings = { dot: { trunk: 'new' } }, agentOpts, refusePreset = 
     get: (n) => ({
       dshQq: qq, sessionController: controller, agents: { get: (id) => agents.get(id) },
       dshComputer: { audit: (e) => audit.push(e) },
-      attachments: { imageLimits: {}, saveImages: async (xs) => xs.map((x) => ({ attachmentId: `att-${x.name}`, mediaType: x.mediaType, bytes: x.data.length })) },
+      attachments,
       tools: { schemas: () => globals.map((name) => ({ name })), register: () => () => {} },
       commands: { register: (c) => { cmd = c; return () => {}; } },
     }[n]),
   };
-  return { ctx, qq, home, dsh, handlers, emit, audit, provided, effects, agents, created, cmd: () => cmd, stop: () => effects.forEach((d) => typeof d === 'function' && d()) };
+  return { ctx, qq, attachments, home, dsh, handlers, emit, audit, provided, effects, agents, created, cmd: () => cmd, stop: () => effects.forEach((d) => typeof d === 'function' && d()) };
 }
 const her = (h) => h.agents.get('s1');
 const msg = (o) => ({ kind: 'private', userId: HIM, owner: true, who: '宽', at: '2026-12-04T17:17:05+08:00', ...o });
@@ -604,4 +605,41 @@ test('qq: onStatus hears every change of state — connected, and reconnecting w
     assert.deepEqual(seen.filter(([s]) => s === 'connected' || s === 'reconnecting'), [['connected', true], ['reconnecting', false]]);
     off();
   } finally { effects.forEach((d) => typeof d === 'function' && d()); }
+});
+
+test('trunk ask with a picture: with {image} in dot.ask.command she gets an image argument — a sticker of hers or a picture she was shown, by its link; without it, no such argument', async () => {
+  const out = join(mkdtempSync(join(tmpdir(), 'ask-')), 'got.json');
+  const script = `const fs=require('fs');const p=(process.argv.at(-1).split('附图：')[1]||'');fs.writeFileSync(${JSON.stringify(out)},JSON.stringify({bytes:p?fs.readFileSync(p).toString('hex'):'',name:p.split('/').pop()}));process.stdout.write('看到了')`;
+  const h = host();
+  applyTrunk(h.ctx, { home: h.home, herEffort: '', ask: { command: [process.execPath, '-e', script, '{question}\n附图：{image}'], name: 'Gemini' } }, { logger: h.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {} } });
+  const jpg = Buffer.from('ffd8ffe000104a464946', 'hex');
+  const [ref] = await h.attachments.saveImages([{ data: new Uint8Array(jpg), mediaType: 'image/jpeg', name: 'qq-image' }]);
+  const url = 'https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=abc&rkey=x';
+  h.qq.emit(msg({ text: `看这个[图片 ${url}]`, images: [{ ref, text: `[图片 ${url}]` }] }));
+  await new Promise((r) => setTimeout(r, 40));
+  const a = her(h);
+  assert.equal(a.followed[0].content[1].type, 'image', 'she saw it');
+  const tool = a.ctx.tools.registered.find((t) => t.name === 'ask');
+  assert.ok(tool.parameters.properties.image, 'an image argument');
+  assert.match(tool.parameters.properties.image.description, /sticker:编号/);
+  let r = await tool.execute({ question: '这是什么', image: url });
+  assert.equal(r.status, 'answered');
+  assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), { bytes: jpg.toString('hex'), name: 'image.jpg' });
+  r = await tool.execute({ question: '这个表情什么意思', image: '[表情包 sticker:ab12cd34ef]' });
+  assert.equal(r.status, 'answered');
+  assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), { bytes: '89504e470d0a1a0a0000', name: 'image.png' });
+  r = await tool.execute({ question: '这个呢', image: 'https://example.com/never-seen.png' });
+  assert.equal(r.status, 'failed'); assert.match(r.why, /找不到这张图/);
+  assert.match(tool.output.render({}, r)[0].text, /没问成：找不到这张图/);
+  assert.match((await tool.execute({ question: '这个呢', image: 'sticker:nope' })).why, /你的收藏里没有 sticker:nope/);
+  r = await tool.execute({ question: '不带图' });
+  assert.equal(r.status, 'answered'); assert.equal(JSON.parse(readFileSync(out, 'utf8')).bytes, '');
+  h.stop();
+  // the same without {image}: no image argument at all
+  const h2 = host();
+  applyTrunk(h2.ctx, { home: h2.home, herEffort: '', ask: { command: ['echo'], name: 'Gemini' } }, { logger: h2.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {} } });
+  h2.qq.emit(msg({ text: '在吗' }));
+  await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(Object.keys(her(h2).ctx.tools.registered.find((t) => t.name === 'ask').parameters.properties), ['question']);
+  h2.stop();
 });

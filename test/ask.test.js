@@ -153,3 +153,36 @@ test('ask in the plugin: no tool without dot.ask.command; with it, the descripti
   assert.match(nolimit.shown(await nolimit.tools.ask.execute({ question: 'x' })), /^没问成：找不到 no-such-ask-cmd（.*）。$/);
   nolimit.stop();
 });
+
+test('ask with a picture: only when the command has {image}; the picture is written into the run folder and {image} is its path; without one, the lines and arguments with {image} are left out', async () => {
+  const { argsFor, takesImage } = await import('../src/dot/ask.js');
+  assert.equal(takesImage(['agy', '-p', '{question}']), false);
+  assert.equal(takesImage(['agy', '-p', '{question}\n附图：{image}']), true);
+  assert.deepEqual(argsFor(['-p', '{question}\n附图：{image}'], 'Q'), ['-p', 'Q'], 'no picture: that line goes');
+  assert.deepEqual(argsFor(['-p', '{question}\n附图：{image}'], 'Q', '/t/image.png'), ['-p', 'Q\n附图：/t/image.png']);
+  assert.deepEqual(argsFor(['--attach={image}', '{question}'], 'Q'), ['Q'], 'an argument with nothing left goes whole');
+  assert.deepEqual(argsFor(['-p'], 'Q', '/t/x.png'), ['-p', 'Q'], 'no {question}: the text last, as before');
+  const dir = mkdtempSync(join(tmpdir(), 'ask-'));
+  const out = join(dir, 'got.json');
+  const png = Buffer.from('89504e470d0a1a0a0001', 'hex');
+  const cmd = node(`const fs=require('fs');const p=process.argv.at(-1).split('附图：')[1]||'';fs.writeFileSync(${JSON.stringify(out)},JSON.stringify({argv:process.argv.slice(1),cwd:process.cwd(),files:fs.readdirSync('.'),bytes:p?fs.readFileSync(p).toString('hex'):''}));process.stdout.write('一只猫')`);
+  cmd.command[cmd.command.length - 1] = '{question}\n附图：{image}';
+  const { a, audit } = asker(cmd);
+  assert.equal(a.images, true);
+  const r = await a.ask('这是什么', { data: new Uint8Array(png), mediaType: 'image/png' });
+  assert.equal(r.status, 'answered'); assert.equal(r.answer, '一只猫');
+  const got = JSON.parse(readFileSync(out, 'utf8'));
+  assert.deepEqual(got.files, ['image.png']);
+  assert.equal(got.bytes, png.toString('hex'), 'the picture itself, in its folder');
+  assert.match(got.argv.at(-1), /^请用中文回答[\s\S]*这是什么\n附图：\/.+\/image\.png$/, 'frame, her question, then the line with the path');
+  assert.equal(existsSync(got.cwd), false, 'the folder, picture and all, removed after');
+  assert.equal(audit.at(-1).image, 'image/png');
+  await a.ask('没有图');
+  const plain = JSON.parse(readFileSync(out, 'utf8'));
+  assert.deepEqual(plain.files, []); assert.doesNotMatch(plain.argv.at(-1), /附图/);
+  // a command without {image}: a picture is refused, nothing run, nothing counted
+  const { a: b, count } = asker(recorder(join(dir, 'r.json')));
+  assert.equal(b.images, false);
+  const no = await b.ask('这是什么', { data: png, mediaType: 'image/png' });
+  assert.equal(no.status, 'failed'); assert.match(no.why, /问不了图/); assert.equal(count(), 0);
+});

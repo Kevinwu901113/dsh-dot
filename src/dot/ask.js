@@ -6,10 +6,13 @@
 //   an empty temporary folder made for this question and removed after, killed at timeoutSec. One at a time; a second
 //   question while one is out is answered at once with that fact (not queued: her turn would wait the first one out).
 //   What comes back: stdout, without colour codes, at most ANSWER_MAX characters (the rest counted, not hidden).
-//   stderr goes to the audit line only. A run that was started counts against perDay (today's count is the plugin's
+//   stderr goes to the audit line only.
+//   A picture (12-04, the new trunk): only when the command has {image} somewhere. The picture is written into the
+//   run's empty folder (image.png / .jpg / .gif / .webp) and {image} becomes its absolute path; without a picture,
+//   every argument — or line of an argument — that has {image} is left out, so the command is what it was. A run that was started counts against perDay (today's count is the plugin's
 //   persisted day stats, so a restart does not reset it); not found, busy and the day used up do not start one.
 import { spawn } from 'node:child_process';
-import { accessSync, constants, mkdtempSync, rmSync } from 'node:fs';
+import { accessSync, constants, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, isAbsolute, join } from 'node:path';
 import { prompt } from '../prompts.js';
@@ -19,6 +22,10 @@ export const ANSWER_MAX = 4000;
 const OUT_MAX = 1 << 20; // what is read of stdout at most; past ANSWER_MAX it only counts toward "the rest"
 const ERR_MAX = 8192;
 const PLACEHOLDER = '{question}';
+const IMAGE = '{image}';
+const EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+/** Can this command be given a picture (does it have {image} anywhere)? */
+export const takesImage = (command) => command.some((a) => a.includes(IMAGE));
 /** Where a CLI installed by hand or by Homebrew usually is — a DSH started from the Dock often has none of these on its PATH. */
 export const extraDirs = (home = homedir()) => [join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'];
 
@@ -56,15 +63,31 @@ export const plainText = (s) => String(s ?? '')
   .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '')
   .trim();
 
-/** The argument list with the text in place of {question} (in a part that has it; with none, the text is the last argument). */
-export const argsFor = (command, text) => (command.some((a) => a.includes(PLACEHOLDER)) ? command.map((a) => a.split(PLACEHOLDER).join(text)) : [...command, text]);
+/**
+ * The argument list with the text in place of {question} (in a part that has it; with none, the text is the last
+ * argument), and the picture's path in place of {image} — or, without one, each line that has {image} left out
+ * (an argument left with nothing is left out whole).
+ */
+export const argsFor = (command, text, image = '') => {
+  const pic = (a) => {
+    if (!a.includes(IMAGE)) return a;
+    if (image) return a.split(IMAGE).join(image);
+    const kept = a.split('\n').filter((l) => !l.includes(IMAGE));
+    return kept.length ? kept.join('\n') : null;
+  };
+  const cmd = command.map(pic).filter((a) => a !== null);
+  return cmd.some((a) => a.includes(PLACEHOLDER)) ? cmd.map((a) => a.split(PLACEHOLDER).join(text)) : [...cmd, text];
+};
 
 /**
  * Run the command once. → { code, signal, timedOut, out, outBytes, outKept, err, ms, cwd, error? } — never throws.
  * `cwd` is the temporary folder it ran in (gone by the time this returns).
  */
-export function runOnce({ file, args, timeoutMs, env }) {
+export function runOnce({ file, args, timeoutMs, env, files = [] }) {
   const cwd = mkdtempSync(join(tmpdir(), 'dot-ask-'));
+  // Files it is given (a picture) go into its folder first; `args` may be made from that folder: (cwd) → [...].
+  try { for (const f of files) writeFileSync(join(cwd, f.name), f.data); } catch (error) { try { rmSync(cwd, { recursive: true, force: true }); } catch { /* left */ } return Promise.resolve({ out: '', outBytes: 0, outKept: 0, err: '', ms: 0, cwd, timedOut: false, code: null, signal: null, error }); }
+  if (typeof args === 'function') args = args(cwd);
   const started = Date.now();
   const group = process.platform !== 'win32';
   return new Promise((resolve) => {
@@ -93,18 +116,22 @@ export function runOnce({ file, args, timeoutMs, env }) {
  * @param o.used      () → how many were asked today;  o.use: () → count one more (both the plugin's persisted day stats)
  * @param o.audit     the plugin's audit
  * @param o.env       the environment it runs with (default process.env; PATH extended with extraDirs)
- * → { name, perDay, left(), ask(question) } — ask never throws: { status: 'answered', answer, name, left, truncated } |
- *   { status: 'failed', why, left }
+ * → { name, perDay, images, left(), ask(question, image?) } — ask never throws: { status: 'answered', answer, name, left,
+ *   truncated } | { status: 'failed', why, left }. `image`: { data, mediaType } of one picture, only when `images`
+ *   (the command has {image}).
  */
 export function createAsk({ settings, used, use, audit = () => {}, env = process.env, home = homedir() }) {
   if (!settings) return null;
   const { command, name, timeoutMs, perDay } = settings;
+  const images = takesImage(command);
   let busy = false;
   const left = () => (perDay > 0 ? Math.max(0, perDay - used()) : null);
   const failed = (why, rec = {}) => { audit('ask', { ok: false, why: head(why, 200), ...rec }); return { status: 'failed', why, left: left() }; };
-  async function ask(question) {
+  async function ask(question, image) {
     const q = String(question ?? '').trim();
     if (!q) return failed('没写要问什么');
+    if (image && !images) return failed(`${name} 这里问不了图（dot.ask.command 里没有 {image}）`, { question: head(q, 500) });
+    if (image && !image.data?.length) return failed('那张图是空的', { question: head(q, 500) });
     if (busy) return failed(`上一个问题还在等 ${name} 回，等它回来再问`, { question: head(q, 500) });
     if (perDay > 0 && used() >= perDay) return failed(`今天的 ${perDay} 次已经问完了，明天再问`, { question: head(q, 500) });
     const file = resolveCommand(command[0], { env, home });
@@ -114,10 +141,11 @@ export function createAsk({ settings, used, use, audit = () => {}, env = process
     try {
       use();
       const text = prompt('dot.ask.frame', { question: q });
-      r = await runOnce({ file, args: argsFor(command.slice(1), text), timeoutMs, env: { ...env, PATH: searchPath(env, home).join(delimiter) } });
+      const pic = image ? `image.${EXT[image.mediaType] ?? 'img'}` : '';
+      r = await runOnce({ file, args: (cwd) => argsFor(command.slice(1), text, pic && join(cwd, pic)), files: pic ? [{ name: pic, data: image.data }] : [], timeoutMs, env: { ...env, PATH: searchPath(env, home).join(delimiter) } });
     } finally { busy = false; }
     const errLine = plainText(r.err).split('\n').find((l) => l.trim())?.trim() ?? '';
-    const rec = { question: head(q, 500), ms: r.ms, code: r.code, ...(r.signal ? { signal: r.signal } : {}), ...(errLine ? { stderr: head(errLine, 200) } : {}) };
+    const rec = { question: head(q, 500), ...(image ? { image: image.mediaType || 'yes' } : {}), ms: r.ms, code: r.code, ...(r.signal ? { signal: r.signal } : {}), ...(errLine ? { stderr: head(errLine, 200) } : {}) };
     if (r.error) return failed(`${name} 没能启动：${r.error.message}`, rec);
     if (r.timedOut) return failed(`等了 ${Math.round(timeoutMs / 1000)} 秒没回，停掉了`, rec);
     if (r.code !== 0) return failed(`${name} 出错退出了（${r.code === null ? `被 ${r.signal} 中止` : `退出码 ${r.code}`}）${errLine ? `：${head(errLine, 200)}` : ''}`, rec);
@@ -128,5 +156,5 @@ export function createAsk({ settings, used, use, audit = () => {}, env = process
     audit('ask', { ok: true, ...rec, chars: all.length, ...(truncated ? { truncated: true } : {}) });
     return { status: 'answered', answer, name, left: left(), truncated };
   }
-  return { name, perDay, left, ask };
+  return { name, perDay, images, left, ask };
 }

@@ -153,6 +153,9 @@ export const entries = [
   { id: 'trunk-stickers', group: 'call', name: '新主干：她的表情包（stickers）', note: '新主干里她看自己表情包收藏的唯一途径（收藏是 QQ 组件的：别人发给她的表情包自动存进 ~/.dsh/dsh-qq-stickers.json 和 ~/.dsh/stickers/；这个工具只读）。不带参数列清单（编号、她起的名字、谁发的、哪天存的；最多 80 张，起过名的在前）；show 写一到四个编号就把那几张图放进结果里给她看。看不了的如实说（.failed）。清单每行是代码拼的',
     files: ['dot.trunk.stickers-tool', 'dot.trunk.stickers', 'dot.trunk.stickers.none', 'dot.trunk.stickers.failed'],
     render: async () => { const T = await import('../src/trunk/text.js'); const txt = (v) => T.stickersBlocks(v).map((b) => (b.type === 'text' ? b.text : '［图］')).join('\n'); return variant([['stickers 工具说明', P.prompt('dot.trunk.stickers-tool')], ['清单', txt({ status: 'ok', total: 3, list: [{ id: 'ab12cd34ef', note: '无语', from: '自己存的', seen: 1, at: '2026-11-28' }, { id: '0f9e8d7c6b', note: '', from: '阿满', seen: 3, at: '2026-12-01' }, { id: '1122334455', note: '', from: '宽', seen: 1, at: '2026-12-04' }] })], ['还没有', txt({ status: 'ok', total: 0, list: [] })], ['看两张，一张没有', txt({ status: 'ok', shown: [{ id: 'ab12cd34ef', ref: {} }], missing: [{ id: 'sticker:999', why: '你的收藏里没有这个编号' }] })]]); } },
+  { id: 'trunk-ask-image', group: 'call', name: '新主干：ask 带一张图', note: 'dot.ask.command 里有 {image} 才有：ask 多一个 image 参数（这一段是它的说明），她写 "sticker:编号" 或消息里那张图的链接，代码把图写进那次问的空目录（image.png 之类），{image} 换成它的绝对路径；不带图时含 {image} 的那一行（或那一整项）去掉，命令和原来一样。ask 的说明、框、回答仍是 dot.ask.*',
+    files: ['dot.trunk.ask-image'],
+    render: () => variant([['image 参数说明（name: Gemini）', P.prompt('dot.trunk.ask-image', { name: 'Gemini' })]]) },
   { id: 'setup', group: 'system', name: '手机/电脑还在装', note: '只在第一次安装、开机还没好时带着（装好就消失）；装好那一刻用 dot.setup-done 叫她自己说一声', files: ['dot.setup', 'dot.setup-done'], render: () => `${D.setupText({ state: 'downloading', progress: { text: '下载系统镜像 820/1450 MB，约 6 分钟' } }, { state: 'starting', stage: 'downloading' })}\n\n${P.prompt('dot.setup-done', { device: '手机' })}` },
 ];
 const entryOf = (id) => entries.find((e) => e.files.includes(id));

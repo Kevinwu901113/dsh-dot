@@ -189,10 +189,29 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const askTool = ask && {
     name: 'ask',
     description: prompt('dot.ask-tool', { name: ask.name, limit: ask.perDay > 0 ? `一天最多问 ${ask.perDay} 次。` : '' }),
-    parameters: { type: 'object', properties: { question: { type: 'string', description: `要问 ${ask.name} 的话，你自己组织；发出去的只有这一段（前面加一句让它用中文简短回答）` } }, required: ['question'], additionalProperties: false },
+    parameters: { type: 'object', properties: { question: { type: 'string', description: `要问 ${ask.name} 的话，你自己组织；发出去的只有这一段（前面加一句让它用中文简短回答）` }, ...(ask.images ? { image: { type: 'string', description: prompt('dot.trunk.ask-image', { name: ask.name }).trim() } } : {}) }, required: ['question'], additionalProperties: false },
     output: { schema: { type: 'object', properties: { status: { type: 'string' } }, required: ['status'], additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: v?.status === 'answered' ? prompt('dot.ask.answer', { answer: v.answer ?? '', name: v.name ?? '', left: left(v) }) : prompt('dot.ask.failed', { why: v?.why ?? '', left: left(v) }) }] },
-    execute: (args) => ask.ask(args?.question),
+    execute: async (args) => {
+      if (!args?.image) return ask.ask(args?.question);
+      const got = await pictureFor(args.image);
+      return got.why ? { status: 'failed', why: got.why, left: ask.left() } : ask.ask(args.question, got);
+    },
   };
+  // The picture she means, as bytes: one of her stickers ("sticker:<id>"), or one she was shown in a message (its link),
+  // read back from the attachment store. → { data, mediaType } | { why }
+  async function pictureFor(ref) {
+    const r = String(ref ?? '').trim();
+    if (/^(\[表情包\s*)?sticker:/i.test(r)) {
+      const id = r.replace(/^\[表情包\s*/, '').replace(/\]$/, '');
+      const buf = ctx.get('dshQq')?.stickerBytes?.(id);
+      return buf ? { data: new Uint8Array(buf), mediaType: imageType(buf) } : { why: `你的收藏里没有 ${id}` };
+    }
+    const att = channel.picture(r), store = ctx.get('attachments');
+    if (!att) return { why: `找不到这张图（${head(r, 60)}）：只能问你最近在消息里看到的图（写它的链接），或者你收藏里的表情包（"sticker:编号"）` };
+    if (typeof store?.readImage !== 'function') return { why: '这里读不回那张图（没有附件库）' };
+    try { const got = await store.readImage(att); return { data: got.data, mediaType: got.ref?.mediaType ?? att.mediaType }; }
+    catch (err) { return { why: `那张图读不回来了：${head(String(err?.message ?? err), 120)}` }; }
+  }
   const insideHer = (path) => {
     const p = realOf(resolve(herDir, String(path ?? '').replace(/^~(?=$|\/)/, homedir()))), mine = realOf(herDir);
     return p === mine || p.startsWith(`${mine}/`);
