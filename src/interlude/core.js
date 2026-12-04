@@ -15,7 +15,7 @@
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, relative, isAbsolute } from 'node:path';
-import { sectionOf, setValues } from '../settings.js';
+import { newTrunk, sectionOf, setValues } from '../settings.js';
 import { installLlmGate } from '../llm-gate.js';
 import { runPendingReset } from '../reset.js';
 import { describeNow } from '../clock.js';
@@ -76,6 +76,8 @@ const clip = (s, n) => (s.length > n ? `${head(s, n)}…` : s);
 export function apply(ctx, config = {}) {
   const logger = ctx.logger('dsh-interlude');
   runPendingReset({ logger }); // a reset scheduled on the dot page: before any state is read (src/reset.js)
+  // The new trunk reads her card itself and has no time of her own yet (src/trunk/): this component is the old trunk's.
+  if (newTrunk()) { logger.info('not loaded: dot.trunk = "new"'); return; }
   const cfg = { ...defaults, ...setValues(config), ...sectionOf('interlude', (m) => logger.warn(m)) };
   if (cfg.enabled === false) { logger.info('off (dsh-dot.json: interlude.enabled = false)'); return; }
   configurePrice({ price: cfg.price ?? null, warn: (m) => logger.warn(m) }); // his own price, for every count (src/price.js)

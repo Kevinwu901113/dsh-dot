@@ -33,7 +33,8 @@ import { watchBudget } from './budget.js';
 import { createSleep } from './sleep.js';
 import { createCheckup } from './checkup.js';
 import { dotCommand } from './command.js';
-import { dshHome, sectionOf, setValues } from '../settings.js';
+import { dshHome, newTrunk, sectionOf, setValues } from '../settings.js';
+import { applyTrunk } from '../trunk/index.js';
 import { installLlmGate } from '../llm-gate.js';
 import { configure as configurePrompts, prompt } from '../prompts.js';
 import { runPendingReset } from '../reset.js';
@@ -56,6 +57,9 @@ export const name = 'dsh-dot';
 export const inject = [];
 
 export const defaults = {
+  // Which trunk runs (docs/TRUNK.md): 'old' — this file and everything it wires, with interlude and memory; 'new' —
+  // src/trunk/: one conversation of hers, QQ in as one message a batch, out only by her send, ask. Read at start.
+  trunk: 'old',
   home: '',             // default ~/dot
   scope: 'home+im',     // which sessions are dot's: 'home' (cwd inside home), 'im' (opened from an IM bot), 'home+im', 'all'
   imBot: '',            // dsh-im Bot ID; default: the first bot that has a saved delivery target
@@ -227,6 +231,8 @@ export function apply(ctx, config = {}) {
   const cfg = { ...defaults, ...setValues(config), ...sectionOf('dot', (m) => logger.warn(m)) };
   if (!validHours(cfg.awakeHours)) { logger.warn(`awakeHours "${cfg.awakeHours}" is not HH:MM-HH:MM; using ${DEFAULT_AWAKE}`); cfg.awakeHours = DEFAULT_AWAKE; }
   if (cfg.enabled === false) { logger.info('off (dsh-dot.json: dot.enabled = false)'); return; }
+  // The new trunk: nothing below is made — no parts, no hooks, no dshDot service (src/trunk/index.js).
+  if (newTrunk(cfg)) { applyTrunk(ctx, cfg, { logger }); return; }
   const computer = () => ctx.get('dshComputer');
   const phone = () => ctx.get('dshPhone');
   // Every line is kind 'dot' (the activity view sorts by it); a `kind` of the thing recorded is kept as `of`.

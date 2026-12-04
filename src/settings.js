@@ -32,6 +32,13 @@ export function sectionOf(name, warn) {
   return Object.fromEntries(Object.entries(s).filter(([k, v]) => !k.startsWith('_') && v !== undefined));
 }
 
+/**
+ * Which trunk runs: dot.trunk = "new" is the new one (src/trunk/: one conversation, the rest tools), anything else the
+ * old one (src/dot/ with interlude and memory). Read from the file at start, like every setting here; the components
+ * of the old trunk that the new one does not load (dot's body, interlude, memory) each ask this before they start.
+ */
+export const newTrunk = (dot = sectionOf('dot')) => String(dot?.trunk ?? '').trim() === 'new';
+
 /** Patch config without the values that mean "not set" (undefined, '', and optionally []). */
 export const setValues = (config = {}, { dropEmptyArrays = false, keepEmpty = [] } = {}) =>
   Object.fromEntries(Object.entries(config).filter(([k, v]) =>

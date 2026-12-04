@@ -66,6 +66,7 @@ export const SCHEMA = [
   e('qq', 'loopCooldownMinutes', 'QQ', 'int', 'live', '防互刷：停多少分钟', { min: 1, max: 1440 }),
   e('qq', 'token', 'QQ', 'text', 'restart-dsh', 'OneBot 令牌', { secret: true, hidden: true }),
   // dot
+  e('dot', 'trunk', 'dot', choice('old', 'new'), 'restart-dsh', '用哪套主干：old 是现在的（手、记忆、说、自己的时间都在）；new 是 12-04 起在 dev 上试的新主干——她只是一条会话，QQ 消息合批送进去，只靠 send 发话，记忆是她自己写的一份文件，暂时只会聊天和 ask'),
   e('dot', 'phoneHomeAfterMs', 'dot', 'int', 'restart-dsh', '她在手机上的最后一步过后多久，手机自己回到桌面（毫秒，0 = 不回）', { min: 0, max: 3600000 }),
   e('dot', 'awakeHours', 'dot', 'text', 'restart-dsh', '她平时的作息：醒着的时段（如 08:00-23:00，可跨午夜）。过了点、安静下来她才睡着；睡着后别人的通知留到她醒来，你找她能叫醒；睡着后写日记、整理记忆'),
   e('dot', 'sleepAfterQuietMinutes', 'dot', 'int', 'restart-dsh', '过了平时的点，安静多久算睡着（分钟）', { min: 1, max: 240 }),

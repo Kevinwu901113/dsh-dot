@@ -33,7 +33,7 @@ import { createFacts } from './facts.js';
 import { annotate } from './when.js';
 import { dayMark, unstamp } from '../clock.js';
 import { lastEnd, lastStart } from '../hours.js';
-import { sectionOf, setValues } from '../settings.js';
+import { newTrunk, sectionOf, setValues } from '../settings.js';
 import { installLlmGate, outcomeOf, outcomeText } from '../llm-gate.js';
 import { WORK, callModel } from '../llm-call.js';
 import { configure as configurePrompts, prompt, table } from '../prompts.js';
@@ -305,6 +305,8 @@ export function renderHandoff(tail, gen) {
 export function apply(ctx, config = {}) {
   const logger = ctx.logger('dsh-dot/memory');
   runPendingReset({ logger }); // a reset scheduled on the dot page: before any state is read (src/reset.js)
+  // The new trunk keeps her memory in one file she writes herself (src/trunk/): this component is the old trunk's.
+  if (newTrunk()) { logger.info('not loaded: dot.trunk = "new"'); return; }
   const user = sectionOf('memory', (m) => logger.warn(m));
   const cfg = { ...defaults, ...setValues(config), ...user };
   if (process.env.DSH_DOT_FACTS === 'off') cfg.facts = false; // the switch without a config file (and for tests of the rest)
