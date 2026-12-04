@@ -253,7 +253,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
 
   ctx.inject(['dshQq'], (c) => c.effect(() => c.dshQq.onMessage?.(channel.heard) ?? (() => {}), 'dsh-dot/trunk: qq messages'));
   ctx.effect(() => () => channel.stop(), 'dsh-dot/trunk: batches waiting');
-  ctx.provide?.('dshDotTrunk', { home, session: () => sessionId, hers: (id) => Boolean(id) && id === sessionId, send: (args) => channel.send(args) });
+  ctx.provide?.('dshDotTrunk', { home, session: () => sessionId, hers: (id, cwd) => Boolean(id) && (id === sessionId || (making > 0 && cwd === herDir)), send: (args) => channel.send(args) });
 
   // ── /dot ──
   const status = () => {

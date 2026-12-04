@@ -426,3 +426,15 @@ test('trunk quotes: what cannot be fetched is said as such, and the mark of the 
   assert.match(got[1], /引用的那条取不到（这个 QQ 不能按编号取消息）/);
   ch.stop();
 });
+
+test('trunk: her conversation is hers already while it is being made — what asks at agent/created (compat) hears yes, by its folder', async () => {
+  const h = host();
+  bootNew(h);
+  const seen = [];
+  h.ctx.on('agent/created', ({ agent }) => { seen.push(h.provided.dshDotTrunk.hers(agent.id, agent.session.header.cwd)); seen.push(h.provided.dshDotTrunk.hers(agent.id, '/elsewhere')); });
+  h.qq.emit(msg({ text: '喂？' }));
+  await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(seen, [true, false]);
+  assert.equal(h.provided.dshDotTrunk.hers('x9', join(h.home, 'her')), false, 'once made, only her session id');
+  h.stop();
+});
