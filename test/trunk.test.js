@@ -498,13 +498,13 @@ test('trunk gates: her hands\' calls are judged by dot/gates.js and a step that 
   const next = async () => 'next';
   const kid = asChild(child('c1', 'phone')), pc = asChild(child('c2', 'computer')), box = asChild(child('c3', 'host'));
   const r1 = await pre({ name: 'mcp__dot-phone__mobile_install_app', input: { path: 'x.apk' }, agent: kid }, next);
-  assert.equal(r1.kind, 'deny'); assert.match(r1.reason, /^这一步要先问过他：在手机上装 App。现在没做。/);
+  assert.equal(r1.kind, 'deny'); assert.match(r1.reason, /^这一步现在不能替他做：在手机上装 App。没做。/);
   const again = await pre({ name: 'mcp__dot-phone__mobile_install_app', input: { path: 'x.apk' }, agent: kid }, next);
   assert.equal(again.kind, 'deny', 'no yes is kept: asked again, refused again');
   assert.match((await pre({ name: 'mcp__dot-phone__mobile_launch_app', input: { packageName: 'com.eg.android.AlipayGphone' }, agent: kid }, next)).reason, /^这一步不做：打开 com\.eg\.android\.AlipayGphone/);
   assert.equal(await pre({ name: 'mcp__dot-phone__mobile_list_apps', input: {}, agent: kid }, next), 'next');
   const e = { name: 'bash', input: { command: 'sudo rm -rf /' }, agent: pc };
-  assert.match((await pre(e, next)).reason, /要先问过他：用管理员权限/);
+  assert.match((await pre(e, next)).reason, /现在不能替他做：用管理员权限/);
   assert.equal(e.dotGated, true, 'computer/gate.js leaves it to these gates');
   assert.equal(await pre({ name: 'bash', input: { command: 'ls' }, agent: pc }, next), 'next');
   assert.match((await pre({ name: 'bash', input: { command: 'ls', workdir: '/x' }, agent: box }, next)).reason, /^这一步没做：本机上的命令不填 workdir/);

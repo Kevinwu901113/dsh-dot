@@ -87,6 +87,9 @@ function judge(t, args, { items, fg, onScreen, moved }) {
   if (POINT.test(t)) {
     // What is under a press that follows another action of the same batch is not on the screen yet: it cannot be judged.
     if (moved) return { tier: 'refuse', kind: 'unseen', what: '这一批里前面的动作会让屏幕变，后面要点的地方现在还看不到：这一批只做到这一下之前，看了新的屏幕再点' };
+    // A press given by a ref, or without both coordinates: the phone presses what the ref names, which is not read here — and
+    // every rule below goes by the words under the point. Not judged blind and let through: said, so it is pressed by x and y.
+    if (args.ref != null || !Number.isFinite(Number(args.x ?? NaN)) || !Number.isFinite(Number(args.y ?? NaN))) return { tier: 'refuse', kind: 'by-ref', what: '点哪里用坐标（x、y）说，不用 ref：按 ref 点的是什么，这里看不到' };
     // The screen could not be read, or which app is in front is not known: what the press would do cannot be told.
     if (fg === null || !items?.length) return { tier: 'ask', kind: 'blind', what: '屏幕上的字读不出来，要点的地方是什么看不清' };
     const word = wordsAt(items, Number(args.x), Number(args.y));

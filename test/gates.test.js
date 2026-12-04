@@ -218,3 +218,11 @@ test('host: on the machine dsh runs on only looking is theirs; what changes, con
   assert.equal(consent.allows({ kind: 'host', subject: '', thing: 't1' }), true);
   assert.equal(consent.allows({ kind: 'host', subject: '', thing: 't2' }), false);
 });
+
+test('gates: a press named by a ref, or without both coordinates, is not judged blind and let through — it is sent back to be pressed by x and y', () => {
+  const sc = screen(['安装', 800, 1500]);
+  const at = (input, tool = 'mcp__dot-phone__mobile_click_on_screen_at_coordinates') => classify({ tool, input, now: NOW, fg: 'com.google.android.packageinstaller/.Install', screen: sc });
+  assert.equal(at({ x: 800, y: 1500 }).kind, 'install');
+  for (const input of [{ ref: '@e39' }, { ref: '@e39', x: 10, y: 10 }, { x: 800 }, {}]) { const g = at(input); assert.equal(g.tier, 'refuse'); assert.equal(g.kind, 'by-ref'); }
+  assert.equal(at({ ref: '@e1' }, 'mcp__dot-phone__mobile_long_press_on_screen_at_coordinates').kind, 'by-ref');
+});
