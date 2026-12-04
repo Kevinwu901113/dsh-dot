@@ -33,7 +33,7 @@ import { handsPlaceOf, PHONE_TOOL_PREFIX, PHONE_TYPE_TOOL, VM_TOOL_PREFIX } from
 import { deny } from '../refusals.js';
 import { MEMORY_FILE, MESSAGE_SOURCE, sentText, systemText } from './text.js';
 import { createChannel } from './channel.js';
-import { createProbe } from './probe.js';
+import { createProbe, textOf } from './probe.js';
 
 /** Her conversation's agent preset (cordis.patch.yml: preset-dot-chat). Not `dot`, the old trunk's. */
 export const TRUNK_PRESET = 'dot-chat';
@@ -205,6 +205,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     const a = agent.ctx;
     memory = readMemory();
     probe.note('preset.sessionHeader', agent.session?.header?.agentPreset ?? null);
+    probe.note('hands.subagents', typeof ctx.get('subagents')?.startActivation === 'function');
     probe.note('agentCtx', { tools: typeof a.tools?.register === 'function', systemPrompt: typeof a.systemPrompt?.section === 'function', on: typeof a.on === 'function', why: '' });
     const flags = {};
     const degrade = (what, why) => {
@@ -297,6 +298,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   ctx.on('session/event', (session, event) => {
     if (!sessionId || session?.id !== sessionId) return;
     probe.event(event);
+    if (event?.type === 'user/message' && event.data?.source?.kind === 'subagent-settled') probe.note('hands.notice', head(textOf(event.data.content), 300));
     if (/compact/i.test(String(event?.type ?? ''))) memory = readMemory();
     if (event?.type === 'turn/end') probe.write();
   });
@@ -305,6 +307,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   ctx.on('llm/stream', (options, next) => {
     try {
       if (sessionId && String(options?.sessionId ?? '') === sessionId && !options.purpose && !probe.request(options, systemNow())) current?.degrade('sections', 'the system prompt in her request is not the one the plugin wrote');
+      if (hands.has(String(options?.sessionId ?? ''))) probe.note('hands.requestTools', (options.tools ?? []).map((t) => t?.name ?? t?.function?.name ?? '?'));
     } catch { /* never in the way */ }
     return next();
   }, { global: true });
@@ -345,6 +348,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     },
   }), 'dsh-dot/trunk: /dot command'));
 
+  probe.note('hands.subagents', typeof ctx.get('subagents')?.startActivation === 'function');
   probe.write();
   logger.info(`dot ready — new trunk — ${buildText()} — her folder ${herDir}${sessionId ? `, conversation ${sessionId}` : ''}`);
   return { channel, probe, status, systemNow, refusal, hands, session: () => sessionId, origin: () => origin };

@@ -58,6 +58,7 @@ export function createProbe({ file, ours, build = '', logger = {} }) {
     request: { seen: 0, why: NOT_YET },
     hostMessages: { value: [], why: NOT_YET },
     turnStopping: { registered: null, fired: 0 },
+    hands: { subagents: null, schema: null, why: '她还没交过事：让她交一件，等通知回来再看' },
     sessionEvents: { types: [] },
     degraded: [],
   };
@@ -78,12 +79,15 @@ export function createProbe({ file, ours, build = '', logger = {} }) {
       if (!hostMessages.some((x) => x.key === k)) hostMessages.push({ key: k, from: 'request', role: m.role, kind, form: m?.source?.form ?? '', text });
     }
     const effective = system === expected;
+    const hand = (Array.isArray(options?.tools) ? options.tools : []).find((t) => (t?.name ?? t?.function?.name) === 'hand');
+    // `hand`'s schema as the model gets it, and whether the host's delegation guidance (section tool:hand) got past her complete section.
+    p.hands = { ...p.hands, schema: hand ? hand.parameters ?? hand.function?.parameters ?? hand.input_schema ?? hand : null, sectionInRequest: system.includes('Start independent delegations') };
     p.request = { seen: (p.request.seen ?? 0) + 1, model: `${options?.provider ?? '?'}/${options?.model ?? '?'}`, reasoningEffort: options?.reasoningEffort ?? null, tools, systemChars: system.length, systemText: system, roles: (options?.messages ?? []).map((m) => m?.role).join(',') };
     p.completeSection = { ...p.completeSection, effective, why: effective ? '这次请求的系统提示和插件拼的一字不差' : `请求里的系统提示（${system.length} 字）和插件拼的（${String(expected).length} 字）不一样` };
     p.hostMessages = { value: hostMessages.map(({ key, ...x }) => x), why: hostMessages.length ? '' : '这些请求里没有不是插件送的 user 消息' };
     return effective;
   };
-  const assembly = (a) => { p.assembleWaterfall = { seen: (p.assembleWaterfall.seen ?? 0) + 1, sections: (a?.sections ?? []).map((s) => `${s.name} (${String(s.text ?? '').length})`), contexts: (a?.contexts ?? []).map((c) => `${c.name} (${String(c.text ?? '').length})`), tools: (a?.tools ?? []).map((t) => t?.name) }; };
+  const assembly = (a) => { p.hands = { ...p.hands, sectionInAssembly: (a?.sections ?? []).some((s) => s?.name === 'tool:hand') }; p.assembleWaterfall = { seen: (p.assembleWaterfall.seen ?? 0) + 1, sections: (a?.sections ?? []).map((s) => `${s.name} (${String(s.text ?? '').length})`), contexts: (a?.contexts ?? []).map((c) => `${c.name} (${String(c.text ?? '').length})`), tools: (a?.tools ?? []).map((t) => t?.name) }; };
   const event = (e) => {
     types.add(String(e?.type ?? '?'));
     p.sessionEvents = { types: [...types].sort() };

@@ -516,3 +516,26 @@ test('trunk gates: her hands\' calls are judged by dot/gates.js and a step that 
   assert.ok(h.audit.some((x) => x.event === 'trunk-gate' && x.tier === 'forbid'));
   h.stop();
 });
+
+test('trunk probe: hand\'s schema in her request, whether tool:hand got past her complete section, her children\'s headers and request tools, the host\'s notice', async () => {
+  const h = host();
+  const t = bootNew(h);
+  h.qq.emit(msg({ text: '在吗' }));
+  await new Promise((r) => setTimeout(r, 40));
+  const schema = { type: 'object', properties: { prompt: { type: 'string' }, agent_preset: { type: 'string', enum: ['dot-hands-phone'] } } };
+  const llm = h.handlers['llm/stream'][0];
+  await llm({ sessionId: 's1', messages: [{ role: 'system', content: t.systemNow() }], tools: [{ name: 'send' }, { name: 'hand', parameters: schema }] }, async () => 'ok');
+  const kid = asChild(child('c1', 'web'));
+  await h.emit('agent/created', { agent: kid });
+  await llm({ sessionId: 'c1', messages: [], tools: [{ name: 'web_search' }, { function: { name: 'web_fetch' } }] }, async () => 'ok');
+  const handler = h.handlers['session/event'][0];
+  handler({ id: 's1' }, { type: 'user/message', data: { content: [{ type: 'text', text: 'Subagent agent-1 completed. ' + 'x'.repeat(400) }], source: { kind: 'subagent-settled', form: 'notice' } } });
+  await h.cmd().handler({ rawInput: 'trunk probe' });
+  const p = JSON.parse(readFileSync(join(h.dsh, PROBE_FILE), 'utf8')).hands;
+  assert.deepEqual(p.schema, schema); assert.equal(p.sectionInRequest, false);
+  assert.deepEqual(p.created, { n: 1, agentPreset: 'dot-hands-web', origin: 'subagent', parentSession: 's1', cwd: '/tmp/her' });
+  assert.deepEqual(p.requestTools, ['web_search', 'web_fetch']);
+  assert.equal(p.notice.length <= 301, true); assert.match(p.notice, /^Subagent agent-1 completed\. x+/);
+  assert.equal(p.subagents, false, 'no subagents service in this fake host');
+  h.stop();
+});
