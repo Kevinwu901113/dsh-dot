@@ -220,6 +220,7 @@ dot 是一个在自己手机上过日子的角色：有自己的手机、账号�
 | `dshIm`、`schedule`、`budget` | IM 后备通道和投递目标；定时任务；可选的花费上限 |
 | `header.agentPreset`、`header.cwd` | 会话是哪个预设建的（她的、手的哪个地方）、命令从哪来 |
 | 宿主插件 | `cordis.patch.yml` 换掉 `dsh-subprocess-local`、改 `dsh-sandbox-policy` 和 `dsh-permission-presets`，用 `dsh-agent-preset` 建五个预设，用 `dsh-tool-fs` 的 `write` / `edit` 开关 |
+| 新主干（`dot.trunk = "new"`，`src/trunk/`） | `agent/created`（她的 agent：`agent.ctx.tools.register/restrict/guard`、`agent.ctx.systemPrompt.section({ complete })` 和 `suppressRuntimeContext()`、`agent.ctx.on('system-prompt/assemble' / 'agent/turn-stopping')`）；`tools/change`（重算藏哪些全局工具）；`session/event`（探针、压缩后重读记忆文件）；`llm/stream`（全局，只看她会话的请求：探针、`complete` 段是否生效）；`sessionController.create({ agentPreset: 'dot-chat' })`、`agents.get`、`followup` / `steer`；`dshQq.onMessage` / `send` / `gateFor` / `getMessage`；预设 `preset-dot-chat`。其中按 agent 作用域的 `complete` 段、`suppressRuntimeContext`、`turn-stopping` 没在 0.2.2 上验过，见 `/dot trunk probe` |
 | 插件之间的服务 | `dshDot`、`dshInterlude`、`dotMemory`、`dshPhone`、`dshComputer`、`dshQq`、`dshDotCompat`：组件互相只经 `ctx.get` 找，缺了照常跑 |
 
 ## 已知的缺口 / 还没定的

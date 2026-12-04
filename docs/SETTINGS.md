@@ -219,6 +219,7 @@ setx DSH_DOT_COMPUTER off
 | 键 | 默认 | 作用 |
 |---|---|---|
 | `enabled` | `true` | `false` 关掉联系人层 |
+| `trunk` | `"old"` | 用哪套主干（[TRUNK.md](TRUNK.md)）。`"old"`：现在这套，下面的键照旧。`"new"`：12-04 起在 dev 上试的新主干（`src/trunk/`）——她只是一条会话（插件用 `dot-chat` 预设在 `~/dot/her` 开），QQ 消息同一处来的等那边安静 2 秒（最多收 8 秒）合成一条送进去，话只从她的 `send` 工具出去，系统提示只有行为说明、人设卡原文和她自己写的 `~/dot/her/记忆.md`；只会聊天和 `ask`（设了 `dot.ask` 时）。选 `"new"` 时旧的 dot 本体、`interlude`、`memory` 三个组件都不启动，这一节里除了 `enabled`、`home`、`herEffort`、`ask` 以外的键都不起作用，`/dot` 只剩 `status` 和 `trunk probe`；手机、电脑、QQ、compat 照常。改了要重启 dsh。切换：`~/.dsh/dsh-dot.json` 的 `"dot"` 里加一行 `"trunk": "new"`（切回去改成 `"old"` 或删掉这一行） |
 | `home` | `~/dot` | 和另外两处保持一致 |
 | `phoneHomeAfterMs` | `180000` | 她在手机上的最后一步过后这么久，手机自己回到桌面（开在前台的 App 不出通知）；这之前接着做下一步就留在原地。App 不关，再打开还在原来那一页。0 = 不回 |
 | `handsMaxMs` | `600000` | 她的手做一件事（或她回答之后接着做的那一段）最长多久；超过就停，记为超时，带着手最后说的回来 |
