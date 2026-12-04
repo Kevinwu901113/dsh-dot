@@ -3,7 +3,14 @@
 // message (text.js messageText). Out: send() — one to three bubbles, one QQ message each, paced like typing; when
 // the place she is sending to says something meanwhile, what is not sent yet is not sent, and she is told so.
 // Nothing she writes outside send goes anywhere: this file is the only thing in the trunk that calls qq.send.
-import { gapMs, markOf, messageText, placeOf, sendProblem, withImages } from './text.js';
+// What did not go because QQ was not connected is written down (and kept across restarts); when QQ connects again
+// she is told so, and what those words were, in a message from the system — whether to send them now is hers.
+// Nothing is sent again by itself, and with nothing written down she is not told anything.
+import { gapMs, markOf, messageText, placeOf, reconnectedText, sendProblem, withImages } from './text.js';
+
+/** Why a send did not go when QQ is not connected (she is told when it is again). */
+export const NOT_CONNECTED = 'QQ 没连上，连上了会告诉你';
+const memoryList = () => { let v = []; return { get: () => v, set: (x) => { v = x; } }; };
 
 /** "owner" / a bare number / "user:<n>" / "group:<n>" → the place key a message from there would have. */
 export function placeKey(to, owner) {
@@ -20,9 +27,11 @@ export function placeKey(to, owner) {
  * @param o.store     () → the attachment store (pictures she can see), or undefined
  * @param o.quietMs / o.maxMs  the batch's clocks
  * @param o.sleep     (ms) → Promise (tests pass a fake)
- * → { heard(msg), send(args), pending(), stop() }
+ * @param o.missed    { get() → [...], set([...]) } where what did not go for want of a connection is kept (default: memory)
+ * → { heard(msg), send(args), status(qqStatus), pending(), missed(), stop() }
  */
-export function createChannel({ qq, into, origin, store = () => undefined, quietMs = 2000, maxMs = 8000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), audit = () => {}, logger = {} }) {
+export const MISSED_MAX = 10;
+export function createChannel({ qq, into, origin, store = () => undefined, quietMs = 2000, maxMs = 8000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), audit = () => {}, logger = {}, missed = memoryList() }) {
   const batches = new Map(); // place → { items, first, timer }
   const heardAt = new Map(); // place → when a message from it last came (a send to it stops for that)
   let chain = Promise.resolve();
@@ -68,6 +77,33 @@ export function createChannel({ qq, into, origin, store = () => undefined, quiet
     audit('trunk-message', { place, count: items.length, quotes: quotes.size, images: content.filter((c) => c.type === 'image').length });
   }
 
+  /** A send (or its rest) that did not go because QQ was not connected: written down once per place and words. */
+  function miss(to, parts) {
+    const bubbles = parts.filter((p) => p.text).map((p) => p.text), pictures = parts.flatMap((p) => p.pictures ?? []);
+    if (!bubbles.length && !pictures.length) return;
+    const same = (m) => m.to === to && JSON.stringify([m.bubbles, m.pictures]) === JSON.stringify([bubbles, pictures]);
+    const list = (missed.get() ?? []).filter((m) => !same(m));
+    list.push({ at: Date.now(), to, bubbles, pictures });
+    missed.set(list.slice(-MISSED_MAX));
+    audit('trunk-send-missed', { to, bubbles: bubbles.length, pictures: pictures.length });
+  }
+
+  // QQ connected again with something written down: one message to her, in the same line as the batches.
+  let telling = false;
+  function status(st) {
+    if (!(st?.connected || st?.state === 'connected') || telling || !(missed.get() ?? []).length) return;
+    telling = true;
+    chain = chain.then(async () => {
+      const list = missed.get() ?? [];
+      if (!list.length) return;
+      const text = reconnectedText(list);
+      await into(origin() || list[0].to, [{ type: 'text', text }], text);
+      missed.set([]);
+      audit('trunk-reconnected-told', { count: list.length });
+    }).catch((err) => { logger.warn?.(`trunk: could not tell her QQ is back: ${err.message}`); audit('trunk-reconnected-not-told', { why: String(err.message).slice(0, 200) }); })
+      .finally(() => { telling = false; });
+  }
+
   /**
    * Her send. → { status: 'sent', to, sent, said, cancelled, unsent, failed? } | { status: 'refused', why }.
    * Each bubble is one QQ message; a line break inside a bubble stays inside that message.
@@ -77,7 +113,7 @@ export function createChannel({ qq, into, origin, store = () => undefined, quiet
     const problem = sendProblem(args);
     if (problem) return refused(problem);
     const q = qq();
-    if (!q?.connected) return refused('QQ 没连上');
+    if (!q) return refused('这里没有 QQ');
     const from = origin();
     const to = String(args.to ?? '').trim() || from;
     if (!to) return refused('还没有人给你发过消息，不知道发去哪：写上 to');
@@ -91,6 +127,8 @@ export function createChannel({ qq, into, origin, store = () => undefined, quiet
       if (why) return refused(why);
     }
     const parts = [...bubbles.map((text) => ({ text })), ...(pictures.length ? [{ pictures }] : [])];
+    const offline = () => { miss(key, parts); return refused(NOT_CONNECTED); };
+    if (!q.connected) return offline();
     const began = Date.now(), said = [];
     let failed = '', unsent = [];
     for (const [i, part] of parts.entries()) {
@@ -104,8 +142,10 @@ export function createChannel({ qq, into, origin, store = () => undefined, quiet
         const r = await q.send(to, part.text ? part.text.replaceAll('\n', ' ') : '', part.pictures ?? []);
         if (part.text && (r?.sent ?? 0) > 0) said.push(part.text);
       } catch (err) {
-        if (!i) return refused(err.message);
-        failed = err.message; unsent = parts.slice(i); break;
+        if (!i) return q.connected ? refused(err.message) : offline();
+        failed = err.message; unsent = parts.slice(i);
+        if (!q.connected) { miss(key, unsent); failed = NOT_CONNECTED; }
+        break;
       }
     }
     const shown = (p) => p.text ?? p.pictures.join(' ');
@@ -115,7 +155,9 @@ export function createChannel({ qq, into, origin, store = () => undefined, quiet
   }
 
   return {
-    heard, send,
+    heard, send, status,
+    /** What did not go for want of a connection and she has not been told about yet. */
+    missed: () => missed.get() ?? [],
     /** Places with messages waiting for their clock, and how many each. */
     pending: () => Object.fromEntries([...batches].map(([k, b]) => [k, b.items.length])),
     stop: () => { for (const b of batches.values()) clearTimeout(b.timer); batches.clear(); },

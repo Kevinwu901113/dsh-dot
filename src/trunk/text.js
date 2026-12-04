@@ -114,6 +114,19 @@ export function stickersBlocks(v) {
 }
 
 /**
+ * What she is told when QQ is connected again after sends of hers did not go: when each was, where to, and the words
+ * (and pictures) word for word. `list`: [{ at, to, bubbles, pictures }], oldest first.
+ */
+export function reconnectedText(list, now = Date.now()) {
+  const lines = list.map((m) => {
+    const hm = stampOf(m.at).slice(6);
+    const what = [...(m.bubbles ?? []).map((b) => `「${b}」`), ...(m.pictures ?? []).map((p) => (/^sticker:/.test(p) ? `[表情包 ${p}]` : `[图 ${p}]`))].join('');
+    return `- ${hm} 发给 ${m.to}：${what}`;
+  });
+  return prompt('dot.trunk.reconnected', { stamp: stampOf(now), list: lines.join('\n') }).trim();
+}
+
+/**
  * Her whole system prompt, in a fixed order: how this works (dot.trunk.behavior), her card as it is on disk
  * (<home>/persona.md, read the way the persona component reads it), and her memory file as she last left it.
  * The card and the memory are put in as they are — never through the prompt filler, whose {placeholders} they
