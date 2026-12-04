@@ -92,6 +92,41 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+    # The new trunk's conversation (dot.trunk = "new", src/trunk/, docs/TRUNK.md). Begun empty, not preset-dot cut
+    # down: what a session needs, her own files (read / write / edit; the plugin keeps them to <home>/her), long tool
+    # results cut short, and the host's compaction. No persona, agent instructions or time context — the plugin writes
+    # her whole system prompt as one complete section and suppresses the runtime context — and no goals, schedules,
+    # subagents, todo, ask-user or shell. send and ask are the plugin's, registered on her agent alone.
+    - id: preset-dot-chat
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: dot-chat
+        name: dot-chat
+        description: dot 的新主干：一条会话，只有发消息、问外面的模型和她自己的文件（dsh-dot）
+        order: 95
+        plugins:
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: false
+              readImage: false
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
     # Her hands' own presets, one a place (tool-prefixes.js HANDS_PRESETS): the rows of `standard` that doing there takes,
     # and nothing to plan, delegate, ask or present with. A session's preset decides which host tools its requests list,
     # and nothing takes them out afterwards — so a thing on the web or on her phone is made with a preset that has no

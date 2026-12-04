@@ -1056,7 +1056,10 @@ export function apply(ctx, config = {}, deps = {}) {
     // `fromOwner`: his words in her main line (private only). `owner`: the number is his, wherever it was said — in a
     // group it stays a group message, marked as his.
     const owner = qq.isOwner(ev.user_id), fromOwner = !isGroup && owner;
+    // The message it quotes, when it quotes one (a reply segment): its id, for whoever wants the quoted words (get_msg).
+    const replyTo = Array.isArray(ev.message) ? ev.message.find((s) => s?.type === 'reply')?.data?.id : undefined;
     const msg = { kind: isGroup ? 'group' : 'private', userId: String(ev.user_id), groupId: isGroup ? String(ev.group_id) : '', who, text, fromOwner, owner, at: new Date().toISOString(), messageId: ev.message_id,
+      ...(replyTo !== undefined && replyTo !== null && replyTo !== '' ? { replyTo: String(replyTo) } : {}),
       ...(isGroup ? { mentioned: mentionedSelf(ev, selfId), ...(ev.group_name ? { groupName: String(ev.group_name) } : {}) } : {}) };
     if (fromOwner) lastOwnerAt = Date.now();
     recent.set(isGroup ? `group:${msg.groupId}` : `user:${msg.userId}`, Date.now());
@@ -1327,6 +1330,13 @@ export function apply(ctx, config = {}, deps = {}) {
   /** The groups she is in: [{ gid, name }] (OneBot get_group_list). */
   qq.groups = async () => ((await call('get_group_list', {})) ?? []).map((g) => ({ gid: String(g.group_id ?? ''), name: String(g.group_name ?? '') })).filter((g) => g.gid);
   qq.friends = async () => ((await call('get_friend_list', {})) ?? []).map((f) => ({ uid: String(f.user_id ?? ''), nickname: String(f.nickname ?? ''), remark: String(f.remark ?? '') })).filter((f) => f.uid);
+  /** One message by its id (OneBot get_msg) → { userId, who, text, self } (self: hers) — the words someone quoted. */
+  qq.getMessage = async (id) => {
+    const d = await call('get_msg', { message_id: /^-?\d+$/.test(String(id)) ? Number(id) : id });
+    if (!d) return null;
+    const userId = String(d.sender?.user_id ?? d.user_id ?? '');
+    return { userId, who: String(d.sender?.card || d.sender?.nickname || ''), text: segmentsToText(d.message ?? d.raw_message ?? '', qq.selfId), self: Boolean(qq.selfId) && userId === String(qq.selfId) };
+  };
   qq.setAccount = (n) => { cfg.qq = assertSafeQQ(n); qq.qq = cfg.qq; writeSettings({ qq: cfg.qq }); };
   qq.setOwner = (n) => { qq.owner = assertSafeQQ(n, 'owner QQ number'); writeSettings({ owner: qq.owner }); };
 

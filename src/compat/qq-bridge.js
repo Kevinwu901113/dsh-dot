@@ -229,7 +229,8 @@ export function hiddenFor(owner, names, { ownerDevices = true, hideBridgeTools =
 export function apply(ctx, config = {}) {
   const logger = ctx.logger('dsh-dot/compat');
   const cfg = { ...defaults, ...config, ...sectionOf('compat', (m) => logger.warn(m)) };
-  const hers = (id, cwd) => { try { return Boolean(ctx.get('dshDot')?.hers?.(id, cwd)); } catch { return false; } };
+  // Hers in either trunk: the old one's dshDot, or the new one's dshDotTrunk (src/trunk/), whichever is running.
+  const hers = (id, cwd) => { try { return Boolean(ctx.get('dshDot')?.hers?.(id, cwd) || ctx.get('dshDotTrunk')?.hers?.(id)); } catch { return false; } };
   hers.hands = (id, cwd) => { try { return Boolean(ctx.get('dshDot')?.isHands?.(id, cwd)); } catch { return false; } };
   hers.handsDevice = (id, cwd, preset) => { try { return ctx.get('dshDot')?.handsDevice?.(id, cwd, preset) ?? ''; } catch { return ''; } };
 
