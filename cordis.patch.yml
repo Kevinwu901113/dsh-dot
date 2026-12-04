@@ -124,7 +124,7 @@
               provider: spawn
               toolName: hand
               agentPreset: dot-hands-web
-              allowedAgentPresets: [dot-hands-phone, dot-hands-computer, dot-hands-web, dot-hands-host]
+              allowedAgentPresets: [dot-hands-phone, dot-hands-computer, dot-hands-web]
           - id: compaction
             name: cordis:group
             group: true

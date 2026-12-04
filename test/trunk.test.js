@@ -379,7 +379,7 @@ test('trunk preset: cordis.patch.yml declares dot-chat with only her files and c
   assert.deepEqual([...block.matchAll(/^ {10}- id: ([\w-]+)$/gm)].map((m) => m[1]), ['tool-fs', 'tool-subagent-control', 'tool-subagent', 'compaction']);
   assert.match(block, /name: '@deepseek-ai\/dsh-tool-fs'\n {12}config:\n {14}applyPatch: false\n {14}readImage: false\n/);
   assert.match(block, /name: '@deepseek-ai\/dsh-tool-subagent-control'\n {12}config:\n {14}interrupt: true\n/);
-  assert.match(block, /name: '@deepseek-ai\/dsh-tool-subagent'\n {12}config:\n {14}provider: spawn\n {14}toolName: hand\n {14}agentPreset: dot-hands-web\n {14}allowedAgentPresets: \[dot-hands-phone, dot-hands-computer, dot-hands-web, dot-hands-host\]\n/);
+  assert.match(block, /name: '@deepseek-ai\/dsh-tool-subagent'\n {12}config:\n {14}provider: spawn\n {14}toolName: hand\n {14}agentPreset: dot-hands-web\n {14}allowedAgentPresets: \[dot-hands-phone, dot-hands-computer, dot-hands-web\]\n/);
   assert.doesNotMatch(block, /persona|agent-instructions|time-context|goal|schedule|fork|todo|ask-user|bash|modelSelection/);
   // the four places' presets are there, and none names a tool only the old trunk registers (done, ask_her, wait_for)
   for (const place of ['phone', 'computer', 'web', 'host']) {
