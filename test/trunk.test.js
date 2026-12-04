@@ -12,7 +12,8 @@ import { apply as applyMemory } from '../src/memory/memory.js';
 import { apply as applyInterlude } from '../src/interlude/core.js';
 import { apply as applyQq } from '../src/qq/qq.js';
 import { newTrunk } from '../src/settings.js';
-import { applyTrunk, TRUNK_PRESET, TRUNK_SECTION, PROBE_FILE } from '../src/trunk/index.js';
+import { applyTrunk, TRUNK_PRESET, TRUNK_SECTION, PROBE_FILE, NOT_HERS } from '../src/trunk/index.js';
+import { classify as compatClassify } from '../src/compat/qq-bridge.js';
 import { createChannel, placeKey } from '../src/trunk/channel.js';
 import { gapMs, messageText, sendProblem, systemText, MESSAGE_SOURCE } from '../src/trunk/text.js';
 
@@ -257,7 +258,7 @@ test('trunk wiring: a message opens her conversation with the dot-chat preset; h
   assert.equal(sec.length, 1); assert.equal(sec[0].name, TRUNK_SECTION); assert.equal(sec[0].complete, true); assert.equal(sec[0].interpolate, false);
   assert.equal(sec[0].text(), t.systemNow());
   assert.equal(a.ctx.systemPrompt.suppressed, 1);
-  assert.deepEqual(a.ctx.tools.restricted, [{ deny: ['qq_send', 'qq_sticker_keep', 'mcp__dot-phone__mobile_list_apps', 'phone_zoom'] }], 'everything global hidden from her');
+  assert.deepEqual(a.ctx.tools.restricted, [{ deny: ['qq_send', 'qq_sticker_keep', 'mcp__dot-phone__mobile_list_apps', 'phone_zoom'] }, ...NOT_HERS.map((n) => ({ deny: [n] }))], 'everything global hidden from her, and the subagent control tools that are not hers');
   // the guard: not hers, or a file outside her folder, is refused; her own files are not
   const guard = a.ctx.tools.guards[0];
   assert.match(guard({ name: 'qq_send', input: {} }), /这里没有 qq_send/);
@@ -267,6 +268,8 @@ test('trunk wiring: a message opens her conversation with the dot-chat preset; h
   assert.equal(guard({ name: 'edit', input: { path: '记忆.md' } }), undefined);
   assert.equal(guard({ name: 'write', input: { file_path: join(h.home, 'her', '记忆.md') } }), undefined);
   assert.equal(guard({ name: 'send', input: {} }), undefined);
+  assert.equal(guard({ name: 'interrupt_agent', input: { agent: 'agent-1' } }), undefined);
+  assert.match(guard({ name: 'send_message', input: {} }), /这里没有 send_message。你现在能用的只有 send、hand、interrupt_agent、ask/);
   // another agent (a session opened by hand, qq-bridge's) gets nothing
   const other = makeAgent('x1', '/elsewhere', undefined);
   await h.emit('agent/created', { agent: other, source: 'startup' });
@@ -372,9 +375,17 @@ test('trunk preset: cordis.patch.yml declares dot-chat with only her files and c
   const at = yml.indexOf(`        id: ${TRUNK_PRESET}\n`);
   assert.ok(at > 0);
   const block = yml.slice(at, yml.indexOf('\n    - id: ', at));
-  assert.deepEqual([...block.matchAll(/^ {10}- id: ([\w-]+)$/gm)].map((m) => m[1]), ['tool-fs', 'compaction']);
+  assert.deepEqual([...block.matchAll(/^ {10}- id: ([\w-]+)$/gm)].map((m) => m[1]), ['tool-fs', 'tool-subagent-control', 'tool-subagent', 'compaction']);
   assert.match(block, /name: '@deepseek-ai\/dsh-tool-fs'\n {12}config:\n {14}applyPatch: false\n {14}readImage: false\n/);
-  assert.doesNotMatch(block, /persona|agent-instructions|time-context|goal|schedule|subagent|todo|ask-user|bash/);
+  assert.match(block, /name: '@deepseek-ai\/dsh-tool-subagent-control'\n {12}config:\n {14}interrupt: true\n/);
+  assert.match(block, /name: '@deepseek-ai\/dsh-tool-subagent'\n {12}config:\n {14}provider: spawn\n {14}toolName: hand\n {14}agentPreset: dot-hands-web\n {14}allowedAgentPresets: \[dot-hands-phone, dot-hands-computer, dot-hands-web, dot-hands-host\]\n/);
+  assert.doesNotMatch(block, /persona|agent-instructions|time-context|goal|schedule|fork|todo|ask-user|bash|modelSelection/);
+  // the four places' presets are there, and none names a tool only the old trunk registers (done, ask_her, wait_for)
+  for (const place of ['phone', 'computer', 'web', 'host']) {
+    const at2 = yml.indexOf(`        id: dot-hands-${place}\n`);
+    assert.ok(at2 > 0, place);
+    assert.doesNotMatch(yml.slice(at2, yml.indexOf('\n    - id: ', at2) >>> 0), /ask_her|wait_for|\bdone\b|dsh-dot-life/);
+  }
 });
 
 class FakeSocket extends EventEmitter {
@@ -436,5 +447,39 @@ test('trunk: her conversation is hers already while it is being made — what as
   await new Promise((r) => setTimeout(r, 40));
   assert.deepEqual(seen, [true, false]);
   assert.equal(h.provided.dshDotTrunk.hers('x9', join(h.home, 'her')), false, 'once made, only her session id');
+  h.stop();
+});
+
+// Her hands, the host's subagents: a child of her conversation is told by its session header.
+const child = (id, place, parent = 's1') => makeAgent(id, join('/tmp', 'her'), `dot-hands-${place}`, {});
+const asChild = (a, parent = 's1') => { Object.assign(a.session.header, { origin: 'subagent', parentSession: parent }); return a; };
+
+test('trunk hands: one thing a place — `hand` is refused while that place has a live child of hers (or one just let through); compat sees her children as hands at their place', async () => {
+  const h = host();
+  bootNew(h);
+  h.qq.emit(msg({ text: '在吗' }));
+  await new Promise((r) => setTimeout(r, 40));
+  const guard = her(h).ctx.tools.guards[0], trunk = h.provided.dshDotTrunk;
+  assert.equal(guard({ name: 'hand', input: { agent_preset: 'dot-hands-phone', prompt: '看天气', description: '看天气' } }), undefined);
+  assert.match(guard({ name: 'hand', input: { agent_preset: 'dot-hands-phone' } }), /^手机那边已经有一件事在办/, 'let through a moment ago: its child is not there yet, still one');
+  const kid = asChild(child('c1', 'phone'));
+  await h.emit('agent/created', { agent: kid });
+  assert.match(guard({ name: 'hand', input: { agent_preset: 'dot-hands-phone' } }), /手机那边/);
+  assert.equal(guard({ name: 'hand', input: { prompt: '查一下' } }), undefined, 'no agent_preset: the web place, which is free');
+  assert.match(guard({ name: 'hand', input: {} }), /查资料那边/);
+  assert.equal(guard({ name: 'hand', input: { agent_preset: 'dot-hands-computer' } }), undefined);
+  // compat: the child is her hands at the phone, by its header; someone else's subagent is not
+  assert.equal(trunk.isHands('c1', '/tmp/her', kid.session.header), true);
+  assert.equal(trunk.handsDevice('c1', '/tmp/her', 'dot-hands-phone', kid.session.header), 'phone');
+  const hers = Object.assign((id, cwd) => trunk.hers(id, cwd), { hands: trunk.isHands, handsDevice: trunk.handsDevice });
+  assert.equal(compatClassify({ id: 'c2', cwd: '/tmp/her', preset: 'dot-hands-web', header: { origin: 'subagent', parentSession: 's1', agentPreset: 'dot-hands-web' } }, null, hers), 'hands:web');
+  assert.equal(compatClassify({ id: 'c3', cwd: '/tmp/x', preset: 'dot-hands-web', header: { origin: 'subagent', parentSession: 'other', agentPreset: 'dot-hands-web' } }, null, hers), 'other');
+  assert.equal(compatClassify({ id: 's1', cwd: join(h.home, 'her'), preset: TRUNK_PRESET, header: { agentPreset: TRUNK_PRESET } }, null, hers), 'dot');
+  // the child gets nothing of hers
+  assert.equal(kid.ctx.tools.registered.length + kid.ctx.systemPrompt.sections.length, 0);
+  // done: the place is free again
+  await h.emit('agent/disposed', { agent: kid });
+  assert.equal(guard({ name: 'hand', input: { agent_preset: 'dot-hands-phone' } }), undefined);
+  assert.ok(h.audit.some((e) => e.event === 'trunk-hand-started' && e.place === 'phone'));
   h.stop();
 });

@@ -10,8 +10,10 @@
 //   the one way out — her `send` tool. What she writes besides tool calls is hers alone: nothing here reads it.
 //   her tools — send, ask (dot/ask.js as it is, when dot.ask is set) and the host's read / write / edit, kept to
 //     her own folder: registered on her agent alone (agent.ctx), everything global hidden from it and refused.
+//   her hands — the host's own subagents (preset-dot-chat: `hand`, `interrupt_agent`), one of four places a thing.
+//     Here only: one thing a place (her guard on `hand`).
 //   /dot — status and the probe (probe.js), which says what the host really did, for step 0.
-// Not here, on purpose (steps 2–4): her old memory, hands, gates, schedules, reaching out by herself, the panel.
+// Not here, on purpose (steps 2–4): her old memory, gates, schedules, reaching out by herself, the panel.
 // Nothing of the old trunk (src/dot/*, interlude, memory) is loaded with this one; what the two share is the floor
 // under both: the QQ service, cut.js, the prompt files, settings, fsstore, the model gate.
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
@@ -25,6 +27,7 @@ import { effortFor } from '../llm-gate.js';
 import { buildText } from '../build.js';
 import { head } from '../cut.js';
 import { askSettings, createAsk } from '../dot/ask.js';
+import { handsPlaceOf } from '../tool-prefixes.js';
 import { MEMORY_FILE, MESSAGE_SOURCE, sentText, systemText } from './text.js';
 import { createChannel } from './channel.js';
 import { createProbe } from './probe.js';
@@ -37,6 +40,11 @@ export const TRUNK_SECTION = 'dot-trunk:system';
 export const FS_TOOLS = ['read', 'write', 'edit'];
 export const QUIET_MS = 2000, MAX_MS = 8000;
 export const PROBE_FILE = 'dsh-dot-trunk-probe.json';
+/** The host's subagent tools in her preset: handing a thing over, stopping one; the place she names none of; the control
+ * package's other tools, which are not hers. */
+export const HAND_TOOL = 'hand', STOP_TOOL = 'interrupt_agent', HAND_DEFAULT = 'dot-hands-web';
+export const NOT_HERS = ['send_message', 'wait_agent', 'list_agents', 'list_subagent_models'];
+const PLACE_NAME = { phone: '手机', computer: '你的电脑', web: '查资料', host: '他这台电脑' };
 
 /** Where `p` really is (the longest existing part resolved through its links), so a link out of her folder is seen as out. */
 function realOf(p) {
@@ -79,7 +87,10 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const day = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
   const asked = () => { const a = store.get('asked'); return a?.day === day() ? a.n : 0; };
   const ask = createAsk({ settings: askSettings(cfg.ask), used: asked, use: () => store.set('asked', { day: day(), n: asked() + 1 }), audit });
-  const allowed = new Set(['send', ...FS_TOOLS, ...(ask ? ['ask'] : [])]);
+  const allowed = new Set(['send', HAND_TOOL, STOP_TOOL, ...FS_TOOLS, ...(ask ? ['ask'] : [])]);
+  // Her hands now: child session id → place, from the session header the host writes (origin, parentSession, preset).
+  const hands = new Map(), starting = new Map(); // place → when a `hand` for it was let through (until its child shows)
+  const handOf = (h) => (sessionId && h?.origin === 'subagent' && h.parentSession === sessionId ? handsPlaceOf(h.agentPreset) || '?' : '');
 
   // ── her conversation ──
   let making = 0;
@@ -164,7 +175,14 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   /** Why her agent may not run this call ('' when it may): not one of hers, or a file outside her folder. */
   const refusal = (exec) => {
     const name = String(exec?.name ?? '');
-    if (!allowed.has(name)) return prompt('dot.trunk.refused.tool', { tool: name, tools: ['send', ...(ask ? ['ask'] : [])].join('、') });
+    if (!allowed.has(name)) return prompt('dot.trunk.refused.tool', { tool: name, tools: ['send', HAND_TOOL, STOP_TOOL, ...(ask ? ['ask'] : [])].join('、') });
+    if (name === HAND_TOOL) {
+      // One thing a place: the place is known before the call (agent_preset, or the default), so a second is refused here.
+      const place = handsPlaceOf(String((exec.input ?? exec.args ?? exec.arguments ?? {}).agent_preset ?? HAND_DEFAULT)) || '?';
+      const busy = [...hands.values()].includes(place) || Date.now() - (starting.get(place) ?? -Infinity) < 30_000;
+      if (busy) return prompt('dot.trunk.hand.busy', { place: PLACE_NAME[place] ?? place });
+      starting.set(place, Date.now());
+    }
     if (FS_TOOLS.includes(name)) {
       const args = exec.input ?? exec.args ?? exec.arguments ?? {};
       const path = String(args.path ?? args.file_path ?? args.file ?? '');
@@ -222,7 +240,10 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     };
     if (typeof a.tools?.register === 'function') {
       for (const t of [sendTool, askTool].filter(Boolean)) { try { a.tools.register(t); } catch (err) { degrade(`tool:${t.name}`, err); } }
-      if (typeof a.tools.restrict === 'function') hide();
+      if (typeof a.tools.restrict === 'function') {
+        hide();
+        for (const n of NOT_HERS) { try { a.tools.restrict({ deny: [n] }); } catch { /* not in her preset: nothing to hide */ } }
+      }
       try { a.tools.guard?.((exec) => refusal(exec) || undefined); } catch (err) { logger.warn(`trunk: guard: ${err.message}`); }
     } else degrade('tools', 'agent.ctx.tools.register is not a function: she has no send and no ask in this session');
     // 3. Whether the host's turn-stopping hook fires at all (nothing depends on it yet).
@@ -232,8 +253,15 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     audit('trunk-agent-ready', { session: agent.session?.id, tools: [...allowed] });
   }
 
-  ctx.on('agent/created', ({ agent } = {}) => { if (hers(agent)) setup(agent); });
-  ctx.on('agent/disposed', ({ agent } = {}) => { if (current?.agent === agent) current = null; });
+  ctx.on('agent/created', ({ agent } = {}) => {
+    const h = agent?.session?.header, place = handOf(h);
+    if (place) {
+      hands.set(agent.id, place); starting.delete(place);
+      probe.note('hands.created', { n: hands.size, agentPreset: h.agentPreset ?? null, origin: h.origin ?? null, parentSession: h.parentSession ?? null, cwd: h.cwd ?? null });
+      audit('trunk-hand-started', { session: agent.id, place });
+    } else if (hers(agent)) setup(agent);
+  });
+  ctx.on('agent/disposed', ({ agent } = {}) => { if (current?.agent === agent) current = null; hands.delete(agent?.id); });
   ctx.on('tools/change', () => current?.hide());
   ctx.on('session/event', (session, event) => {
     if (!sessionId || session?.id !== sessionId) return;
@@ -253,7 +281,12 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
 
   ctx.inject(['dshQq'], (c) => c.effect(() => c.dshQq.onMessage?.(channel.heard) ?? (() => {}), 'dsh-dot/trunk: qq messages'));
   ctx.effect(() => () => channel.stop(), 'dsh-dot/trunk: batches waiting');
-  ctx.provide?.('dshDotTrunk', { home, session: () => sessionId, hers: (id, cwd) => Boolean(id) && (id === sessionId || (making > 0 && cwd === herDir)), send: (args) => channel.send(args) });
+  ctx.provide?.('dshDotTrunk', {
+    home, session: () => sessionId, hers: (id, cwd) => Boolean(id) && (id === sessionId || (making > 0 && cwd === herDir)), send: (args) => channel.send(args),
+    // compat (per-session tools): a subagent of her conversation is her hands, at the place its preset names.
+    isHands: (id, cwd, header) => hands.has(id) || Boolean(handOf(header)),
+    handsDevice: (id, cwd, preset, header) => hands.get(id) ?? handsPlaceOf(preset ?? header?.agentPreset),
+  });
 
   // ── /dot ──
   const status = () => {
@@ -283,5 +316,5 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
 
   probe.write();
   logger.info(`dot ready — new trunk — ${buildText()} — her folder ${herDir}${sessionId ? `, conversation ${sessionId}` : ''}`);
-  return { channel, probe, status, systemNow, refusal, session: () => sessionId, origin: () => origin };
+  return { channel, probe, status, systemNow, refusal, hands, session: () => sessionId, origin: () => origin };
 }

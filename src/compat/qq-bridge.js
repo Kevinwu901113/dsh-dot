@@ -142,9 +142,9 @@ export function readBridge(root, env = process.env) {
  *   qqb-sandbox: any other qq-bridge session: a group, a whitelisted private chat on a qq-chat
  *                preset, or its slang learner (dsh id, cwd under its state/).
  */
-export function classify({ id = '', cwd = '', preset } = {}, bridge, hers) {
+export function classify({ id = '', cwd = '', preset, header } = {}, bridge, hers) {
   const m = BRIDGE_ID_RE.exec(String(id));
-  if (!m && hers?.hands?.(id, cwd)) { const device = String(hers.handsDevice?.(id, cwd, preset) ?? ''); return ['phone', 'computer', 'web', 'host'].includes(device) ? `hands:${device}` : 'hands'; }
+  if (!m && hers?.hands?.(id, cwd, header)) { const device = String(hers.handsDevice?.(id, cwd, preset, header) ?? ''); return ['phone', 'computer', 'web', 'host'].includes(device) ? `hands:${device}` : 'hands'; }
   if (!m && hers?.(id, cwd)) return 'dot';
   if (m) {
     if (m[1] !== 'p') return 'qqb-sandbox';
@@ -231,8 +231,9 @@ export function apply(ctx, config = {}) {
   const cfg = { ...defaults, ...config, ...sectionOf('compat', (m) => logger.warn(m)) };
   // Hers in either trunk: the old one's dshDot, or the new one's dshDotTrunk (src/trunk/), whichever is running.
   const hers = (id, cwd) => { try { return Boolean(ctx.get('dshDot')?.hers?.(id, cwd) || ctx.get('dshDotTrunk')?.hers?.(id, cwd)); } catch { return false; } };
-  hers.hands = (id, cwd) => { try { return Boolean(ctx.get('dshDot')?.isHands?.(id, cwd)); } catch { return false; } };
-  hers.handsDevice = (id, cwd, preset) => { try { return ctx.get('dshDot')?.handsDevice?.(id, cwd, preset) ?? ''; } catch { return ''; } };
+  // Her hands: the old trunk's by its own records; the new trunk's are the host's subagents of her conversation (the session header).
+  hers.hands = (id, cwd, header) => { try { return Boolean(ctx.get('dshDot')?.isHands?.(id, cwd) || ctx.get('dshDotTrunk')?.isHands?.(id, cwd, header)); } catch { return false; } };
+  hers.handsDevice = (id, cwd, preset, header) => { try { return ctx.get('dshDot')?.handsDevice?.(id, cwd, preset) || (ctx.get('dshDotTrunk')?.handsDevice?.(id, cwd, preset, header) ?? ''); } catch { return ''; } };
 
   let cached = null, cachedAt = 0, root = '', announced = false;
   const bridge = () => {
@@ -249,12 +250,12 @@ export function apply(ctx, config = {}) {
     }
     return cached;
   };
-  const owner = (id, cwd, preset) => classify({ id, cwd, preset }, bridge(), hers);
+  const owner = (id, cwd, preset, header) => classify({ id, cwd, preset, header }, bridge(), hers);
   const byCwd = Object.assign((i, c) => hers('', c), { hands: (i, c) => hers.hands('', c), handsDevice: (i, c) => hers.handsDevice('', c, '') });
   const ownerOfCwd = (cwd) => classify({ cwd }, bridge(), byCwd);
 
   /** Whose session is the one a system-prompt `text: (c) => …` is being built for. */
-  const ownerOf = (c) => { const s = c?.agent?.session; return owner(s?.id ?? '', s?.header?.cwd ?? '', s?.header?.agentPreset); };
+  const ownerOf = (c) => { const s = c?.agent?.session; return owner(s?.id ?? '', s?.header?.cwd ?? '', s?.header?.agentPreset, s?.header); };
   const api = {
     bridge, owner, ownerOf, ownerOfCwd,
     ignoredUins: () => bridge()?.botUins ?? [],
@@ -287,7 +288,7 @@ export function apply(ctx, config = {}) {
     scope.effect(() => scope.on('agent/created', ({ agent }) => {
       const s = agent?.session;
       if (!agent?.id || !agent.ctx?.tools) return;
-      const base = owner(agent.id, s?.header?.cwd, s?.header?.agentPreset);
+      const base = owner(agent.id, s?.header?.cwd, s?.header?.agentPreset, s?.header);
       // A conversation of hers made with her own preset is lean: of the shared layer too it sees only what is hers.
       let lean = false;
       try { lean = base === 'dot' && Boolean(ctx.get('dshDot')?.lean?.(agent.id, s?.header?.agentPreset)); } catch { lean = false; }

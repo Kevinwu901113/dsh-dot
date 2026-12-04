@@ -96,13 +96,17 @@
     # down: what a session needs, her own files (read / write / edit; the plugin keeps them to <home>/her), long tool
     # results cut short, and the host's compaction. No persona, agent instructions or time context — the plugin writes
     # her whole system prompt as one complete section and suppresses the runtime context — and no goals, schedules,
-    # subagents, todo, ask-user or shell. send and ask are the plugin's, registered on her agent alone.
+    # todo, ask-user or shell. send and ask are the plugin's, registered on her agent alone.
+    # Her hands are the host's own subagents (dsh-tool-subagent on the host's `spawn` provider, as Claude Code's): `hand`
+    # starts one in the background with one of the four places' presets below (dot-hands-web when she names none) and
+    # its result comes back to her as the host's notice; `interrupt_agent` stops one. The control package also brings
+    # send_message, wait_agent and list_agents: the plugin hides and refuses those for her (src/trunk/index.js).
     - id: preset-dot-chat
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: dot-chat
         name: dot-chat
-        description: dot 的新主干：一条会话，只有发消息、问外面的模型和她自己的文件（dsh-dot）
+        description: dot 的新主干：一条会话，只有发消息、交给手、问外面的模型和她自己的文件（dsh-dot）
         order: 95
         plugins:
           - id: tool-fs
@@ -110,6 +114,17 @@
             config:
               applyPatch: false
               readImage: false
+          - id: tool-subagent-control
+            name: '@deepseek-ai/dsh-tool-subagent-control'
+            config:
+              interrupt: true
+          - id: tool-subagent
+            name: '@deepseek-ai/dsh-tool-subagent'
+            config:
+              provider: spawn
+              toolName: hand
+              agentPreset: dot-hands-web
+              allowedAgentPresets: [dot-hands-phone, dot-hands-computer, dot-hands-web, dot-hands-host]
           - id: compaction
             name: cordis:group
             group: true
