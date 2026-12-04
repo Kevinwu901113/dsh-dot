@@ -1326,3 +1326,20 @@ Kevin："感觉现在很难给他长任务。他很容易直接结束然后就�
 **没做的**：记忆盒子（旧 `memory` 组件不加载；旧记忆导出成记忆文件是第 2 步）、手、关卡、定时、主动机会、面板、`/dot` 其余命令、`/dot reset` 之类的重置没碰。她第 1 步里不能办事。
 
 **没在 0.2.2 上验过的宿主接口**（本机只有 0.2.0-rc.2 的类型和 README，以下都靠探针在他的 Mac 上看）：`complete` 段按 agent 作用域生效、`suppressRuntimeContext()`、`agent.ctx.systemPrompt` / `agent.ctx.tools.register|restrict|guard` / `agent.ctx.on`、`agent/turn-stopping`、`agent/created` 在开会话时先于 `create()` 返回触发（我按 README 说的「creation 解析前串行等完」写的，另有会话 id 兜底）、`llm/stream` 里请求的 `sessionId` 和系统消息的形状、预设里 `dsh-tool-fs` 的工具名是不是 `read` / `write` / `edit`、宿主压缩的会话事件叫什么、steer 进去的 user 消息模型看到的样子（来源 kind 是 `dsh-dot`，不是 `user`）。
+
+### 第 3 步的第一小步：手（甲路线，宿主原生子代理）
+
+**做法**：不写自己的手。`preset-dot-chat` 里挂宿主的 `dsh-tool-subagent`（`provider: spawn`、`toolName: hand`、`agentPreset: dot-hands-web`、`allowedAgentPresets` 四个地方的预设）和 `dsh-tool-subagent-control`（`interrupt: true`）。宿主 0.2.2 的子代理只有后台 activation：`hand` 马上返回 `started subagent <名字>`，办完宿主往她会话送一条 user 消息（来源 kind `subagent-settled`，英文开头，后面是手最后的话）。她叫停用 `interrupt_agent`。control 还会带进 `send_message` / `wait_agent` / `list_agents`（`list_subagent_models` 只在开了 `modelDiscovery` 时有），她的 agent 上逐个 `restrict({ deny })` 藏掉，guard 也拒。不设默认预设时宿主会让子代理继承她的 `dot-chat`，所以默认设成最小的 `dot-hands-web`。四个手预设本来就不引用旧本体的 done / ask_her / wait_for（那些是旧本体全局注册、compat 按会话放行的），新主干下照常加载。
+
+**认出她的手**：子代理的会话头有 `origin: 'subagent'`、`parentSession`、`agentPreset`。`parentSession` 是她的会话、预设是 `dot-hands-*` 的，就是她在那个地方的手。`dshDotTrunk` 多了 `isHands(id, cwd, header)`、`handsDevice(id, cwd, preset, header)`；compat 的 `classify` 多传一个会话头，先问旧的 `dshDot`，再问它，得到 `hands:<地方>`，工具集照旧按 `hiddenFor` 给。
+
+**一个地方一件事**：`agent_preset` 在调用参数里，地方调用前就知道（不填就是 web）。她 agent 上的 guard 在 `hand` 时查：那个地方有活着的子代理（`agent/created` 记、`agent/disposed` 删），或 30 秒内刚放过一个还没见到子代理（同一条消息里并发的两个 `hand`），就拒，说「…那边已经有一件事在办」。宿主子代理办完会 dispose（`dsh-subagent` 的 settlement），叫停后空闲也会 settle。
+
+**闸**：全局 `tools/pre-execute`（prepend），只管会话头说是她的手的调用。地方是 host：每个调用 `classifyHost`；手机工具：`classify`（前台 App、屏幕，和旧的一样现读）；`bash` / `mcp__dot-vm__*`：`classifyComputer`（`computer/gate.js` 的 `riskOf`、页面），并设 `exec.dotGated` 让电脑自己的闸不再弹审批。有档就 `deny`，原因是中文（`dot.trunk.gate.forbid / him / ask`，批量要拆的用 `dot.gates.refuse`），让手停下、把停在哪写进最后的话。闸不带状态：「他同意过」第一版不表达，碰到就拒。
+
+**探针**多了 `hands`：`subagents` 服务在不在、她请求里 `hand` 的参数 schema、`tool:hand` 那段宿主提示在拼装里（`sectionInAssembly`）和她请求里（`sectionInRequest`）有没有、最近一个子代理的会话头、子代理请求里列的工具、闸拦了几次/拒了几次/最近一次、宿主通知前 300 字。
+
+**没做的、已知的**：
+- 本机测试是假宿主（仓库 node_modules 里没有 subagent 那几个包），预设能不能挂上、子代理会话头、通知原文、`complete` 段挡不挡 `tool:hand`、`subagent:identity`（control 注册的 required 运行时上下文，`suppressRuntimeContext` 关不掉，她会看到 “You are the root agent…”）都要真机看探针。
+- **host 地方的命令不会到本机**：`computer/subprocess.js` 按 cwd 判命令去哪，旧主干给 host 手的会话一个专门的文件夹；宿主子代理默认继承她的 cwd（`~/dot/her`），所以 host 手的 `bash` 会进她的电脑（VM）。没改，等定。
+- 她不在线（她的 agent 不活）时宿主的通知不补发；通知是英文头；结果不带截屏；她填错 `cwd`——都只记观察，没加机制。
