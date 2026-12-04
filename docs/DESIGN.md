@@ -1317,7 +1317,7 @@ Kevin："感觉现在很难给他长任务。他很容易直接结束然后就�
 
 **出去**：只有 `send({ to?, bubbles, images?, sticker? })`。`bubbles` 一到三条，一条一条消息；一条里的换行留在那条消息里（交给 `qq.send` 时用 U+2028 连起来，它发成一条带换行的）。只发表情包或图时可以没有 `bubbles`（这一点是我加的，原话是 1–3 条）。条与条之间隔「上一条字数 × 35 ms + 1.2 s，最多 4 s」。隔的时候那个地方又来了消息，剩下的不发，返回里如实写发了哪几条、哪几条没发。`to` 不写就是她最近收到的那批消息的来处；发去别处、或者带图，先过 `qq.gateFor`（就是 `sendGate`），被拦就把理由原样返回，不发审批卡。她写的非工具文字新主干一个字都不读。
 
-**工具面**：`send`、`ask`（设了 `dot.ask` 才有）、宿主的 `read` / `write` / `edit`。前两个注册在她的 `agent.ctx` 上，别的会话看不到；全局注册的（`qq_send`、手机和电脑的工具……）用 `agent.ctx.tools.restrict({ deny })` 藏起来，全局工具变了重算；再挂一个只对她的 `guard`：不是这五个的调用拒绝，`read` / `write` / `edit` 的路径不在 `~/dot/her` 下（按真实路径判，链接出去的算出去）也拒绝。compat 认她的会话为 `dot`（它多问一个 `dshDotTrunk` 服务）。
+**工具面**：`send`、`stickers`、`ask`（设了 `dot.ask` 才有）、宿主的 `read` / `write` / `edit`。插件自己的这几个注册在她的 `agent.ctx` 上，别的会话看不到；全局注册的（`qq_send`、手机和电脑的工具……）用 `agent.ctx.tools.restrict({ deny })` 藏起来，全局工具变了重算；再挂一个只对她的 `guard`：不是这几个的调用拒绝，`read` / `write` / `edit` 的路径不在 `~/dot/her` 下（按真实路径判，链接出去的算出去）也拒绝。compat 认她的会话为 `dot`（它多问一个 `dshDotTrunk` 服务）。
 
 **`/dot`**：只有 `status`（会话、预设、她最近一次请求里实际列的工具、系统提示字数、QQ、来处、等着的批、降级）和 `trunk probe`。
 
@@ -1326,3 +1326,7 @@ Kevin："感觉现在很难给他长任务。他很容易直接结束然后就�
 **没做的**：记忆盒子（旧 `memory` 组件不加载；旧记忆导出成记忆文件是第 2 步）、手、关卡、定时、主动机会、面板、`/dot` 其余命令、`/dot reset` 之类的重置没碰。她第 1 步里不能办事。
 
 **没在 0.2.2 上验过的宿主接口**（本机只有 0.2.0-rc.2 的类型和 README，以下都靠探针在他的 Mac 上看）：`complete` 段按 agent 作用域生效、`suppressRuntimeContext()`、`agent.ctx.systemPrompt` / `agent.ctx.tools.register|restrict|guard` / `agent.ctx.on`、`agent/turn-stopping`、`agent/created` 在开会话时先于 `create()` 返回触发（我按 README 说的「creation 解析前串行等完」写的，另有会话 id 兜底）、`llm/stream` 里请求的 `sessionId` 和系统消息的形状、预设里 `dsh-tool-fs` 的工具名是不是 `read` / `write` / `edit`、宿主压缩的会话事件叫什么、steer 进去的 user 消息模型看到的样子（来源 kind 是 `dsh-dot`，不是 `user`）。
+
+**12-04 真机试用后补的三处**（底层知道、却没如实给她的）：
+
+- **她的表情包**：收藏一直在 QQ 组件里（`~/.dsh/dsh-qq-stickers.json` 记清单，图在 `~/.dsh/stickers/<编号>.img`；别人发来的表情包收到时自动记下、后台下载一次就算存了，同一张图换了文件名也认得出）。每张有编号、谁发的、哪天存的、出现过几次；名字只有旧主干里她用 `qq_sticker_keep` 起过的才有，`looks`（画面描述）没有任何代码写过。新主干之前看不到这些，于是说「一张都没存」。现在加一个只读的 `stickers` 工具：不带参数列清单（最多 80 张，起过名的在前、其余新存的在前），`show` 一到四个编号就把那几张图放进工具结果里给她看（存进附件库，和 `phone_zoom` 给图的方式一样）。不放成她文件夹里的文件：那份清单是 QQ 组件的，放进她的文件夹就成了一份她能改、改了又不算数的副本。不给她起名的口：想记哪张是什么，记进她自己的记忆文件。`qq.js` 加了只读的 `stickerBytes(id)`，`stickerList()` 每张多给一个 `at`（存的日子）。

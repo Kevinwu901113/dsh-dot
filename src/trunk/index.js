@@ -8,7 +8,7 @@
 //   the one way in — QQ messages, batched per place (channel.js), go in as one user message: a turn of their own,
 //     or, while she is in a turn, into it at its next step (the host's steering).
 //   the one way out — her `send` tool. What she writes besides tool calls is hers alone: nothing here reads it.
-//   her tools — send, ask (dot/ask.js as it is, when dot.ask is set) and the host's read / write / edit, kept to
+//   her tools — send, stickers (her QQ sticker collection, read only), ask (dot/ask.js as it is, when dot.ask is set) and the host's read / write / edit, kept to
 //     her own folder: registered on her agent alone (agent.ctx), everything global hidden from it and refused.
 //   /dot — status and the probe (probe.js), which says what the host really did, for step 0.
 // Not here, on purpose (steps 2–4): her old memory, hands, gates, schedules, reaching out by herself, the panel.
@@ -25,7 +25,8 @@ import { effortFor } from '../llm-gate.js';
 import { buildText } from '../build.js';
 import { head } from '../cut.js';
 import { askSettings, createAsk } from '../dot/ask.js';
-import { MEMORY_FILE, MESSAGE_SOURCE, sentText, systemText } from './text.js';
+import { imageType } from '../qq/qq.js';
+import { MEMORY_FILE, MESSAGE_SOURCE, sentText, stickersBlocks, systemText } from './text.js';
 import { createChannel } from './channel.js';
 import { createProbe } from './probe.js';
 
@@ -37,6 +38,8 @@ export const TRUNK_SECTION = 'dot-trunk:system';
 export const FS_TOOLS = ['read', 'write', 'edit'];
 export const QUIET_MS = 2000, MAX_MS = 8000;
 export const PROBE_FILE = 'dsh-dot-trunk-probe.json';
+/** Her stickers tool: at most this many in the list, at most this many pictures shown at once. */
+export const STICKERS_LISTED = 80, STICKERS_SHOWN = 4;
 
 /** Where `p` really is (the longest existing part resolved through its links), so a link out of her folder is seen as out. */
 function realOf(p) {
@@ -79,7 +82,8 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const day = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
   const asked = () => { const a = store.get('asked'); return a?.day === day() ? a.n : 0; };
   const ask = createAsk({ settings: askSettings(cfg.ask), used: asked, use: () => store.set('asked', { day: day(), n: asked() + 1 }), audit });
-  const allowed = new Set(['send', ...FS_TOOLS, ...(ask ? ['ask'] : [])]);
+  const mine = ['send', 'stickers', ...(ask ? ['ask'] : [])]; // her own tools, besides the host's file tools
+  const allowed = new Set([...mine, ...FS_TOOLS]);
 
   // ── her conversation ──
   let making = 0;
@@ -149,6 +153,37 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     output: { schema: { type: 'object', properties: { status: { type: 'string' } }, required: ['status'], additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: sentText(v) }] },
     execute: (args) => channel.send(args),
   };
+  // Her sticker collection is the QQ component's (qq/stickers.js: stickers sent to her are kept there by themselves);
+  // this tool only reads it: the list, and the pictures she asks to see, saved in the attachment store for her to look at.
+  async function stickers(args = {}) {
+    const q = ctx.get('dshQq');
+    if (typeof q?.stickerList !== 'function') return { status: 'failed', why: '这里没有 QQ，也就没有表情包收藏' };
+    const want = [...new Set([].concat(args.show ?? []).map((x) => String(x ?? '').trim().toLowerCase().replace(/^sticker:\s*/, '')).filter(Boolean))];
+    if (!want.length) {
+      const all = q.stickerList(1000) ?? [];
+      return { status: 'ok', total: all.length, list: all.slice(0, STICKERS_LISTED).map(({ id, note, from, seen, at }) => ({ id, note, from, seen, at })) };
+    }
+    const shown = [], missing = [];
+    const store = ctx.get('attachments');
+    for (const id of want.slice(0, STICKERS_SHOWN)) {
+      const buf = q.stickerBytes?.(id);
+      if (!buf) { missing.push({ id: `sticker:${id}`, why: '你的收藏里没有这个编号' }); continue; }
+      if (typeof store?.saveImages !== 'function') { missing.push({ id: `sticker:${id}`, why: '这里没有地方放图给你看（没有附件库）' }); continue; }
+      try {
+        const [ref] = await store.saveImages([{ data: new Uint8Array(buf), mediaType: imageType(buf), name: `sticker-${id}` }]);
+        shown.push({ id, ref });
+      } catch (err) { missing.push({ id: `sticker:${id}`, why: head(String(err?.message ?? err), 120) }); }
+    }
+    for (const id of want.slice(STICKERS_SHOWN)) missing.push({ id: `sticker:${id}`, why: `一次最多看 ${STICKERS_SHOWN} 张` });
+    return { status: 'ok', shown, missing };
+  }
+  const stickersTool = {
+    name: 'stickers',
+    description: prompt('dot.trunk.stickers-tool'),
+    parameters: { type: 'object', properties: { show: { type: 'array', items: { type: 'string' }, description: `要看的表情包编号（"sticker:编号"），最多 ${STICKERS_SHOWN} 个；不写就列清单` } }, additionalProperties: false },
+    output: { schema: { type: 'object', properties: { status: { type: 'string' } }, required: ['status'], additionalProperties: true }, render: (_a, v) => stickersBlocks(v) },
+    execute: (args) => stickers(args),
+  };
   const left = (v) => (v?.left == null ? '' : `今天还能问 ${v.left} 次。`);
   const askTool = ask && {
     name: 'ask',
@@ -164,7 +199,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   /** Why her agent may not run this call ('' when it may): not one of hers, or a file outside her folder. */
   const refusal = (exec) => {
     const name = String(exec?.name ?? '');
-    if (!allowed.has(name)) return prompt('dot.trunk.refused.tool', { tool: name, tools: ['send', ...(ask ? ['ask'] : [])].join('、') });
+    if (!allowed.has(name)) return prompt('dot.trunk.refused.tool', { tool: name, tools: mine.join('、') });
     if (FS_TOOLS.includes(name)) {
       const args = exec.input ?? exec.args ?? exec.arguments ?? {};
       const path = String(args.path ?? args.file_path ?? args.file ?? '');
@@ -221,7 +256,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       if (deny.length) { try { lift = a.tools.restrict({ deny }); } catch (err) { logger.warn(`trunk: restrict: ${err.message}`); } }
     };
     if (typeof a.tools?.register === 'function') {
-      for (const t of [sendTool, askTool].filter(Boolean)) { try { a.tools.register(t); } catch (err) { degrade(`tool:${t.name}`, err); } }
+      for (const t of [sendTool, stickersTool, askTool].filter(Boolean)) { try { a.tools.register(t); } catch (err) { degrade(`tool:${t.name}`, err); } }
       if (typeof a.tools.restrict === 'function') hide();
       try { a.tools.guard?.((exec) => refusal(exec) || undefined); } catch (err) { logger.warn(`trunk: guard: ${err.message}`); }
     } else degrade('tools', 'agent.ctx.tools.register is not a function: she has no send and no ask in this session');

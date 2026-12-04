@@ -90,6 +90,29 @@ export function sentText(v) {
   return out.join('\n');
 }
 
+/** One of her stickers as a line of the list: its id, her name for it, who sent it (how often), the day it was kept. */
+export function stickerLine(s) {
+  const from = !s.from ? '' : s.from === '自己存的' ? '自己存的' : `${nameText(s.from)} 发的${s.seen > 1 ? ` ×${s.seen}` : ''}`;
+  const day = /^\d{4}-(\d{2})-(\d{2})$/.exec(String(s.at ?? ''));
+  return [`sticker:${s.id}${s.note ? ` ${oneLine(s.note)}` : ''}`, from, day ? `${day[1]}-${day[2]} 存的` : ''].filter(Boolean).join(' · ');
+}
+
+/**
+ * What her stickers tool shows her: the list (v.list, of v.total), or the pictures she asked to see (v.shown: { id,
+ * ref }), each under its id, and what could not be shown and why (v.missing: { id, why }).
+ */
+export function stickersBlocks(v) {
+  if (v?.status === 'failed') return [{ type: 'text', text: prompt('dot.trunk.stickers.failed', { what: '', why: v.why ?? '' }).trim() }];
+  const out = [];
+  if (Array.isArray(v?.list)) {
+    const more = v.total > v.list.length ? `，这里列了 ${v.list.length} 张（起过名的在前，其余新存的在前）` : '';
+    out.push({ type: 'text', text: v.total ? prompt('dot.trunk.stickers', { n: v.total, more, list: v.list.map(stickerLine).join('\n') }).trim() : prompt('dot.trunk.stickers.none').trim() });
+  }
+  for (const s of v?.shown ?? []) out.push({ type: 'text', text: `sticker:${s.id}` }, { type: 'image', attachment: s.ref });
+  for (const m of v?.missing ?? []) out.push({ type: 'text', text: prompt('dot.trunk.stickers.failed', { what: `${m.id} `, why: m.why }).trim() });
+  return out.length ? out : [{ type: 'text', text: prompt('dot.trunk.stickers.none').trim() }];
+}
+
 /**
  * Her whole system prompt, in a fixed order: how this works (dot.trunk.behavior), her card as it is on disk
  * (<home>/persona.md, read the way the persona component reads it), and her memory file as she last left it.

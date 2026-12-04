@@ -14,7 +14,8 @@ import { apply as applyQq } from '../src/qq/qq.js';
 import { newTrunk } from '../src/settings.js';
 import { applyTrunk, TRUNK_PRESET, TRUNK_SECTION, PROBE_FILE } from '../src/trunk/index.js';
 import { createChannel, placeKey } from '../src/trunk/channel.js';
-import { gapMs, messageText, sendProblem, systemText, MESSAGE_SOURCE } from '../src/trunk/text.js';
+import { gapMs, messageText, sendProblem, stickerLine, systemText, MESSAGE_SOURCE } from '../src/trunk/text.js';
+import { createStickers } from '../src/qq/stickers.js';
 
 const HIM = '987654321';
 // A card with what a prompt filler would eat ({name}, {{model}}) and spacing of its own: it must reach her as it is.
@@ -30,6 +31,9 @@ function fakeQq() {
     isOwner: (u) => String(u) === HIM,
     gateFor: ({ to }) => (to === 'group:555' ? 'dsh-dot/qq: message to group:555, who has not written to her recently: …' : null),
     send: async (to, text, images = []) => { sent.push({ to, text, images }); return { sent: 1, said: [text] }; },
+    stickers: [{ id: 'ab12cd34ef', note: '无语', from: '自己存的', seen: 1, picked: true, at: '2026-11-28' }, { id: '0f9e8d7c6b', note: '', from: '阿满', seen: 3, picked: false, at: '2026-12-01' }],
+    stickerList(n = 12) { return this.stickers.slice(0, n); },
+    stickerBytes: (ref) => (String(ref).replace(/^sticker:/, '') === 'ab12cd34ef' ? Buffer.from('89504e470d0a1a0a0000', 'hex') : null),
     getMessage: async (id) => {
       if (id === '7001') return { userId: '10001', who: '木槿', text: '楼下新开那家粉店不太行', self: true };
       if (id === '7002') return { userId: '123456', who: '阿满', text: '第一行\n第二行', self: false };
@@ -85,6 +89,7 @@ function host({ settings = { dot: { trunk: 'new' } }, agentOpts, refusePreset = 
     get: (n) => ({
       dshQq: qq, sessionController: controller, agents: { get: (id) => agents.get(id) },
       dshComputer: { audit: (e) => audit.push(e) },
+      attachments: { imageLimits: {}, saveImages: async (xs) => xs.map((x) => ({ attachmentId: `att-${x.name}`, mediaType: x.mediaType, bytes: x.data.length })) },
       tools: { schemas: () => globals.map((name) => ({ name })), register: () => () => {} },
       commands: { register: (c) => { cmd = c; return () => {}; } },
     }[n]),
@@ -252,7 +257,7 @@ test('trunk wiring: a message opens her conversation with the dot-chat preset; h
   assert.equal(m.source.kind, MESSAGE_SOURCE.kind); assert.equal(m.source.form, MESSAGE_SOURCE.form);
   assert.match(m.content[0].text, /私聊\n\[他\]：在吗\n\[他\]：你昨天说的那个\n {2}↳ 引用 \[你\]：楼下新开那家粉店不太行$/);
   // registered on her agent: two tools, one complete section, runtime context suppressed
-  assert.deepEqual(a.ctx.tools.registered.map((x) => x.name), ['send', 'ask']);
+  assert.deepEqual(a.ctx.tools.registered.map((x) => x.name), ['send', 'stickers', 'ask']);
   const sec = a.ctx.systemPrompt.sections;
   assert.equal(sec.length, 1); assert.equal(sec[0].name, TRUNK_SECTION); assert.equal(sec[0].complete, true); assert.equal(sec[0].interpolate, false);
   assert.equal(sec[0].text(), t.systemNow());
@@ -437,4 +442,63 @@ test('trunk: her conversation is hers already while it is being made — what as
   assert.deepEqual(seen, [true, false]);
   assert.equal(h.provided.dshDotTrunk.hers('x9', join(h.home, 'her')), false, 'once made, only her session id');
   h.stop();
+});
+
+test('trunk stickers: she can list her collection (names, who sent it, the day) and look at up to four; send tells her where to find them', async () => {
+  const h = host();
+  bootNew(h);
+  h.qq.emit(msg({ text: '你存了哪些表情包' }));
+  await new Promise((r) => setTimeout(r, 40));
+  const tool = her(h).ctx.tools.registered.find((t) => t.name === 'stickers');
+  assert.ok(tool, 'registered on her agent');
+  assert.match(tool.description, /别人在 QQ 上发给你的表情包会自动存进来/);
+  assert.match(her(h).ctx.tools.registered[0].description, /你有哪些用 stickers 看/);
+  const list = await tool.execute({});
+  assert.equal(list.total, 2);
+  const text = tool.output.render({}, list)[0].text;
+  assert.equal(text, '你存了 2 张表情包：\nsticker:ab12cd34ef 无语 · 自己存的 · 11-28 存的\nsticker:0f9e8d7c6b · 阿满 发的 ×3 · 12-01 存的');
+  const seen = await tool.execute({ show: ['sticker:AB12CD34EF', 'nope'] });
+  assert.deepEqual(seen.shown.map((x) => x.id), ['ab12cd34ef']);
+  assert.equal(seen.shown[0].ref.mediaType, 'image/png');
+  const blocks = tool.output.render({}, seen);
+  assert.deepEqual(blocks.map((b) => b.type), ['text', 'image', 'text']);
+  assert.equal(blocks[0].text, 'sticker:ab12cd34ef');
+  assert.equal(blocks[2].text, 'sticker:nope 看不了：你的收藏里没有这个编号');
+  assert.match((await tool.execute({ show: ['1', '2', '3', '4', '5'] })).missing.at(-1).why, /一次最多看 4 张/);
+  h.qq.stickers = [];
+  assert.match(tool.output.render({}, await tool.execute({}))[0].text, /还没有存表情包/);
+  assert.equal(her(h).ctx.tools.guards[0]({ name: 'stickers', input: {} }), undefined, 'hers');
+  h.stop();
+});
+
+test('qq stickers: one sent to her is in her collection once it is downloaded, with who sent it and the day; stickerLine keeps a name on one line', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-'));
+  const png = Buffer.from('89504e470d0a1a0a0001', 'hex');
+  const st = createStickers(join(dir, 'dsh-qq-stickers.json'), { fetch: async () => ({ ok: true, arrayBuffer: async () => png }) });
+  const got = st.note({ file: 'abc.gif', url: 'https://multimedia.nt.qq.com.cn/x', from: '阿满' });
+  assert.equal(st.saved().length, 0, 'noted, not yet downloaded');
+  assert.equal(await st.fetch(got.id), true);
+  const [s] = st.saved();
+  assert.equal(s.id, got.id); assert.equal(s.from, '阿满'); assert.match(st.get(got.id).at, /^\d{4}-\d{2}-\d{2}$/, 'the day it was kept (qq.stickerList adds it)');
+  assert.equal(stickerLine({ id: 'x', note: '又\n在', from: '[他]', seen: 1, at: '' }), 'sticker:x 又 / 在 · ［他］ 发的');
+});
+
+test('qq: stickerList gives the day each was kept, stickerBytes reads one (by id or "sticker:<id>") and nothing else', () => {
+  const dsh = mkdtempSync(join(tmpdir(), 'dsh-'));
+  process.env.DSH_HOME = dsh;
+  mkdirSync(join(dsh, 'stickers'));
+  writeFileSync(join(dsh, 'stickers', 'ab12cd34ef.img'), Buffer.from('89504e470d0a1a0a', 'hex'));
+  writeFileSync(join(dsh, 'dsh-qq-stickers.json'), JSON.stringify([{ id: 'ab12cd34ef', from: '阿满', at: '2026-12-01', seen: 2, saved: true }, { id: '0000000000', from: 'x', at: '2026-12-02', seen: 1, saved: false, url: 'https://x' }]));
+  const effects = [];
+  const ctx = {
+    logger: () => ({ debug() {}, info() {}, warn() {}, error() {} }), effect(fn) { effects.push(fn()); }, on() {}, provide(n, v) { ctx[n] = v; },
+    inject() {}, get: () => undefined,
+  };
+  applyQq(ctx, { qq: '10001', owner: HIM, typingMsPerChar: 0, autoStart: false }, { WebSocket: FakeSocket, rootShell: async () => '' });
+  try {
+    assert.deepEqual(ctx.dshQq.stickerList(50).map((s) => [s.id, s.from, s.at]), [['ab12cd34ef', '阿满', '2026-12-01']], 'only the downloaded one');
+    assert.equal(ctx.dshQq.stickerBytes('sticker:AB12CD34EF').toString('hex'), '89504e470d0a1a0a');
+    assert.equal(ctx.dshQq.stickerBytes('0000000000'), null);
+    assert.equal(ctx.dshQq.stickerBytes('../x'), null);
+  } finally { effects.forEach((d) => typeof d === 'function' && d()); }
 });

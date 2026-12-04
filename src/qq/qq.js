@@ -1340,8 +1340,10 @@ export function apply(ctx, config = {}, deps = {}) {
   qq.setAccount = (n) => { cfg.qq = assertSafeQQ(n); qq.qq = cfg.qq; writeSettings({ qq: cfg.qq }); };
   qq.setOwner = (n) => { qq.owner = assertSafeQQ(n, 'owner QQ number'); writeSettings({ owner: qq.owner }); };
 
-  /** The stickers she has, newest last: [{ id, note }]. */
-  qq.stickerList = (n) => stickers.saved(n);
+  /** The stickers she has (stickers.saved), each with the day it was kept (`at`, YYYY-MM-DD). */
+  qq.stickerList = (n) => stickers.saved(n).map((s) => ({ ...s, at: stickers.get(s.id)?.at ?? '' }));
+  /** The bytes of one of her stickers ("sticker:<id>" or the id), or null when she has none by that id. Read only. */
+  qq.stickerBytes = (ref) => stickers.read(String(ref ?? '').trim().toLowerCase().replace(/^sticker:\s*/, ''));
   ctx.provide('dshQq', qq);
 
   // The computer may come up after us; start when it is ready.
