@@ -126,7 +126,7 @@ test('trunk system prompt: how it works, her card exactly as on disk, her memory
   assert.ok(behave === 0 && card > behave && mem > card, `order: ${behave} ${card} ${mem}`);
   assert.ok(text.includes(PERSONA), 'the card, byte for byte ({name} and {{model}} untouched)');
   assert.ok(text.endsWith('# 你的记忆（' + memoryFile + '）\n## 想说还没说的\n- {x} 粉店关门了'), 'the memory file as she wrote it');
-  assert.match(text, /还有用 ask 问外面的模型/);
+  assert.match(text, /除了聊天和用 ask 问外面的模型，你还能用 hand 把事交给手去办/);
   assert.doesNotMatch(systemText({ home: h.home, memoryFile, memory: '' }), /ask/, 'no ask set up: not mentioned');
   assert.match(systemText({ home: h.home, memoryFile, memory: '  ' }), /（还是空的）$/);
 });
