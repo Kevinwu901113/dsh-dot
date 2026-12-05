@@ -295,7 +295,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
         for (const n of NOT_HERS) { try { a.tools.restrict({ deny: [n] }); } catch { /* not in her preset: nothing to hide */ } }
       }
       try { a.tools.guard?.((exec) => refusal(exec) || undefined); } catch (err) { logger.warn(`trunk: guard: ${err.message}`); }
-    } else degrade('tools', 'agent.ctx.tools.register is not a function: she has no tools of the parts in this session');
+    } else degrade('tools', 'agent.ctx.tools.register is not a function: she has no tools of ours in this session');
     // 3. Whether the host's turn-stopping hook fires at all (nothing depends on it yet).
     if (typeof a.on === 'function') { a.on('agent/turn-stopping', () => { probe.stopping(); }); probe.note('turnStopping.registered', true); }
     else probe.note('turnStopping.registered', false);
@@ -416,7 +416,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       if (arg === 'trunk probe') { const s = probe.write(); return { kind: 'success', text: `${join(dshHome(), PROBE_FILE)}\n${JSON.stringify(s, null, 2).slice(0, 8000)}` }; }
       if (!arg || arg === 'status') return { kind: 'success', text: status() };
       if (arg === 'trunk chance') return { kind: 'success', text: `主动机会：${await chance.chance(true)}` };
-      return { kind: 'success', text: `新主干下 /dot 认得 status、trunk probe，部件的命令见 /dot status（"${arg}" 不认得；是旧主干的命令的话，dsh-dot.json 里 dot.trunk 改回 "old" 再重启就回去）` };
+      return { kind: 'success', text: `新主干下 /dot 认得 status、trunk probe，别的命令见 /dot status（"${arg}" 不认得；是旧主干的命令的话，dsh-dot.json 里 dot.trunk 改回 "old" 再重启就回去）` };
     },
   }), 'dsh-dot/trunk: /dot command'));
 
