@@ -219,7 +219,7 @@ setx DSH_DOT_COMPUTER off
 | 键 | 默认 | 作用 |
 |---|---|---|
 | `enabled` | `true` | `false` 关掉联系人层 |
-| `trunk` | `"old"` | 用哪套主干（[TRUNK.md](TRUNK.md)）。`"old"`：现在这套，下面的键照旧。`"new"`：12-04 起在 dev 上试的新主干（`src/trunk/`）——她只是一条会话（插件用 `dot-chat` 预设在 `~/dot/her` 开），QQ 消息同一处来的等那边安静 2 秒（最多收 8 秒）合成一条送进去，话只从她的 `send` 工具出去，系统提示只有行为说明、人设卡原文和她自己写的 `~/dot/her/记忆.md`；只会聊天和 `ask`（设了 `dot.ask` 时）。选 `"new"` 时旧的 dot 本体、`interlude`、`memory` 三个组件都不启动，这一节里除了 `enabled`、`home`、`herEffort`、`ask`、`chance` 以外的键都不起作用，`/dot` 只剩 `status`、`trunk probe` 和 `trunk chance`；手机、电脑、QQ、compat 照常。改了要重启 dsh。切换：`~/.dsh/dsh-dot.json` 的 `"dot"` 里加一行 `"trunk": "new"`（切回去改成 `"old"` 或删掉这一行） |
+| `trunk` | `"old"` | 用哪套主干（[TRUNK.md](TRUNK.md)）。`"old"`：现在这套，下面的键照旧。`"new"`：12-04 起在 dev 上试的新主干（`src/trunk/`）——她只是一条会话（插件用 `dot-chat` 预设在 `~/dot/her` 开），QQ 消息同一处来的等那边安静 2 秒（最多收 8 秒）合成一条送进去，话只从她的 `send` 工具出去，系统提示只有行为说明、人设卡原文和她自己写的 `~/dot/her/记忆.md`（有上限，见下 `memory`）；只会聊天和 `ask`（设了 `dot.ask` 时）。选 `"new"` 时旧的 dot 本体、`interlude`、`memory` 三个组件都不启动，这一节里除了 `enabled`、`home`、`herEffort`、`ask`、`chance`、`memory` 以外的键都不起作用，`/dot` 只剩 `status`、`trunk probe` 和 `trunk chance`；手机、电脑、QQ、compat 照常。改了要重启 dsh。切换：`~/.dsh/dsh-dot.json` 的 `"dot"` 里加一行 `"trunk": "new"`（切回去改成 `"old"` 或删掉这一行） |
 | `home` | `~/dot` | 和另外两处保持一致 |
 | `phoneHomeAfterMs` | `180000` | 她在手机上的最后一步过后这么久，手机自己回到桌面（开在前台的 App 不出通知）；这之前接着做下一步就留在原地。App 不关，再打开还在原来那一页。0 = 不回 |
 | `handsMaxMs` | `600000` | 她的手做一件事（或她回答之后接着做的那一段）最长多久；超过就停，记为超时，带着手最后说的回来 |
@@ -238,6 +238,7 @@ setx DSH_DOT_COMPUTER off
 | `replayKeep` | `0` | 留下她的对话最近这么多次发给模型的完整请求（system 各段、消息、工具声明、模型和思考强度；按发出时的样子），供 `/dot replay <文件\|latest> [次数]` 原样重发、只记不做（结果写在旁边的 `.out.json`）。存在 `~/.dsh/dot-replay/decide/`，每份带 system 和工具表的指纹（`systemSha`、`toolsSha`）；只留最新这么多份。**含对话全文**，0 = 不留（默认，也不挂任何钩子）。想长期留一份就拷到 `~/.dsh/dot-replay/` 下，`/dot replay <文件名>` 也认那里 |
 | `ask` | `null` | 她能去问的一个外面的模型：`{ command, name, timeoutSec, perDay }`，见下「问外面的模型」。不设（或没有 `command`）就没有 `ask` 工具 |
 | `chance` | `null` | 只在新主干下有：安静一阵后偶尔往她的会话里送一条「现在可以找他」的系统消息，见下「主动机会」。旧主干不读 |
+| `memory` | `null` | 只在新主干下有：`{ "limit": 3600 }`，她的记忆文件（`~/dot/her/记忆.md`）的上限，按字数（一个汉字、一个字母、一个换行都算一个）。系统提示里她那一块的第一行写着用了多少（`# 你的记忆 [55% — 1,973/3,600 字]`）；她用 `write` / `edit` 写这个文件、写完会超过上限时被拒，结果里说现在多少、上限多少、写完会是多少（`dot.trunk.memory.full`）。文件已经超过上限时（比如把上限改小了），让它变短的写入不拦。不截断。旧主干不读；改了要重启 dsh |
 | `promptsPort` | `7870` | `/dot prompts` 提示词页面的端口（只监听 127.0.0.1） |
 | `awakeHours` | `"08:00-23:00"` | 她平时的作息（可跨午夜；`"00:00-24:00"` = 不睡，一天在零点结束）。写错格式按默认 |
 | `sleepAfterQuietMinutes` | `30` | 过了平时的点，安静多久算睡着 |

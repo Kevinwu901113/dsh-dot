@@ -68,8 +68,11 @@ export function blocksOf(parts, who = 'her', onError = () => {}) {
   for (const p of parts) { try { out.push(...(p.blocks?.(who) ?? [])); } catch (err) { onError(p, err); } }
   return out.map((b, i) => [b, i]).sort(([a, i], [b, j]) => (RANK[a.owner] ?? 0) - (RANK[b.owner] ?? 0) || i - j).map(([b]) => b);
 }
-/** Blocks as one system prompt: each block's text, a blank line between. */
-export const systemFrom = (blocks) => blocks.map((b) => String(b.text ?? '').trim()).filter(Boolean).join('\n\n');
+const chars = (s) => [...String(s ?? '')].length, thousands = (n) => n.toLocaleString('en-US');
+/** Her block's first line, the core's: how much of its limit is used (MEMORY-PROTOCOL.md C2). */
+export const herHeader = ({ used, limit }) => `# 你的记忆 [${Math.round((used / limit) * 100)}% — ${thousands(used)}/${thousands(limit)} 字]`;
+/** Blocks as one system prompt: each block's text (hers under its header), a blank line between. */
+export const systemFrom = (blocks) => blocks.map((b) => (b.owner === 'her' && b.limit ? `${herHeader({ used: b.used ?? chars(b.text), limit: b.limit })}\n${String(b.text ?? '').trim()}` : String(b.text ?? '').trim())).filter(Boolean).join('\n\n');
 
 /**
  * @param cfg   dot's settings (core.js defaults + dsh-dot.json "dot")
@@ -318,12 +321,12 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     ctx, cfg, home, herDir, store, now, audit, logger, deliver, tell, probe: { note: probe.note },
     replyTo: () => replyTo, hands: () => hands, handPlace: (id) => handsEver.get(id) ?? '', her: () => current?.agent ?? null,
   };
-  const memory = memoryPart({ herDir });
+  const memory = memoryPart({ herDir, settings: cfg.memory });
   const ask = askPart(core);
   const channel = channelPart(core, { quietMs: deps.quietMs ?? QUIET_MS, maxMs: deps.maxMs ?? MAX_MS, sleep: deps.sleep });
   const clock = clockPart(core, { tickMs: deps.tickMs });
   parts = [
-    notePart({ vars: () => ({ memoryFile: memory.file, ask: ask.on ? '和用 ask 问外面的模型' : '', tz: Intl.DateTimeFormat().resolvedOptions().timeZone }) }),
+    notePart({ vars: () => ({ ask: ask.on ? '和用 ask 问外面的模型' : '', tz: Intl.DateTimeFormat().resolvedOptions().timeZone }) }),
     channel, handsPart(core), ask, clock, personaPart({ home }), memory,
   ];
   given = gather();
@@ -344,7 +347,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       `会话：${sessionId || '还没有（第一条 QQ 消息来时开）'}`,
       `预设：${snap.preset.sessionHeader ?? snap.preset.answered ?? '还不知道'}（要的是 ${TRUNK_PRESET}${snap.preset.accepted === false ? `，被拒：${snap.preset.why}` : ''}）`,
       `工具：${snap.request.tools ? `${snap.request.tools.join(', ')}（她最近一次请求里列的）` : `${[...given.allowed].join(', ')}（插件给的；她的请求里实际列了什么，等一次请求后再看）`}`,
-      `系统提示：${sys.length} 字（${blocks.map((b) => `${b.name} ${[...String(b.text ?? '')].length}${b.limit ? `/${b.limit}` : ''}`).join('，')}）`,
+      `系统提示：${sys.length} 字（${blocks.map((b) => `${b.name} ${b.used ?? chars(b.text)}${b.limit ? `/${b.limit}` : ''}`).join('，')}）`,
       ...parts.map((p) => { try { return p.status?.(); } catch { return ''; } }).filter(Boolean),
       `降级：${snap.degraded.length ? snap.degraded.map((d) => `${d.what}（${d.why}）`).join('；') : '没有'}`,
       `探针：/dot trunk probe（${join(dshHome(), PROBE_FILE)}）`,

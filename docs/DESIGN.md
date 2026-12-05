@@ -1364,3 +1364,5 @@ Kevin："感觉现在很难给他长任务。他很容易直接结束然后就�
 
 新主干照《接口文档 v1》《记忆接口协议 v1》（`docs/INTERFACES.md`、`docs/MEMORY-PROTOCOL.md`）重排：核心（`src/trunk/index.js`）只管会话、唯一入口 `deliver`、拼块、挂工具、跑拦、发时机；能力都在 `src/trunk/parts/` 的部件里；信封排版集中在 `src/trunk/text.js`。主动机会和定时的目标检查收进 `parts/clock.js`（行为照旧，不并进定时）；主动那条现在是一件普通的 `system` 事，带 `replyTo`，不再改核心里的来处。
 
+
+记忆到 L0（MEMORY-PROTOCOL.md C1–C5、C12）：她那一块的第一行由核心写用量（`# 你的记忆 [55% — 1,973/3,600 字]`，按字数，上限 `dot.memory.limit`，默认 3600）；记忆自己的用法从行为说明挪进这一块（`dot.trunk.memory.usage`，多一句：这一块一场对话里不跟着她的修改刷新，以她那次工具结果为准）；`write` / `edit` 写这个文件、写完会超过上限的被记忆部件的 `check` 拒（`dot.trunk.memory.full`，说现在、上限、写完各多少）；已经超过上限时让它变短的不拦；算不出来的放行。读不到写「（记忆暂时读不到）」。

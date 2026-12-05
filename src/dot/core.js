@@ -154,6 +154,8 @@ export const defaults = {
   ask: null,
   // The new trunk's alone (trunk/chance.js, which holds the defaults): { off, quietMin, everyMin, perDay, hours }. Unread here.
   chance: null,
+  // The new trunk's alone (trunk/parts/memory.js): { limit } — her memory file's limit in characters (default 3600). Unread here.
+  memory: null,
 };
 
 /** An open turn as the panel and /dot show it: 'stalled' (no session event for turnStallMs) or 'running'. */

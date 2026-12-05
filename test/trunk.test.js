@@ -130,10 +130,59 @@ test('trunk system prompt: how it works, her card exactly as on disk, her memory
   const [behave, card, mem] = [text.indexOf('你在 QQ 上跟他聊天'), text.indexOf(PERSONA), text.indexOf('# 你的记忆')];
   assert.ok(behave === 0 && card > behave && mem > card, `order: ${behave} ${card} ${mem}`);
   assert.ok(text.includes(PERSONA), 'the card, byte for byte ({name} and {{model}} untouched)');
-  assert.ok(text.endsWith('# 你的记忆（' + memoryFile + '）\n## 想说还没说的\n- {x} 粉店关门了'), 'the memory file as she wrote it');
+  assert.match(text, /\n\n# 你的记忆 \[1% — 21\/3,600 字\]\n这是你自己的记忆，存在 [^\n]*记忆\.md，[^\n]*以你那次工具结果为准。\n\n## 想说还没说的\n- \{x\} 粉店关门了$/, 'the core\'s header, the memory\'s own usage, the file as she wrote it');
+  assert.ok(text.includes(memoryFile));
   assert.match(text, /除了聊天和用 ask 问外面的模型，你还能用 hand 把事交给手去办/);
+  assert.doesNotMatch(text.slice(0, mem), /记忆（|write、edit 改/, 'the behaviour note no longer tells her about her memory');
   assert.doesNotMatch(systemText({ memory: '' }), /ask/, 'no ask set up: not mentioned');
-  assert.match(systemText({ memory: '  ' }), /（还是空的）$/);
+  assert.match(systemText({ memory: '  ' }), /# 你的记忆 \[0% — 2\/3,600 字\][\s\S]*\n\n（还是空的）$/);
+  h.stop();
+});
+
+test('trunk memory (L0): a header with the use of the limit, the limit a setting, frozen until her conversation is opened again, unreadable said as such', async () => {
+  const h = host();
+  const file = join(h.home, 'her', '记忆.md');
+  mkdirSync(join(h.home, 'her'), { recursive: true });
+  writeFileSync(file, '他'.repeat(1973));
+  const t = applyTrunk(h.ctx, { home: h.home, herEffort: '', memory: { limit: 3600 } }, { logger: h.ctx.logger(), deps: { tickMs: 1e9, quietMs: 5, maxMs: 30, sleep: async () => {} } });
+  assert.match(t.systemNow(), /\n# 你的记忆 \[55% — 1,973\/3,600 字\]\n/);
+  writeFileSync(file, '短');
+  assert.match(t.systemNow(), /1,973\/3,600/, 'not re-read in the middle of a series');
+  h.qq.emit(msg({ text: '在吗' }));
+  await new Promise((r) => setTimeout(r, 40));
+  assert.match(t.systemNow(), /# 你的记忆 \[0% — 1\/3,600 字\][\s\S]*\n\n短$/, 're-read when her conversation came up');
+  writeFileSync(file, '长'.repeat(50));
+  await h.emit('session/event', { id: 's1' }, { type: 'compact/end', data: {} });
+  assert.match(t.systemNow(), /\[1% — 50\/3,600 字\]/, 're-read after a compaction');
+  assert.match(t.status(), /记忆文件：50\/3600 字/);
+  h.stop();
+  const g = host();
+  mkdirSync(join(g.home, 'her', '记忆.md'), { recursive: true }); // a folder where the file should be: not readable
+  const u = applyTrunk(g.ctx, { home: g.home, herEffort: '', memory: { limit: 100 } }, { logger: g.ctx.logger(), deps: { tickMs: 1e9 } });
+  assert.match(u.systemNow(), /# 你的记忆 \[0% — 0\/100 字\][\s\S]*\n\n（记忆暂时读不到）$/);
+  g.stop();
+});
+
+test('trunk memory (L0): a write or an edit that would take the file past its limit is refused with the numbers; under it, elsewhere, or not to be told, it goes', () => {
+  const h = host();
+  const file = join(h.home, 'her', '记忆.md');
+  mkdirSync(join(h.home, 'her'), { recursive: true });
+  writeFileSync(file, 'abc\r\nabc\n');
+  const t = applyTrunk(h.ctx, { home: h.home, herEffort: '', memory: { limit: 10 } }, { logger: h.ctx.logger(), deps: { tickMs: 1e9 } });
+  const r = (tool, input) => t.refusal({ name: tool, input });
+  assert.equal(r('write', { file_path: file, content: '一二三四五六七八九十' }), '');
+  assert.equal(r('write', { file_path: file, content: '一二三四五六七八九\r\n' }), '', 'CRLF counts as one, as the host writes it');
+  assert.equal(r('write', { file_path: file, content: '一二三四五六七八九十一' }), '没写进去：记忆现在 8 字，上限 10 字，这次写完会是 11 字。先把旧的合并或删掉一些，再写这条。');
+  assert.match(r('write', { path: '记忆.md', content: 'x'.repeat(11) }), /这次写完会是 11 字/, 'a path relative to her folder is the same file');
+  assert.equal(r('write', { file_path: join(h.home, 'her', '别的.md'), content: 'x'.repeat(50) }), '', 'another file of hers: not the memory');
+  assert.equal(r('edit', { file_path: file, old_string: 'abc', new_string: 'abcd', replace_all: true }), '', '10: at the limit');
+  assert.match(r('edit', { file_path: file, old_string: 'abc', new_string: 'abcde', replace_all: true }), /现在 8 字，上限 10 字，这次写完会是 12 字/);
+  assert.equal(r('edit', { file_path: file, old_string: 'abc', new_string: 'x'.repeat(30) }), '', 'two matches without replace_all: the host refuses it, not this');
+  assert.equal(r('edit', { file_path: file, old_string: 'zzz', new_string: 'x'.repeat(30) }), '', 'not found: the host says so');
+  assert.match(r('edit', { file_path: file, old_string: 'abc\r\nabc', new_string: 'x'.repeat(11) }), /这次写完会是 12 字/, 'one match after line ends are made LF');
+  writeFileSync(file, 'x'.repeat(20));
+  assert.equal(r('edit', { file_path: file, old_string: 'xxxxx', new_string: 'y', replace_all: true }), '', 'past the limit already (it was lowered): making it shorter goes');
+  assert.match(r('write', { file_path: file, content: 'x'.repeat(21) }), /现在 20 字/);
   h.stop();
 });
 
