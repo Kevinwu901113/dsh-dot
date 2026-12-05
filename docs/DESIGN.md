@@ -1357,3 +1357,5 @@ Kevin："感觉现在很难给他长任务。他很容易直接结束然后就�
 接法：`preset-dot-chat` 加 `tool-schedule`；她的 `allowed` 放行这四个；guard 多一条：`target` 不是 `this_session` 就拒（`dot.trunk.refused.schedule`）——`new` / `new_once` 会用她的文件夹和 `dot-chat` 预设另开会话，那个会话不是她（没有 `send`、没有她的系统提示，它交出去的手也不认作她的手、不过闸）。宿主给定时工具的那段提示（「只在用户明确要求时建」）在她的 complete 段下不出现。行为说明加了如实的一段：怎么定（一次性 rrule 的写法，时区填本机的）、到点进来的是什么样子、那是她自己定的、时间是 UTC、不改默认去处（找他 `to` 写 `owner`）、`list` 也会列出他在别处定的。
 
 没加机制、记着的：`schedule_list` / `schedule_edit` 是整台宿主的任务，她能改、删他在别处定的（只在行为说明里说了那些是他的）；到点那条说「from the user」，她可能当成他发的；rrule 对 deepseek-flash 可能难写（错了工具会返回 `invalid_rule`，看她会不会改对）；她和他用同一个 schedule 服务，`newSessionIntervalSeconds` 之类的设置也共用。
+
+**行为说明**（`dot.trunk.behavior`）在「不用应声、不用汇报」那段后面加了一句：有时会进来一条第一行写着「系统」的消息，说一阵没人说话了；那不是谁发来的，是告诉她现在是她自己的时候，可以去找他，可以做自己的事，也可以什么都不做。没写「应该主动关心他」。
