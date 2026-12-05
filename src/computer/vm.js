@@ -1,9 +1,14 @@
 // dsh-computer/vm: owns the lifecycle of the agent's persistent computer.
 // Backend: a microsandbox microVM by default (bundled, no Docker needed), Docker as fallback.
+// Her hands use it through the host's `bash` (routed in by subprocess.js) and the three browser tools registered here
+// (browser.js over browser-cdp.js), each saying in src/lands.js what a call would land on.
 // The service is provided immediately so tools register at boot; `ready` settles once the VM
 // answers. Disposal never stops the machine: files, logins and running apps outlive dsh restarts.
 import { readJson, writeJson } from '../fsstore.js';
-import { VM_SERVER, VM_TOOL_PREFIX } from '../tool-prefixes.js';
+import { COMPUTER_TOOLS } from '../tool-prefixes.js';
+import { registerLands } from '../lands.js';
+import { createBrowserTools, toolDefs, said } from './browser.js';
+import { createCdpBrowser, cdpEndpoint } from './browser-cdp.js';
 import http from 'node:http';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -46,9 +51,6 @@ export const defaults = {
   publicUrl: '',
   // Gateway key handed to the VM as SANDBOX_API_KEY; '' = one generated per machine ($DSH_HOME/dsh-computer.key).
   apiKey: '',
-  // Mount the VM's browser/desktop tools (mcp__dot-vm__*) through dsh-mcp-client with the key attached.
-  mcp: true,
-  mcpToolCallTimeoutMs: 120_000,
   // Turn off AIO services the agent does not use (Jupyter, code-server, Node REPLs).
   slim: true,
   // docker backend only
@@ -57,6 +59,9 @@ export const defaults = {
 };
 
 const PROFILE_DIR = '/home/gem/.config/browser';
+
+/** What a call of the shell lands on (src/lands.js): its command, and the folder it runs in when one is named. */
+export const bashLands = (a = {}) => (typeof a.command === 'string' ? said(a.workdir ? 'lands.bash.in' : 'lands.bash', { command: a.command, workdir: String(a.workdir ?? '') }) : null);
 
 
 /** Optional user settings file: $DSH_HOME/dsh-computer.json (handy for the desktop app, which has no shell env). */
@@ -241,7 +246,6 @@ export function apply(ctx, config = {}, deps = {}) {
     liveViewUrl: undefined, // filled when the relay mounts: <dsh origin>/dsh-dot/computer/…
     publicLiveViewUrl: publicUrlOf(cfg.publicUrl, LIVE_VIEW_PAGE),
     cdpUrl: `${base}/cdp`,
-    mcpUrl: `${base}/mcp`,
     /** Headers that authenticate against the gateway (for in-process callers only). */
     authHeaders: () => keyHeaders(apiKey),
     keyHeader: KEY_HEADER,
@@ -342,22 +346,40 @@ export function apply(ctx, config = {}, deps = {}) {
     return () => { view.close(); computer.liveViewUrl = undefined; };
   }));
 
-  // The VM's browser/desktop tools (mcp__dot-vm__*): mounted here, not in cordis.patch.yml, so the
-  // client carries the gateway key (the gate in gate.js covers these tools like any other).
-  let mcpFork = null;
-  async function mountMcp() {
-    if (!cfg.mcp || mcpFork) return;
-    let mcpClient;
-    try { mcpClient = config.mcpClient ?? await import('@deepseek-ai/dsh-mcp-client'); } catch (err) { logger.error(`${VM_TOOL_PREFIX}* unavailable: ${err.message}`); return; }
-    mcpFork = ctx.plugin(mcpClient, {
-      serverName: VM_SERVER, transport: 'streamable-http', url: computer.mcpUrl,
-      headers: { ...computer.authHeaders(), authorization: `Bearer ${apiKey}` },
-      toolCallTimeoutMs: cfg.mcpToolCallTimeoutMs, failOnStartupError: false, reconnect: { maxAttempts: 1000 },
-    });
-    logger.info(`${VM_TOOL_PREFIX}* mounted (gateway key attached)`);
-  }
-  computer.mcpMounted = () => Boolean(mcpFork);
-  ctx.effect?.(() => () => { mcpFork?.dispose?.(); mcpFork = null; }, 'dsh-dot/computer: mcp client');
+  // Her browser: the Chromium in the VM, driven over its DevTools endpoint behind the gateway key (browser-cdp.js), as
+  // three tools (browser.js). Connected on first use, and again after the computer comes back.
+  const browserReady = () => (off ? '电脑关着（他关的）。不用等，也别自己去开；要用就请他在左侧栏 dot 页面打开，或发 /computer on'
+    : computer.servicesReady ? '' : `电脑的浏览器还没好（${computer.stage ?? (computer.error || computer.servicesError ? 'error' : 'starting')}），不用等它，先直接回话`);
+  const browser = deps.browser ?? createCdpBrowser({ endpoint: () => cdpEndpoint({ base, headers: computer.authHeaders() }), ready: browserReady, logger });
+  const tools = createBrowserTools({ backend: browser, audit: (e) => computer.audit(e) });
+  computer.browser = tools;
+  ctx.effect?.(() => () => { void browser.disconnect?.(); }, 'dsh-dot/computer: browser connection');
+  // What each call lands on, for whoever holds calls back before they run (src/lands.js): the browser's from the page,
+  // the shell's its command and the folder it runs in.
+  ctx.effect?.(() => {
+    const offs = COMPUTER_TOOLS.map((n) => registerLands(n, (input) => tools.lands(n, input)));
+    offs.push(registerLands('bash', async (a) => bashLands(a)));
+    return () => { for (const f of offs) f(); };
+  }, 'dsh-dot/computer: what its calls land on');
+  // The three tools. A picture goes through the attachment store, like any tool's; without one it is said.
+  ctx.inject?.(['tools'], (scope) => {
+    for (const def of toolDefs()) {
+      scope.effect(() => scope.tools.register({
+        ...def,
+        output: { schema: { type: 'object', properties: { text: { type: 'string' } }, additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: String(v?.text ?? '') }, ...(v?.image ? [{ type: 'image', attachment: v.image }] : [])] },
+        async execute(args) {
+          const r = await tools.run(def.name, args);
+          let image;
+          if (r.image) {
+            const store = ctx.get?.('attachments');
+            if (typeof store?.saveImages === 'function') { try { [image] = await store.saveImages([{ data: new Uint8Array(r.image.data), mediaType: r.image.mediaType, name: r.image.name }]); } catch (err) { logger.warn(`browser picture: ${err.message}`); } }
+          }
+          computer.audit({ kind: 'browser-tool', tool: def.name, error: Boolean(r.error), lines: String(r.text ?? '').split('\n').length, ...(r.image ? { image: Boolean(image) } : {}) });
+          return { text: r.image && !image ? `${r.text}\n（图传不过去：没有附件仓库）` : r.text, ...(r.error ? { error: true } : {}), ...(image ? { image } : {}) };
+        },
+      }), `dsh-dot/computer: ${def.name}`);
+    }
+  });
   // One boot at a time, numbered: a boot that is overtaken by the power switch must not mark the
   // computer ready (or leave it running) after it was switched off.
   let bootNo = 0;
@@ -383,7 +405,7 @@ export function apply(ctx, config = {}, deps = {}) {
       computer.isReady = true; markReady(true); changed();
       logger.info('computer shell ready');
       return ensureServices(cfg, computer, logger).then(
-        async () => { if (stale()) return; computer.servicesReady = true; await mountMcp(); logger.info(`computer ready — live view: ${computer.liveViewUrl}`); changed(); },
+        async () => { if (stale()) return; computer.servicesReady = true; logger.info(`computer ready — live view: ${computer.liveViewUrl}`); changed(); },
         (err) => { if (stale()) return; computer.servicesError = err; logger.error(err.message); changed(); },
       );
     },
@@ -409,7 +431,7 @@ export function apply(ctx, config = {}, deps = {}) {
     }
     computer.isReady = false; computer.servicesReady = false; computer.error = undefined; computer.servicesError = undefined;
     markReady(false);
-    mcpFork?.dispose?.(); mcpFork = null;
+    await browser.disconnect?.();
     changed(); logger.info('computer switched off');
     await (pending ?? Promise.resolve()).catch(() => {}); // a remount in flight finishes first: stopping mid-swap could lose the disk
     await backend.stop?.().catch((err) => logger.warn(`stopping the computer failed: ${err.message}`));

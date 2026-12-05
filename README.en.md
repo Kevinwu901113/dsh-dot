@@ -56,7 +56,7 @@ The phone and the computer each have a power switch (`/phone off`, `/computer of
 | You want | Do this |
 |---|---|
 | **All of her**: persona, memory, phone, computer, QQ | Install below, then walk through "dot 设置" |
-| **Just a phone and a computer**, no character | After installing, turn off the dot / memory / interlude / qq components on the plugin page; the tools stay `mcp__dot-phone__*` / `mcp__dot-vm__*` |
+| **Just a phone and a computer**, no character | After installing, turn off the dot / memory / interlude / qq components on the plugin page; the tools stay `mcp__dot-phone__*` / `browser_*` and `bash` |
 | **Already using [qq-bridge](https://github.com/Derpyu520/qq-bridge)** | Just install; the plugin keeps the two apart on its own. See [docs/qq-bridge.md](docs/qq-bridge.md) |
 
 ### Install

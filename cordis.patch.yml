@@ -2,8 +2,8 @@
 #   phone     — her phone: an Android emulator this plugin installs, boots and keeps alive;
 #               seven tools phone_* (mobilecli, which mobile-mcp ships, and adb). Headless: watched on dsh's own pages.
 #               DSH_DOT_PHONE=off turns it off.
-#   computer  — optional: a microVM (microsandbox, bundled; Docker as fallback) with shell, browser,
-#               desktop, live view, approval gates, audit log. The VM is the isolation boundary.
+#   computer  — optional: a microVM (microsandbox, bundled; Docker as fallback) with a shell (the host's bash, routed
+#               in) and a browser (three tools browser_*), desktop, live view, approval gates, audit log. The VM is the isolation boundary.
 #               DSH_DOT_COMPUTER=off turns it off (the host subprocess/sandbox settings stay stock).
 #   qq        — her QQ on her computer: NapCat or SnowLuma (OneBot 11, /qq backend) inside the VM,
 #               same account as the phone app; logged in by her phone scanning the code (/qq qr).
@@ -18,6 +18,7 @@
 #   memory    — what she remembers (his and her words and recall, notes on him and her, people, diary). DSH_DOT_MEMORY=off.
 #   compat    — living next to qq-bridge: per-session tool visibility, where its commands run, its bot
 #               accounts kept out of her QQ. DSH_DOT_COMPAT=off turns it off.
+#   web       — what the host's web_search / web_fetch calls land on, for the gate on her hands (the tools stay the host's).
 #   interlude — her persona (the Canon / persona.md, HDSI presets by share code) as a prompt section,
 #               and 自己的时间: time of her own in her conversation, once after his quiet or the start
 #               of her day (and when she left herself a later).
@@ -339,8 +340,11 @@
       name: 'dsh-dot-life/gate'
       config:
         mode: !!js "process.env.DSH_COMPUTER_GATE ?? 'risky'"
-    # 3. Browser + desktop tools served from inside the VM (tool names: mcp__dot-vm__*) are mounted by the
-    #    computer component itself, so the MCP client carries the gateway key (see docs/computer.md).
+    # 3. Her browser is three tools of the computer component (browser_open, browser_look, browser_act), driven over the
+    #    VM's DevTools endpoint behind the gateway key; nothing of the image's own MCP server is mounted (docs/computer.md).
+    # 3b. Looking things up stays the host's (dsh-tool-web in the hands presets); this says what its calls land on.
+    - id: dot-web
+      name: 'dsh-dot-life/web'
     # 4. Desktop/Web UI: right-Sidebar "Computer" tab (live view) and a header toggle.
     - id: dot-ui
       disabled: !!js "process.env.DSH_DOT_COMPUTER === 'off'"

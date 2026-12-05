@@ -7,7 +7,7 @@
 | 你要的 | 做法 |
 |---|---|
 | qq-bridge 照常跑，她的组件一个都别碰它 | 什么都不用设。装了 qq-bridge 就自动认出（`compat.qqBridge: auto`）：它的会话里不会出现 dot 的任何工具，它的目录不会被共享进她的虚拟机，它的机器人号她不回 |
-| **只要手机和虚拟机，给 qq-bridge 的管理员私聊用** | qq-bridge 切到 **closed-agent 模式**（它的控制台或 `state/mode.json`）。这个模式下只有管理员私聊能建会话，用的是 dsh 默认 preset、全工具面；dsh-dot 把她的手机（`mcp__dot-phone__*`）和电脑（`mcp__dot-vm__*`、`bash` 进虚拟机）给这个会话，其他的（记忆、她的 QQ、账号库）不给。dot / 记忆 / 幕间 / QQ 组件可以在 dsh 插件页关掉，只留 phone + computer |
+| **只要手机和虚拟机，给 qq-bridge 的管理员私聊用** | qq-bridge 切到 **closed-agent 模式**（它的控制台或 `state/mode.json`）。这个模式下只有管理员私聊能建会话，用的是 dsh 默认 preset、全工具面；dsh-dot 把她的手机（`phone_*`）和电脑（`browser_*`、`bash` 进虚拟机）给这个会话，其他的（记忆、她的 QQ、账号库）不给。dot / 记忆 / 幕间 / QQ 组件可以在 dsh 插件页关掉，只留 phone + computer |
 | 她和 qq-bridge 的机器人在同一个群 | 她自动不回它（号从它的 SnowLuma 配置里读）；它会不会回她看它自己的黑名单（`deny.private` / `deny.groups`）。`/dot doctor` 会列出共同的群 |
 
 ## 它在 dsh 里长什么样
@@ -38,8 +38,8 @@
 |---|---|
 | `dot` | qq-bridge 的 `mcp__snowluma__*`、`mcp__snowluma-host__*`、`mcp__web-search-safe__*`（`compat.hideBridgeTools`）；她的手机和电脑的工具、`bash`、手的 `ask_her` `done` `wait_for`、`qq_send`（设备是手的事） |
 | `dot-lean` | 除了她自己的（`HER_TOOLS`）和她 QQ 的 action 以外的一切 |
-| `hands:<地方>` | 只留 `ask_her` `done` `wait_for`，加上那个地方的：手机——手机的工具（`PHONE_HANDS_TOOLS`）、`account`、查资料；电脑——`mcp__dot-vm__*`、命令行和读文件、`account`、查资料；查资料——查资料；本机——命令行和读文件。其余全藏 |
-| `qqb-sandbox` | dsh-dot 的全部：`memory` `recall` `account` `hands` `qq_send` `qq_sticker_keep`、`phone_*`、`mcp__dot-vm__*`、`mcp__dot-qq__*` |
+| `hands:<地方>` | 只留 `ask_her` `done` `wait_for`，加上那个地方的：手机——手机的工具（`PHONE_HANDS_TOOLS`）、`account`、查资料；电脑——浏览器的三个 `browser_*`、命令行和读文件、`account`、查资料；查资料——查资料；本机——命令行和读文件。其余全藏 |
+| `qqb-sandbox` | dsh-dot 的全部：`memory` `recall` `account` `hands` `qq_send` `qq_sticker_keep`、`phone_*`、`browser_*`、`mcp__dot-qq__*` |
 | `qqb-owner` | 她自己的：`memory` `recall` `account` `hands` `qq_send` `qq_sticker_keep`、`mcp__dot-qq__*`；手机和电脑给（`compat.ownerDevices`） |
 | `other` | 她自己的那些（`account` 里存着她 App 的密码，不给任何第三方会话）；手机电脑照旧 |
 

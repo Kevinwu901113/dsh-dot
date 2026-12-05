@@ -95,6 +95,24 @@ export const entries = [
       const look = await tools.run('phone_look', {}), tap = await tools.run('phone_tap', { target: 5 }), again = await tools.run('phone_tap', { target: [1000, 1500] }), gone = await tools.run('phone_tap', { target: '张四' }), open = await tools.run('phone_open', { app: '抖音' });
       return variant([...T.toolDefs().map((d) => [`${d.name} 说明`, d.description]), ['phone_look', look.text], ['phone_tap（点 5）', tap.text], ['phone_tap（点在没东西的地方）', again.text], ['phone_tap（字不在屏幕上）', gone.text], ['phone_open（没装的 App）', open.text], ['phone_tap 给闸看的一行', await tools.lands('phone_tap', { target: '发送' })]]);
     } },
+  { id: 'computer-tools', group: 'system', name: '电脑的工具（手拿到的）', note: '她的电脑是宿主的 bash（在她的电脑里跑）加浏览器的三个工具：说明（.open-tool 等）和工具的返回就是手知道的全部。浏览器每次都回同一个样子：第一行这一步做了什么，然后地址和标题、多于一个时的标签页、开着的对话框、下载的开始和完成，页面和上一次一样时说「页面没有变化」，下面一行一个能操作的东西 [ref] 类型「字」（类型词在 computer.roles）。ref、字在动手前对着新读的页面再认一次；认不准就不做，带着现在的页面说一句为什么。所有返回的句子在 computer.said（每行 键=句子；lands.* 是给闸看的「这一步落在哪」，bash 的也在这里）；查资料（宿主的 web_search、web_fetch）给闸看的在 web.said',
+    files: ['computer.open-tool', 'computer.look-tool', 'computer.act-tool', 'computer.said', 'computer.roles', 'web.said'],
+    render: async () => {
+      const T = await import('../src/computer/browser.js');
+      const W = await import('../src/web/web.js');
+      const pages = [
+        { url: 'https://www.example.com/', title: '示例商店', tree: [{ role: 'generic', ref: 'e1', children: [{ role: 'heading', name: '今日推荐', level: 1, ref: 'e2' }, { role: 'searchbox', name: '搜索', ref: 'e3', placeholder: '搜商品' }, { role: 'button', name: '搜索', ref: 'e4' }, { role: 'link', name: '购物车', ref: 'e5', url: '/cart' }] }] },
+        { url: 'https://www.example.com/s?q=%E7%8C%AB', title: '猫 - 搜索', tree: [{ role: 'generic', ref: 'e1', children: [{ role: 'searchbox', name: '搜索', ref: 'e3', text: '猫' }, { role: 'button', name: '搜索', ref: 'e4' }, { role: 'link', name: '猫抓板', ref: 'e9' }, { role: 'button', name: '立即支付', ref: 'e10' }, { role: 'button', name: '立即支付', ref: 'e11' }] }] },
+      ];
+      let at = 0, value = '';
+      const read = () => ({ ...pages[at], tree: JSON.parse(JSON.stringify(pages[at].tree)), tabs: [{ url: pages[at].url, title: pages[at].title }], tab: 0, dialog: null, chooser: false, downloads: [] });
+      const backend = { read: async () => read(), open: async () => { at = 0; }, fill: async (_r, t) => { value = t; return t; }, press: async () => { at = 1; }, click: async () => {} };
+      const tools = T.createBrowserTools({ backend, sleep: async () => {}, now: () => 0, freshMs: 0 });
+      const open = await tools.run('browser_open', { url: 'www.example.com' }), type = await tools.run('browser_act', { do: 'type', target: 'e3', text: '猫', enter: true });
+      const stale = await tools.run('browser_act', { do: 'click', target: 'e5' }), many = await tools.run('browser_act', { do: 'click', target: '立即支付' }), find = await tools.run('browser_look', { find: '猫' });
+      return variant([...T.toolDefs().map((d) => [`${d.name} 说明`, d.description]), ['browser_open', open.text], ['browser_act（打字并回车）', type.text], ['browser_act（旧 ref）', stale.text], ['browser_act（字有两个）', many.text], ['browser_look（find）', find.text],
+        ['browser_act 给闸看的一行', await tools.lands('browser_act', { do: 'click', target: 'e9' })], ['bash 给闸看的一行', P.fill(P.table('computer.said')['lands.bash.in'], { command: 'ls ~/Downloads', workdir: '/home/gem' })], ['web_search 给闸看的一行', W.webLands('web_search', { queries: ['东莞 天气', '明天'] })], ['web_fetch 给闸看的一行', W.webLands('web_fetch', { url: 'https://example.com/a' })]]);
+    } },
   { id: 'howto', group: 'system', name: '手艺簿（手到一个地方时给）', note: '她的手做一件事时，每一步按地方（某个 App、手机本身、电脑）记下；一件事结束，按地方各记一行（步数、错、这件事的结果、用时、花费，<home>/her/howto/_log.jsonl）。一件事里第一次到某个地方（手机上第一次操作时先给手机本身的），那里以前记下的经验和各件事做得怎样跟着工具结果给手（.given；还没有经验时 .no-notes）。整理经验的那次调用在「独立模型调用」里', files: ['dot.howto.given'],
     render: () => P.prompt('dot.howto.given', { app: '小黑盒', recent: '「搜游戏」做成 3/4 次，步数 23→14→9；11-08 12 步、没做成', notes: '## 教训\n- 详情页点图片会跳到旁边的商品，要点标题\n## 捷径\n- 搜游戏（在首页时）：点右上角搜索 → 输入 {游戏名} → 回车 → 点第一个结果（可一次做完）' }) },
 

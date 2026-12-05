@@ -1,8 +1,13 @@
 // Public tool-name prefixes of the MCP servers dsh-dot mounts, and the names of its own device tools. dsh names an MCP
 // tool `mcp__<serverName>__<tool>` (only [A-Za-z0-9_-] survive, so the hyphen is kept as-is); the serverNames carry a
-// `dot-` namespace so another plugin's `vm` server cannot collide. A rename is one line here plus the serverName in vm.js.
-export const VM_SERVER = 'dot-vm';
-export const VM_TOOL_PREFIX = `mcp__${VM_SERVER}__`;
+// `dot-` namespace so another plugin's server cannot collide.
+// Her computer as it was before 12-06: the VM image's own MCP server mounted as mcp__dot-vm__* (two shells, file tools,
+// twenty browser tools). Nothing registers these now; only the old trunk (src/dot/*, frozen until it is deleted) still
+// reads the names, as its tests do.
+export const VM_TOOL_PREFIX = 'mcp__dot-vm__';
+/** Her computer's browser (src/computer/browser.js): the three tools there are of it, hers and her hands'. Her shell is the host's `bash`. */
+export const COMPUTER_TOOLS = ['browser_open', 'browser_look', 'browser_act'];
+export const isComputerTool = (n) => COMPUTER_TOOLS.includes(n);
 // SnowLuma's own MCP server (qq.js, backend 'snowluma'): her 219 OneBot actions, gated by qqToolGate.
 export const QQ_SERVER = 'dot-qq';
 export const QQ_TOOL_PREFIX = `mcp__${QQ_SERVER}__`;
@@ -42,7 +47,7 @@ export const HANDS_WEB_TOOLS = ['web_search', 'web_fetch'];
 // rest per session; test/compat.test.js checks the list against the register() calls in src/).
 //   DOT_TOOLS / DOT_TOOL_PREFIXES: hers alone — her memory, her accounts, her QQ (qq_send and her
 //                                  SnowLuma actions), her day. Never in another plugin's session.
-//   PHONE_TOOLS, DEVICE_TOOL_PREFIXES: her phone and her computer — hers, and a qq-bridge owner chat's.
+//   PHONE_TOOLS, COMPUTER_TOOLS: her phone and her computer — hers, and a qq-bridge owner chat's.
 export const DOT_TOOLS = ['memory', 'recall', 'account', 'hands', HANDS_ASK_TOOL, HANDS_DONE_TOOL, HANDS_WAIT_TOOL, HIS_OK_TOOL, SAY_TOOL, 'qq_send', 'qq_sticker_keep', 'later', 'ask'];
 export const DOT_TOOL_PREFIXES = [QQ_TOOL_PREFIX];
 /** The agent preset her conversations are made with when lean (declared in cordis.patch.yml: preset-dot). */
@@ -70,4 +75,3 @@ export const isHerTool = (n) => HER_TOOLS.includes(n) || String(n ?? '').startsW
 export const HER_TOOLS = ['hands', SAY_TOOL, HIS_OK_TOOL, 'qq_sticker_keep', 'memory', 'recall', 'later', 'ask',
   'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view', 'create_goal', 'update_goal', 'get_goal',
   'read', 'write', 'edit'];
-export const DEVICE_TOOL_PREFIXES = [VM_TOOL_PREFIX];

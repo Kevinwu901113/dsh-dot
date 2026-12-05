@@ -16,7 +16,7 @@ import { applyTrunk, TRUNK_PRESET, TRUNK_SECTION, PROBE_FILE } from '../src/trun
 import { NOT_HERS } from '../src/trunk/hands.js';
 import { createPhoneTools } from '../src/phone/tools.js';
 import { registerLands } from '../src/lands.js';
-import { PHONE_TOOLS } from '../src/tool-prefixes.js';
+import { PHONE_TOOLS, COMPUTER_TOOLS } from '../src/tool-prefixes.js';
 import { classify as compatClassify } from '../src/compat/qq-bridge.js';
 import { createChannel, placeKey } from '../src/trunk/channel.js';
 import { envelope, gapMs, messageText, sendProblem, MESSAGE_SOURCE } from '../src/trunk/text.js';
@@ -621,6 +621,31 @@ test('trunk gates: on her phone code holds one line, money — judged on the too
   const g = JSON.parse(readFileSync(join(h.dsh, PROBE_FILE), 'utf8')).hands.gate;
   assert.equal(g.calls, 13); assert.equal(g.refused, 7); assert.equal(g.last.tool, 'bash'); assert.equal(g.last.place, 'computer');
   assert.ok(h.audit.some((x) => x.event === 'trunk-gate' && x.kind === 'money'));
+  for (const off of offs) off();
+  h.stop();
+});
+
+test('trunk gates: her browser is held to money the same way — what the browser tool says a call lands on, resolved from its own read of the page', async () => {
+  const { createBrowserTools } = await import('../src/computer/browser.js');
+  const h = host();
+  const page = { url: 'https://cashier.example.com/pay', title: '收银台', tree: [{ role: 'button', name: '返回', ref: 'e1' }, { role: 'button', name: '立即支付', ref: 'e2' }], tabs: [], tab: 0, dialog: null, chooser: false, downloads: [] };
+  const tools = createBrowserTools({ backend: { read: async () => ({ ...page, tree: structuredClone(page.tree) }) }, sleep: async () => {} });
+  const offs = COMPUTER_TOOLS.map((n) => registerLands(n, (input) => tools.lands(n, input)));
+  bootNew(h);
+  h.qq.emit(msg({ text: '在吗' }));
+  await new Promise((r) => setTimeout(r, 40));
+  const pre = h.handlers['tools/pre-execute'][0];
+  const next = async () => 'next';
+  const pc = asChild(child('c2', 'computer'));
+  const e = { name: 'browser_act', input: { do: 'click', target: 'e2' }, agent: pc };
+  assert.match((await pre(e, next)).reason, /^这一步不做：在 cashier\.example\.com「收银台」 点 \[e2\] 按钮「立即支付」。花钱的事不碰/);
+  assert.equal(e.dotGated, true, 'computer/gate.js leaves it to these gates');
+  assert.match((await pre({ name: 'browser_act', input: { do: 'click', target: '立即支付' }, agent: pc }, next)).reason, /按钮「立即支付」/, 'by its words too');
+  assert.equal(await pre({ name: 'browser_act', input: { do: 'click', target: 'e1' }, agent: pc }, next), 'next');
+  assert.equal(await pre({ name: 'browser_act', input: { do: 'type', target: 'e1', text: 'my wallet' }, agent: pc }, next), 'next', 'a word typed is not an app');
+  assert.match((await pre({ name: 'browser_open', input: { url: 'https://www.binance.com/zh-CN' }, agent: pc }, next)).reason, /^这一步不做：打开 https:\/\/www\.binance\.com\/zh-CN。/);
+  assert.equal(await pre({ name: 'browser_open', input: { url: 'news.example.com' }, agent: pc }, next), 'next');
+  assert.equal(await pre({ name: 'browser_look', input: {}, agent: pc }, next), 'next');
   for (const off of offs) off();
   h.stop();
 });

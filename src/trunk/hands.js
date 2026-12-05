@@ -1,14 +1,14 @@
 // dsh-dot/trunk/hands: her hands are the host's own subagents (preset-dot-chat: `hand`, `interrupt_agent`), one of
 // four places a thing. Here only: one thing a place (her `hand` is refused while that place is busy), the note a hand
-// starts with, the gates on a hand's calls — on her phone money and nothing else (trunk/gate.js, from what the call's
-// package says it lands on: src/lands.js), on her computer still the old trunk's judgement (dot/gates.js), until it is
-// redrawn the same way — and the host's notice that a hand ended. Nothing is remembered: a refused step is the hand's
+// starts with, the gates on a hand's calls — money and nothing else on every tool whose package says what a call lands
+// on (trunk/gate.js, src/lands.js: her phone, her browser, the web), and on the shell still the old trunk's judgement
+// (dot/gates.js), until it is redrawn the same way — and the host's notice that a hand ended. Nothing is remembered: a refused step is the hand's
 // to bring back.
 import { prompt, table } from '../prompts.js';
 import { classifyComputer } from '../dot/gates.js';
 import { moneyGate } from './gate.js';
 import { hasLands, lands } from '../lands.js';
-import { handsPlaceOf, VM_TOOL_PREFIX } from '../tool-prefixes.js';
+import { handsPlaceOf } from '../tool-prefixes.js';
 import { PLACE_NAME } from './text.js';
 
 /** The host's subagent tools in her preset: handing a thing over, stopping one; the place she names none of. */
@@ -63,14 +63,15 @@ export function createHands({ ctx, audit, note, live }) {
   async function gate(place, name, input, exec) {
     let g = null, why = '';
     gated.calls++;
-    if (name === 'bash' || name.startsWith(VM_TOOL_PREFIX)) {
-      const pc = ctx.get('dshComputer'), acts = Boolean(pc?.gate?.acts?.(name));
+    if (name === 'bash') {
+      const pc = ctx.get('dshComputer');
       if (exec) exec.dotGated = true; // computer/gate.js leaves these calls to the gates here
-      g = classifyComputer({ tool: name, input, risk: pc?.gate?.riskOf?.(exec) ?? null, acts, page: acts ? (await pc?.page?.()) ?? null : null });
+      g = classifyComputer({ tool: name, input, risk: pc?.gate?.riskOf?.(exec) ?? null, acts: false, page: null });
       if (g) why = prompt({ refuse: 'dot.gates.refuse', forbid: 'dot.trunk.gate.forbid', him: 'dot.trunk.gate.him' }[g.tier] ?? 'dot.trunk.gate.ask', { what: g.what });
     } else if (place === 'phone' || hasLands(name)) {
       // Money, from the tool's name, its input and what its package says it lands on; a tool whose package says
-      // nothing is judged on the first two, and that is said once.
+      // nothing is judged on the first two, and that is said once. computer/gate.js leaves these calls to the gate here.
+      if (exec) exec.dotGated = true;
       let line = '';
       if (!hasLands(name)) { if (!unlanded.has(name)) { unlanded.add(name); audit('trunk-gate-unlanded', { place, tool: name }); } }
       else { try { line = (await lands(name, input)) ?? ''; } catch (err) { audit('trunk-gate-lands-error', { place, tool: name, error: String(err?.message ?? err).slice(0, 200) }); } }

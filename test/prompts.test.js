@@ -14,7 +14,7 @@ const NOT_PROMPTS = new Set(['dot.scenes', 'memory.json', 'memory.md', 'memory.v
 
 test('prompts: every file in src/prompts is used by the code, and every id the code names has a file', () => {
   const src = code().join('\n');
-  const named = new Set([...src.matchAll(/'((?:dot|phone|qq|memory|interlude)\.[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*)'/g)].map((m) => m[1]).filter((id) => !NOT_PROMPTS.has(id)));
+  const named = new Set([...src.matchAll(/'((?:dot|phone|computer|web|qq|memory|interlude)\.[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*)'/g)].map((m) => m[1]).filter((id) => !NOT_PROMPTS.has(id)));
   for (const id of files) assert.ok(named.has(id), `${id}.txt is not used`);
   for (const id of named) assert.ok(files.includes(id), `code names ${id}, no such file`);
   assert.deepEqual(list().map((x) => x.id), files);

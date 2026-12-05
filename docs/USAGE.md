@@ -19,7 +19,7 @@ README 讲她是谁、怎么装；这里是装好以后查的东西：组件、�
 | 组件 | 是什么 | 依赖 | 关掉 |
 |---|---|---|---|
 | **`phone`** 📱 | Android 模拟器，以 `mcp__dot-phone__*` 暴露（[mobile-mcp](https://github.com/mobile-next/mobile-mcp) 走 adb）；有人发来的消息叫醒她，App 自己的推送攒着 · [文档](phone.md) | 硬件虚拟化 | `DSH_DOT_PHONE=off` |
-| **`computer`** 🖥️ | 自带 microVM，以 `mcp__dot-vm__*` 暴露：命令行、浏览器、桌面、实时画面、闸门、审计 · [文档](computer.md) | [microsandbox](https://github.com/zerocore-ai/microsandbox)（自带）或 Docker | `DSH_DOT_COMPUTER=off` |
+| **`computer`** 🖥️ | 自带 microVM，以宿主的 `bash` 和三个 `browser_*` 工具暴露：命令行、浏览器、桌面、实时画面、闸门、审计 · [文档](computer.md) | [microsandbox](https://github.com/zerocore-ai/microsandbox)（自带）或 Docker | `DSH_DOT_COMPUTER=off` |
 | **`qq`** 💬 | 她电脑里的 QQ（NapCat / SnowLuma，OneBot 11），和手机同号；表情包 · [文档](qq.md) | computer | `DSH_DOT_QQ=off` |
 
 **共处**
@@ -128,7 +128,7 @@ README 讲她是谁、怎么装；这里是装好以后查的东西：组件、�
 ## 与其他插件共存
 
 - **电脑组件开着时会改全局设置**：subprocess provider 换成虚拟机里的、`sandbox-policy` 设为 `danger-full-access`（虚拟机才是隔离边界）、权限预设改写成 `computer` / `computer-auto`。所以不要同时装别的沙箱 / subprocess / 权限预设插件；要用就 `DSH_DOT_COMPUTER=off`。
-- **MCP 工具名有命名空间**：`mcp__dot-vm__*`、`mcp__dot-phone__*`，前缀定义在 `src/tool-prefixes.js`。
+- **工具名**：手机是七个 `phone_*`，电脑的浏览器是三个 `browser_*`，定义在 `src/tool-prefixes.js`。
 - **记忆共存**：`DSH_DOT_MEMORY_COEXIST` 默认 `auto`，发现 `hermesMemory` / `autoMemory` / `dshMemory` / `memoryBank` 等就切到 `people-only`，只保留对象卡（人和群）、还没了的事、日记和召回。`full` / `people-only` 可强制。
 - **一个 QQ 号只能有一个应答者**：不要在她的号上再跑别的 OneBot 机器人。
 - **[qq-bridge](https://github.com/Derpyu520/qq-bridge)**：自动认出并共处，见 [qq-bridge.md](qq-bridge.md)——它的会话里不出现 dot 的工具，它的目录不进她的虚拟机，它的机器人号她不回；它 closed-agent 模式的管理员私聊能用她的手机和电脑。

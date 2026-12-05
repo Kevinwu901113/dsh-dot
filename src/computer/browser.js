@@ -1,0 +1,396 @@
+// dsh-dot/computer/browser: the browser in her computer as three tools that are simply good to use (browser_open,
+// browser_look, browser_act). Nothing about the browser is said anywhere else: the tools' descriptions
+// (src/prompts/computer.*-tool.txt) and what they return are all a hand gets.
+//
+// One way of seeing a page, in every result: the address and the title, the tabs when there is more than one, a dialog
+// or a file chooser that is open, downloads that started or ended, then one element a line, `[ref] kind「words」` — the
+// ref is the browser's own (Playwright's accessibility snapshot, as Playwright MCP gives it), the kind word from
+// computer.roles. Every action answers with the page after it (its first ACT_MAX elements) and says plainly when
+// nothing changed. A ref or a text is looked up in a fresh snapshot just before the action, so what is pressed is what
+// was meant, and the line a valve reads (lands) names the same element the action goes to: a ref no longer on the page
+// is not guessed at, a text that names more than one element is not chosen between. A failure answers with the page as
+// it is and one sentence.
+//
+// The browser itself is a backend (browser-cdp.js: playwright-core over the VM's CDP); tests give a fake one:
+//   ready() → '' | why not
+//   read() → { url, title, tabs: [{ url, title }], tab, dialog: { type, message } | null, chooser, downloads: [{ id, name,
+//            path, state }], tree: the snapshot (ariaSnapshotJSON, mode 'ai') | null while a dialog holds the page }
+//   open(url) · back() · forward() · reload() · newTab(url) · switchTab(i) · settle()
+//   click(ref) · fill(ref, text) → the field's value after · select(ref, text) → [chosen] · press(key, ref?) · hover(ref)
+//   scrollTo(ref) · scroll('up' | 'down') · upload(ref, paths) → [paths] · dialog(accept) · picture() → { data, mediaType }
+import { head } from '../cut.js';
+import { fill, prompt, table } from '../prompts.js';
+
+export const ACT_MAX = 40, LOOK_MAX = 150, FIND_MAX = 30, WAIT_MAX_S = 30, WORDS_MAX = 60;
+/** Where her browser saves what it downloads, and where a relative path to upload starts (her computer's home). */
+export const DOWNLOADS = '/home/gem/Downloads', HOME = '/home/gem';
+export const DOS = ['click', 'type', 'select', 'press', 'hover', 'scroll', 'upload', 'wait'];
+/** Roles that are something to act on; anything else with a ref is acted on when the page says it is (cursor: pointer). */
+const ACTIONABLE = new Set(['link', 'button', 'textbox', 'searchbox', 'combobox', 'listbox', 'option', 'checkbox', 'radio', 'switch', 'slider', 'spinbutton', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'treeitem']);
+const FIELDS = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
+const SECRET = /密码|password|passwd|passcode|口令/i;
+const REF = /^(?:f\d+)?e\d+$/i;
+const squash = (s) => String(s ?? '').replace(/\s+/g, '').toLowerCase();
+/** One line of computer.said (key=text), filled. */
+export const said = (key, vars = {}) => { const t = table('computer.said')[key]; return t === undefined ? key : fill(t, vars, 'computer.said'); };
+const known = (key) => table('computer.said')[key] !== undefined;
+const cut = (s, n = WORDS_MAX) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${head(t, n)}…` : t; };
+
+/** The words of a node: its name, else its own text, else the words of what is inside it. */
+function wordsOf(n) {
+  if (typeof n === 'string') return n;
+  if (n?.name) return n.name;
+  if (typeof n?.text === 'string' && !FIELDS.has(n.role)) return n.text;
+  return (n?.children ?? []).map(wordsOf).filter(Boolean).join(' ');
+}
+
+/**
+ * A page as she is given it: the snapshot walked in document order. → { lines (an element or a piece of text each, in
+ * order), els (the elements to act on, in order), byRef (every node with a ref), sig (what tells two pages apart) }.
+ */
+export function outline(tree) {
+  const lines = [], els = [], byRef = new Map();
+  const roles = table('computer.roles');
+  const walk = (n, inEl) => {
+    if (typeof n === 'string') { if (!inEl && n.trim()) lines.push({ text: cut(n, 200) }); return; }
+    if (!n || typeof n !== 'object') return;
+    if (n.ref) byRef.set(n.ref, n);
+    const acts = !inEl && n.ref && (ACTIONABLE.has(n.role) || n.cursor === 'pointer');
+    if (acts) {
+      // A field's value is its text; a select's is the option chosen.
+      const value = n.role === 'combobox' ? (n.children ?? []).find((c) => c?.selected)?.name ?? (typeof n.text === 'string' ? n.text : '') : FIELDS.has(n.role) && typeof n.text === 'string' ? n.text : '';
+      const el = { ref: n.ref, role: n.role, kind: roles[n.role] ?? n.role, words: cut(wordsOf(n)), value: cut(value), secret: SECRET.test(n.name ?? '') || SECRET.test(n.placeholder ?? ''), placeholder: n.placeholder ?? '', states: n };
+      els.push(el);
+      lines.push({ el });
+      n.el = el;
+      // What is inside a listbox are its options; inside anything else it is the element's own words.
+      for (const c of n.children ?? []) walk(c, n.role !== 'listbox');
+      return;
+    }
+    if (!inEl) {
+      if (n.role === 'row') { const cells = (n.children ?? []).map(wordsOf).map((w) => cut(w, 40)).filter(Boolean); if (cells.length) lines.push({ text: cells.join(' | ') }); for (const c of n.children ?? []) walk(c, true); return; }
+      if (n.role === 'heading' && n.name) lines.push({ text: `# ${cut(n.name, 120)}` });
+      else if (n.role === 'img' && n.name) lines.push({ text: said('img', { words: cut(n.name) }) });
+      else if (typeof n.text === 'string' && n.text.trim()) lines.push({ text: cut(n.text, 200) });
+    }
+    for (const c of n.children ?? []) walk(c, inEl || (n.role === 'heading' && Boolean(n.name)));
+  };
+  for (const n of [].concat(tree ?? [])) walk(n, false);
+  return { lines, els, byRef, sig: lines.map((l) => (l.el ? `${l.el.ref}|${l.el.words}|${l.el.value}` : l.text)).join('\n') };
+}
+
+/** One element as she reads it: [ref] kind「words」, the value in it, and the states that hold. */
+export function elLine(el) {
+  const st = table('computer.roles');
+  const s = el.states ?? {};
+  const value = el.value ? ` = ${el.secret ? st.hidden : `「${el.value}」`}` : el.placeholder && FIELDS.has(el.role) ? ` ${fill(st.placeholder, { words: cut(el.placeholder, 30) })}` : '';
+  const marks = [s.checked === true && st.checked, s.checked === 'mixed' && st.mixed, s.selected && st.selected, s.pressed === true && st.pressed, s.expanded && st.expanded, s.disabled && st.disabled].filter(Boolean);
+  return `[${el.ref}] ${el.kind}「${el.words}」${value}${marks.length ? ` ${marks.join(' ')}` : ''}`;
+}
+
+/** An element named in a sentence (what was done, what a call lands on): [ref] kind「words」. */
+export const elName = (el) => `[${el.ref}] ${el.kind}「${el.words}」`;
+
+/** Where a page is, in a few words: its host (or file path) and title. */
+export function whereOf(r) {
+  const url = String(r?.url ?? '');
+  if (!url || url === 'about:blank') return said('where.blank');
+  let host = url;
+  try { const u = new URL(url); host = u.protocol === 'file:' ? u.pathname : u.host || url; } catch { /* as it is */ }
+  return r.title ? said('where', { host, title: cut(r.title, 40) }) : host;
+}
+
+/** An address as she may open it: http(s) (a bare host gets https://), a file in her computer, a blank page; else ''. */
+export function normalUrl(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  if (s === 'about:blank') return s;
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(s) ? s : s.startsWith('/') ? `file://${s}` : `https://${s}`;
+  try { const u = new URL(withScheme); return ['http:', 'https:', 'file:'].includes(u.protocol) ? u.href : ''; } catch { return ''; }
+}
+
+/**
+ * The three tools over a backend. → { names, run(tool, input) → { text, image?, error? }, lands(tool, input) → line }.
+ * `sleep`/`now`: the clock (tests give their own); `freshMs`: how young a read an action may use (the read its lands line was made from).
+ */
+export function createBrowserTools({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, freshMs = 1500, audit = () => {} }) {
+  let shown = null;  // the page last given (its sig: is the next one the same?)
+  const seen = new Map(); // ref → the node it named, on every page given since (a ref gone from the page is said to be, with what it was)
+  let latest = null; // the last read
+  const told = new Map(); // download id → the state she was last told
+
+  /** The page now (or the last read, when it is younger than maxAge). Never throws: an unread page has no view. */
+  async function read(maxAge = 0) {
+    if (maxAge && latest && now() - latest.at <= maxAge) return latest;
+    let r;
+    try { r = await backend.read(); } catch (err) { r = { error: String(err?.message ?? err) }; audit({ kind: 'browser-unread', error: r.error.slice(0, 200) }); }
+    latest = { ...r, tabs: r.tabs ?? [], downloads: r.downloads ?? [], view: r.tree ? outline(r.tree) : null, at: now() };
+    return latest;
+  }
+  /** After an action: the page once it has loaded what the action started (bounded by the backend). */
+  async function settled() { await Promise.resolve(backend.settle?.()).catch(() => {}); return read(); }
+
+  const sigOf = (r) => (r?.view ? `${r.url}\n${r.view.sig}` : null);
+  /** The lines about the page that come before its elements: address, tabs, a dialog, a file chooser, downloads. */
+  function top(r) {
+    const out = [r.url ? said('page', { url: r.url, title: r.title ? said('page.title', { title: cut(r.title, 80) }) : '' }) : said('page.none')];
+    if (r.tabs.length > 1) out.push(said('tabs', { n: r.tabs.length, i: (r.tab ?? 0) + 1 }));
+    if (r.dialog) out.push(said('dialog', { type: known(`dialog.${r.dialog.type}`) ? said(`dialog.${r.dialog.type}`) : r.dialog.type, message: cut(r.dialog.message, 200) }));
+    if (r.chooser) out.push(said('chooser'));
+    // A download is said when it starts and when it ends, once each.
+    for (const d of r.downloads) {
+      if (told.get(d.id) === d.state) continue;
+      told.set(d.id, d.state);
+      out.push(said(known(`download.${d.state}`) ? `download.${d.state}` : 'download.inProgress', d));
+    }
+    return out;
+  }
+  /** A page given: its sig, and its refs for when one of them is named after it has gone. */
+  function remember(r) {
+    if (!r.view) return;
+    shown = { sig: sigOf(r) };
+    if (seen.size > 5000) seen.clear();
+    for (const [ref, n] of r.view.byRef) seen.set(ref, n);
+  }
+  /** The elements to act on, the first `max`, and one line for the rest. */
+  function elements(view, max) {
+    if (!view.els.length) return [said('els.none')];
+    const list = view.els.slice(0, max).map(elLine);
+    const rest = view.els.length - list.length;
+    return [said('els', { n: view.els.length }), ...list, ...(rest > 0 ? [said('els.more', { n: rest })] : [])];
+  }
+  /** The page in document order (elements and words), the first `max` lines. */
+  function pageLines(view, max) {
+    if (!view.lines.length) return [said('empty')];
+    const list = view.lines.slice(0, max).map((l) => (l.el ? elLine(l.el) : l.text));
+    const rest = view.lines.length - list.length;
+    return [...list, ...(rest > 0 ? [said('lines.more', { n: rest })] : [])];
+  }
+  /** A page given to her hand: what was done, the page, "nothing changed" when it is the one given last, the elements. */
+  function give(r, first, { before = shown, body = 'els' } = {}) {
+    const same = before && sigOf(r) !== null && before.sig === sigOf(r);
+    remember(r);
+    const rest = !r.view ? [r.dialog ? said('dialog.held') : said('unread')] : body === 'page' ? pageLines(r.view, LOOK_MAX) : elements(r.view, ACT_MAX);
+    return [...(first ? [first] : []), ...top(r), ...(same ? [said('same')] : []), ...rest].join('\n');
+  }
+  const done = (r, first, before) => ({ text: give(r, first, { before }) });
+  const fail = (r, why, vars) => ({ error: true, text: give(r, said(why, vars), { before: null }) });
+  const failOn = (r, t) => fail(r, t.why, t.vars);
+
+  /**
+   * What `target` names in the read `r`: { el } or { why, vars } (a line of computer.said). A ref is the element of that
+   * ref in this read (a ref no longer on the page is said to be gone, never guessed at); a text is the element whose
+   * words are it (else contain it), one only.
+   */
+  function resolve(target, r) {
+    if (!r.view) return { why: r.dialog ? 'dialog.first' : 'unread.target' };
+    const t = String(target ?? '').trim().replace(/^\[(.*)\]$/, '$1').trim();
+    if (!t) return { why: 'no.target' };
+    if (REF.test(t)) {
+      const n = r.view.byRef.get(t), was = seen.get(t);
+      const gone = () => ({ why: 'gone', vars: { ref: t, was: was.el ? elName(was.el) : `[${t}]` } });
+      // The same ref naming something else now (another document numbered its elements the same way) is not that element.
+      if (n && was && (n.role !== was.role || cut(wordsOf(n)) !== cut(wordsOf(was)))) return gone();
+      if (n) return { el: n.el ?? { ref: n.ref, role: n.role, kind: table('computer.roles')[n.role] ?? n.role, words: cut(wordsOf(n)), value: '', states: n } };
+      return was ? gone() : { why: 'no.ref', vars: { ref: t } };
+    }
+    const want = squash(t);
+    let hits = r.view.els.filter((e) => squash(e.words) === want);
+    if (!hits.length) hits = r.view.els.filter((e) => e.words && squash(e.words).includes(want));
+    if (hits.length === 1) return { el: hits[0] };
+    if (!hits.length) return { why: 'not.found', vars: { text: t } };
+    return { why: 'many', vars: { text: t, count: hits.length, list: hits.slice(0, 8).map(elLine).join('、') } };
+  }
+  const label = (t) => elName(t.el);
+  const has = (v) => v !== undefined && v !== null && v !== '';
+  const shows = (r, text) => Boolean(r.view?.lines.some((l) => squash(l.el ? `${l.el.words}${l.el.value}` : l.text).includes(squash(text))));
+  const pathsOf = (files) => [].concat(files ?? []).map((f) => String(f).trim()).filter(Boolean).map((f) => (f.startsWith('/') ? f : `${HOME}/${f.replace(/^~\//, '').replace(/^\.\//, '')}`));
+
+  const acts = {
+    async click(a, r, before) {
+      const t = resolve(a.target, r);
+      if (t.why) return failOn(r, t);
+      await backend.click(t.el.ref);
+      return done(await settled(), said('clicked', { what: label(t) }), before);
+    },
+    async type(a, r, before) {
+      const t = resolve(a.target, r);
+      if (t.why) return failOn(r, t);
+      const text = String(a.text ?? '');
+      const value = await backend.fill(t.el.ref, text);
+      if (a.enter) await backend.press('Enter', t.el.ref);
+      const after = await settled(), line = said(t.el.secret ? 'typed.secret' : 'typed', { what: label(t), text, enter: a.enter ? said('typed.enter') : '' });
+      // Read back: what is in the field is what was meant (a field that cannot be read, or one the page took away on enter, is not held against it).
+      if (typeof value === 'string' && value !== text && !t.el.secret) return { error: true, text: give(after, said('typed.not', { what: label(t), value }), { before: null }) };
+      return done(after, line, before);
+    },
+    async select(a, r, before) {
+      const t = resolve(a.target, r);
+      if (t.why) return failOn(r, t);
+      if (!has(a.text)) return fail(r, 'select.what');
+      const chosen = await backend.select(t.el.ref, String(a.text));
+      return done(await settled(), said('selected', { what: label(t), text: [].concat(chosen ?? a.text).join('、') }), before);
+    },
+    async press(a, r, before) {
+      const key = String(a.text ?? '').trim();
+      if (!key) return fail(r, 'press.what');
+      if (r.dialog) {
+        if (!/^(enter|escape|esc)$/i.test(key)) return fail(r, 'dialog.keys');
+        const accept = /^enter$/i.test(key);
+        await backend.dialog(accept);
+        return done(await settled(), said(accept ? 'dialog.accepted' : 'dialog.dismissed'), before);
+      }
+      let t = null;
+      if (has(a.target)) { t = resolve(a.target, r); if (t.why) return failOn(r, t); }
+      await backend.press(key, t?.el.ref);
+      return done(await settled(), said(t ? 'pressed.on' : 'pressed', { key, what: t ? label(t) : '' }), before);
+    },
+    async hover(a, r, before) {
+      const t = resolve(a.target, r);
+      if (t.why) return failOn(r, t);
+      await backend.hover(t.el.ref);
+      return done(await settled(), said('hovered', { what: label(t) }), before);
+    },
+    async scroll(a, r, before) {
+      if (has(a.target)) {
+        const t = resolve(a.target, r);
+        if (t.why) return failOn(r, t);
+        await backend.scrollTo(t.el.ref);
+        return done(await settled(), said('scrolled.to', { what: label(t) }), before);
+      }
+      const dir = /^up$|上/i.test(String(a.text ?? '')) ? 'up' : 'down';
+      await backend.scroll(dir);
+      return done(await settled(), said(`scrolled.${dir}`), before);
+    },
+    async upload(a, r, before) {
+      const files = pathsOf(a.files);
+      if (!files.length) return fail(r, 'upload.what');
+      let t = null;
+      if (has(a.target)) { t = resolve(a.target, r); if (t.why) return failOn(r, t); } else if (!r.chooser) return fail(r, 'no.target');
+      const sent = await backend.upload(t?.el.ref ?? null, files);
+      return done(await settled(), said('uploaded', { files: [].concat(sent ?? files).join('、'), what: t ? label(t) : said('chooser.it') }), before);
+    },
+    async wait(a, r, before) {
+      const want = has(a.text) ? String(a.text) : '', gone = has(a.gone) ? String(a.gone) : '';
+      const limit = Math.min(WAIT_MAX_S, Math.max(1, Number(a.seconds) > 0 ? Number(a.seconds) : want || gone ? 10 : 2));
+      const start = now();
+      if (!want && !gone) { await sleep(limit * 1000); return done(await read(), said('waited', { s: limit }), before); }
+      const met = (x) => (want ? shows(x, want) : true) && (gone ? Boolean(x.view) && !shows(x, gone) : true);
+      let x = await read();
+      while (!met(x) && now() - start < limit * 1000) { await sleep(1000); x = await read(); }
+      const what = want && gone ? said('wait.both', { text: want, gone }) : want ? said('wait.appear', { text: want }) : said('wait.gone', { text: gone });
+      return met(x) ? done(x, said('wait.met', { what, s: Math.round((now() - start) / 1000) }), before) : fail(x, 'wait.timeout', { what, s: limit });
+    },
+  };
+
+  const tools = {
+    async browser_open(a) {
+      const before = shown;
+      if (has(a.tab)) {
+        const r = await read();
+        const i = Number(a.tab);
+        if (!Number.isInteger(i) || i < 1 || i > r.tabs.length) return fail(r, 'tab.none', { n: String(a.tab), count: r.tabs.length });
+        await backend.switchTab(i - 1);
+        return done(await settled(), said('tab.switched', { n: i }), before);
+      }
+      const raw = String(a.url ?? '').trim();
+      if (['back', 'forward', 'reload'].includes(raw)) {
+        await backend[raw]();
+        return done(await settled(), said(`went.${raw}`), before);
+      }
+      const url = normalUrl(raw);
+      if (!url) return fail(await read(), raw ? 'open.bad' : 'open.what', { url: raw });
+      if (a.new_tab) await backend.newTab(url); else await backend.open(url);
+      return done(await settled(), said(a.new_tab ? 'opened.tab' : 'opened', { url }), before);
+    },
+    async browser_look(a) {
+      const r = await read();
+      if (has(a.find) && r.view) {
+        const want = squash(a.find);
+        const hits = r.view.lines.filter((l) => squash(l.el ? `${l.el.words}${l.el.value}` : l.text).includes(want));
+        const list = hits.slice(0, FIND_MAX).map((l) => (l.el ? elLine(l.el) : l.text));
+        remember(r);
+        const found = hits.length ? [said('found', { text: String(a.find), n: hits.length }), ...list, ...(hits.length > list.length ? [said('found.more', { n: hits.length - list.length })] : [])] : [said('found.none', { text: String(a.find) })];
+        return { text: [...top(r), ...found].join('\n') };
+      }
+      const out = { text: give(r, '', { body: 'page' }) };
+      if (!a.image) return out;
+      const p = await backend.picture();
+      return { text: `${out.text}\n${said('pictured')}`, image: { data: p.data, mediaType: p.mediaType, name: 'browser-page' } };
+    },
+    async browser_act(a) {
+      const what = String(a.do ?? '');
+      const r = await read(freshMs);
+      if (!acts[what]) return fail(r, 'bad.do');
+      // A dialog holds the page: nothing else can be done until it is answered (or waited out).
+      if (r.dialog && what !== 'press' && what !== 'wait') return fail(r, 'dialog.first');
+      return acts[what](a, r, shown);
+    },
+  };
+
+  /** A backend's error as one sentence she can act on. */
+  function explain(err) {
+    const m = String(err?.message ?? err);
+    // Playwright names what is in the way: `<div class="cookie-banner">…</div> intercepts pointer events`.
+    if (/intercepts pointer events/.test(m)) return said('covered', { by: cut(/<([^/>][^>]{0,79})>/.exec(m.split('\n').find((l) => l.includes('intercepts pointer events')) ?? '')?.[1] ?? '', 80) });
+    if (/not visible|outside of the viewport/i.test(m)) return said('hidden');
+    if (/not enabled|disabled/i.test(m)) return said('disabled');
+    if (/not a <select>|not.*select element/i.test(m)) return said('not.select');
+    if (/did not find some options|options? not found/i.test(m)) return said('no.option');
+    if (/Timeout \d+ms exceeded/i.test(m)) return said('timeout');
+    return said('broke', { why: m.split('\n')[0].slice(0, 200) });
+  }
+
+  /** What a call would land on, as one line of facts (src/lands.js). Reads the page fresh when the call points at something. */
+  async function lands(tool, a = {}) {
+    const why = backend.ready?.() || '';
+    if (why) return said('lands.off', { why });
+    if (tool === 'browser_open') {
+      const raw = String(a.url ?? '').trim();
+      if (has(a.tab)) { const r = await read(); const tab = r.tabs[Number(a.tab) - 1]; return said('lands.tab', { n: String(a.tab), where: tab ? whereOf(tab) : said('lands.tab.none') }); }
+      if (['back', 'forward', 'reload'].includes(raw)) return said(`lands.${raw}`, { where: whereOf(await read()) });
+      return said('lands.open', { url: normalUrl(raw) || raw });
+    }
+    const r = await read();
+    const where = whereOf(r);
+    if (tool === 'browser_look') return said('lands.look', { where });
+    if (tool !== 'browser_act') return null;
+    const at = (target) => { const t = resolve(target, r); return t.why ? said('lands.unresolved', { target: String(target ?? ''), why: said(`lands.why.${t.why}`, t.vars) }) : label(t); };
+    const d = String(a.do ?? '');
+    let what;
+    if (d === 'click') what = said('lands.click', { what: at(a.target) });
+    else if (d === 'type') what = said('lands.type', { what: at(a.target), text: String(a.text ?? ''), enter: a.enter ? said('typed.enter') : '' });
+    else if (d === 'select') what = said('lands.select', { what: at(a.target), text: String(a.text ?? '') });
+    else if (d === 'press') what = r.dialog ? said('lands.dialog', { key: String(a.text ?? ''), message: cut(r.dialog.message, 80) }) : said(has(a.target) ? 'lands.press.on' : 'lands.press', { key: String(a.text ?? ''), what: has(a.target) ? at(a.target) : '' });
+    else if (d === 'hover') what = said('lands.hover', { what: at(a.target) });
+    else if (d === 'scroll') what = has(a.target) ? said('lands.scroll.to', { what: at(a.target) }) : said('lands.scroll');
+    else if (d === 'upload') what = said('lands.upload', { files: pathsOf(a.files).join('、'), what: has(a.target) ? at(a.target) : said('chooser.it') });
+    else if (d === 'wait') what = said('lands.wait');
+    else return null;
+    return said('lands.in', { where, what });
+  }
+
+  return {
+    names: Object.keys(tools),
+    async run(tool, input = {}) {
+      const why = backend.ready?.() || '';
+      if (why) return { error: true, text: why };
+      const a = input && typeof input === 'object' ? input : {};
+      try { return await tools[tool](a); } catch (err) {
+        audit({ kind: 'browser-tool-error', tool, error: String(err?.message ?? err).slice(0, 300) });
+        return { error: true, text: give(await read(), explain(err), { before: null }) };
+      }
+    },
+    lands,
+  };
+}
+
+/** The tools' descriptions and parameters, as registered (descriptions in src/prompts/computer.<name>-tool.txt). */
+export function toolDefs() {
+  const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
+  return [
+    ['browser_open', 'computer.open-tool', obj({ url: { type: 'string' }, new_tab: { type: 'boolean' }, tab: { type: 'integer', minimum: 1 } })],
+    ['browser_look', 'computer.look-tool', obj({ find: { type: 'string' }, image: { type: 'boolean' } })],
+    ['browser_act', 'computer.act-tool', obj({ do: { type: 'string', enum: DOS }, target: { type: 'string' }, text: { type: 'string' }, enter: { type: 'boolean' }, gone: { type: 'string' }, files: { type: 'array', items: { type: 'string' } }, seconds: { type: 'number', minimum: 1, maximum: WAIT_MAX_S } }, ['do'])],
+  ].map(([name, id, parameters]) => ({ name, parameters, description: prompt(id, { act: ACT_MAX, look: LOOK_MAX, find: FIND_MAX, max: WAIT_MAX_S, downloads: DOWNLOADS, home: HOME }) }));
+}

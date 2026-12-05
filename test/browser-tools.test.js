@@ -1,0 +1,336 @@
+// dsh-dot/computer/browser: the three tools over a fake backend standing in for playwright-core over CDP, what they say
+// they land on, and the money gate reading that line.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createBrowserTools, outline, elLine, normalUrl, toolDefs, ACT_MAX, LOOK_MAX, DOWNLOADS } from '../src/computer/browser.js';
+import { cdpEndpoint } from '../src/computer/browser-cdp.js';
+import { webLands } from '../src/web/web.js';
+import { bashLands } from '../src/computer/vm.js';
+import { COMPUTER_TOOLS } from '../src/tool-prefixes.js';
+import { registerLands, lands } from '../src/lands.js';
+import { moneyGate } from '../src/trunk/gate.js';
+
+const SHOP = {
+  url: 'https://shop.example.com/item/1', title: '猫抓板',
+  tree: [{ role: 'generic', ref: 'e1', children: [
+    { role: 'heading', name: '猫抓板', level: 1, ref: 'e2' },
+    { role: 'paragraph', ref: 'e3', text: '瓦楞纸，耐抓。' },
+    { role: 'searchbox', name: '搜索', ref: 'e4', placeholder: '搜商品' },
+    { role: 'textbox', name: '登录密码', ref: 'e5' },
+    { role: 'combobox', name: '颜色', ref: 'e6', children: [{ role: 'option', name: '红', selected: true }, { role: 'option', name: '蓝' }] },
+    { role: 'checkbox', name: '记住我', ref: 'e7', checked: true },
+    { role: 'button', name: '加入购物车', ref: 'e8' },
+    { role: 'button', name: '立即支付', ref: 'e9' },
+    { role: 'link', name: '评价 12', ref: 'e10', url: '/r' },
+    { role: 'table', ref: 'e11', children: [{ role: 'row', ref: 'e12', children: [{ role: 'cell', name: '价格', ref: 'e13' }, { role: 'cell', name: '25 元', ref: 'e14' }] }] },
+    { role: 'button', name: '附件', ref: 'e15' },
+    { role: 'button', name: '不能点', ref: 'e16', disabled: true },
+  ] }],
+};
+const CART = { url: 'https://shop.example.com/cart', title: '购物车', tree: [{ role: 'generic', ref: 'f2e1', children: [{ role: 'button', name: '去结算', ref: 'f2e2' }, { role: 'button', name: '删除', ref: 'f2e3' }] }] };
+
+/** A browser that shows `pages[at]` and moves on as each action says (`on`: action → the next page's key, or a function). */
+function fake({ pages = { shop: SHOP, cart: CART }, at = 'shop', on = {} } = {}) {
+  const calls = [];
+  let t = 1_000_000;
+  const state = { at, values: {}, dialog: null, chooser: false, downloads: [], tabs: null };
+  const move = (what, ...args) => { calls.push([what, ...args]); const to = on[what]; const next = typeof to === 'function' ? to(...args) : to; if (next) state.at = next; };
+  const withValues = (n) => (Array.isArray(n) ? n.map(withValues) : n && typeof n === 'object' ? { ...n, ...(state.values[n.ref] !== undefined ? { text: state.values[n.ref] } : {}), ...(n.children ? { children: withValues(n.children) } : {}) } : n);
+  const backend = {
+    ready: () => state.off ?? '',
+    read: async () => {
+      if (state.unread) throw new Error('snapshot failed');
+      if (state.turn && --state.turn.in <= 0) { state.at = state.turn.to; state.turn = null; }
+      const p = pages[state.at];
+      const tabs = state.tabs ?? [{ url: p.url, title: p.title }];
+      return { url: p.url, title: p.title, tabs, tab: state.tab ?? 0, dialog: state.dialog, chooser: state.chooser, downloads: state.downloads.map((d) => ({ ...d })), tree: state.dialog ? null : withValues(p.tree) };
+    },
+    settle: async () => { calls.push(['settle']); },
+    open: async (url) => move('open', url), back: async () => move('back'), forward: async () => move('forward'), reload: async () => move('reload'),
+    newTab: async (url) => move('newTab', url), switchTab: async (i) => { move('switchTab', i); state.tab = i; },
+    click: async (ref) => { if (state.covered) throw new Error('locator.click: Timeout 5000ms exceeded.\n  - <div class="cookie-banner">…</div> intercepts pointer events'); move('click', ref); },
+    fill: async (ref, text) => { move('fill', ref, text); state.values[ref] = state.deaf ? '' : text; return state.values[ref]; },
+    select: async (ref, text) => { move('select', ref, text); return [text]; },
+    press: async (key, ref) => move('press', key, ref),
+    hover: async (ref) => move('hover', ref), scrollTo: async (ref) => move('scrollTo', ref), scroll: async (dir) => move('scroll', dir),
+    upload: async (ref, paths) => { move('upload', ref, paths); state.chooser = false; return paths; },
+    dialog: async (accept) => { move('dialog', accept); state.dialog = null; },
+    picture: async () => ({ data: Buffer.from('jpeg'), mediaType: 'image/jpeg' }),
+  };
+  const tools = createBrowserTools({ backend, sleep: async (ms) => { t += ms; }, now: () => t, freshMs: 0 });
+  return { tools, calls, state, run: (n, i) => tools.run(n, i), tick: (ms = 5000) => { t += ms; } };
+}
+const lines = (r) => r.text.split('\n');
+
+test('browser tools: the page as text — address and title, then the elements one a line [ref] kind「words」 with values and states; a password is never shown', async () => {
+  const f = fake();
+  f.state.values.e5 = 'hunter2';
+  const r = await f.run('browser_open', { url: 'shop.example.com/item/1' });
+  assert.deepEqual(f.calls[0], ['open', 'https://shop.example.com/item/1'], 'a bare host is opened as https');
+  assert.deepEqual(lines(r), [
+    '打开了 https://shop.example.com/item/1',
+    '页面：https://shop.example.com/item/1 —「猫抓板」',
+    '能操作的（共 9 个）：',
+    '[e4] 搜索框「搜索」 （空，提示「搜商品」）',
+    '[e5] 输入框「登录密码」 = （密码，不显示）',
+    '[e6] 下拉框「颜色」 = 「红」',
+    '[e7] 勾选框「记住我」 已勾上',
+    '[e8] 按钮「加入购物车」',
+    '[e9] 按钮「立即支付」',
+    '[e10] 链接「评价 12」',
+    '[e15] 按钮「附件」',
+    '[e16] 按钮「不能点」 点不了',
+  ]);
+  assert.doesNotMatch(r.text, /hunter2/);
+  // browser_look: the whole page in document order, words and elements; rows as one line
+  const look = lines(await f.run('browser_look', {}));
+  assert.deepEqual(look.slice(0, 5), ['页面：https://shop.example.com/item/1 —「猫抓板」', '页面没有变化。', '# 猫抓板', '瓦楞纸，耐抓。', '[e4] 搜索框「搜索」 （空，提示「搜商品」）']);
+  assert.ok(look.includes('价格 | 25 元'));
+});
+
+test('browser tools: the cap — an action lists the first ACT_MAX elements, a look the first LOOK_MAX lines, and says how many more', async () => {
+  const many = { url: 'https://x.example/', title: '长', tree: [{ role: 'generic', ref: 'e1', children: Array.from({ length: 200 }, (_, i) => ({ role: 'link', name: `第${i + 1}条`, ref: `e${i + 2}` })) }] };
+  const f = fake({ pages: { many }, at: 'many' });
+  const r = lines(await f.run('browser_act', { do: 'scroll' }));
+  assert.equal(r[2], '能操作的（共 200 个）：');
+  assert.equal(r.length, 3 + ACT_MAX + 1);
+  assert.equal(r.at(-1), `（还有 ${200 - ACT_MAX} 个没列出：用 browser_look 看整页，或 find 找）`);
+  const l = lines(await f.run('browser_look', {}));
+  assert.equal(l.at(-1), `（还有 ${200 - LOOK_MAX} 行没列出：用 find 找）`);
+  // find: only the lines that have it
+  const found = lines(await f.run('browser_look', { find: '第19' }));
+  assert.deepEqual(found.slice(0, 4), ['页面：https://x.example/ —「长」', '页面上有「第19」的行（11 行）：', '[e20] 链接「第19条」', '[e191] 链接「第190条」']);
+  assert.deepEqual(lines(await f.run('browser_look', { find: '第 199 条' })).slice(1), ['页面上有「第 199 条」的行（1 行）：', '[e200] 链接「第199条」'], 'spaces do not count');
+  assert.equal(lines(await f.run('browser_look', { find: '没有的字' })).at(-1), '页面上没有「没有的字」。');
+});
+
+test('browser tools: a target by ref or by text is found in a fresh read; a ref gone from the page and a text that names two are not guessed at', async () => {
+  const f = fake({ on: { click: (ref) => (ref === 'e8' ? 'cart' : null) } });
+  await f.run('browser_look', {});
+  // by text: exact, else the one that contains it
+  assert.equal(lines(await f.run('browser_act', { do: 'hover', target: '评价' }))[0], '把鼠标移到了 [e10] 链接「评价 12」 上');
+  assert.deepEqual(f.calls.at(-2), ['hover', 'e10']);
+  // by ref, brackets and all
+  const r = await f.run('browser_act', { do: 'click', target: '[e8]' });
+  assert.equal(lines(r)[0], '点了 [e8] 按钮「加入购物车」');
+  assert.deepEqual(lines(r).slice(1, 3), ['页面：https://shop.example.com/cart —「购物车」', '能操作的（共 2 个）：'], 'the page after it');
+  // a ref of the page before: gone, said with what it was, and the page now
+  const stale = await f.run('browser_act', { do: 'click', target: 'e9' });
+  assert.equal(stale.error, true);
+  assert.equal(lines(stale)[0], 'e9 已经不在页面上了（页面变了；它原来是 [e9] 按钮「立即支付」），没做。下面是现在的页面，用这里的 ref。');
+  assert.ok(lines(stale).includes('[f2e2] 按钮「去结算」'));
+  assert.equal(f.calls.filter((c) => c[0] === 'click').length, 1, 'nothing was pressed');
+  // a ref never seen
+  assert.match(lines(await f.run('browser_act', { do: 'click', target: 'e999' }))[0], /^没做：页面上没有 e999。/);
+  // a text that is not there; one that names two
+  assert.match(lines(await f.run('browser_act', { do: 'click', target: '立即支付' }))[0], /^没做：页面上能操作的东西里没有「立即支付」/);
+  const two = { url: 'https://x.example/', title: 'x', tree: [{ role: 'button', name: '确定', ref: 'e1' }, { role: 'button', name: '确定', ref: 'e2' }] };
+  const g = fake({ pages: { two }, at: 'two' });
+  const many = await g.run('browser_act', { do: 'click', target: '确定' });
+  assert.equal(many.error, true);
+  assert.equal(lines(many)[0], '没做：「确定」有 2 个：[e1] 按钮「确定」、[e2] 按钮「确定」。用 ref 再说一次。');
+  assert.equal(g.calls.filter((c) => c[0] === 'click').length, 0);
+});
+
+test('browser tools: a ref that names something else now (another document numbered the same way) is gone, not pressed', async () => {
+  const a = { url: 'https://x.example/a', title: 'a', tree: [{ role: 'button', name: '关注', ref: 'e2' }, { role: 'link', name: '下一页', ref: 'e3' }] };
+  const b = { url: 'https://x.example/b', title: 'b', tree: [{ role: 'button', name: '删除账号', ref: 'e2' }] };
+  const f = fake({ pages: { a, b }, at: 'a' });
+  await f.run('browser_look', {});
+  f.state.at = 'b';
+  const r = await f.run('browser_act', { do: 'click', target: 'e2' });
+  assert.equal(r.error, true);
+  assert.match(lines(r)[0], /^e2 已经不在页面上了（页面变了；它原来是 \[e2\] 按钮「关注」）/);
+  assert.equal(f.calls.filter((c) => c[0] === 'click').length, 0);
+  // the page it answered with is the one the ref counts on now
+  assert.equal(lines(await f.run('browser_act', { do: 'click', target: 'e2' }))[0], '点了 [e2] 按钮「删除账号」');
+});
+
+test('browser tools: each do — type (read back), select, press, scroll, upload, wait — and a failure answers with the page and one sentence', async () => {
+  const f = fake();
+  await f.run('browser_look', {});
+  // type: cleared and typed, then Enter; read back
+  let r = await f.run('browser_act', { do: 'type', target: '搜索', text: '猫', enter: true });
+  assert.equal(lines(r)[0], '在 [e4] 搜索框「搜索」 里打了「猫」，按了回车');
+  assert.deepEqual(f.calls.filter((c) => c[0] === 'fill' || c[0] === 'press'), [['fill', 'e4', '猫'], ['press', 'Enter', 'e4']]);
+  assert.ok(lines(r).includes('[e4] 搜索框「搜索」 = 「猫」'));
+  // a password is typed and not said back
+  assert.equal(lines(await f.run('browser_act', { do: 'type', target: 'e5', text: 'hunter2' }))[0], '在 [e5] 输入框「登录密码」 里打了密码');
+  // what is in the field is not what was typed: said, as an error
+  f.state.deaf = true;
+  r = await f.run('browser_act', { do: 'type', target: 'e4', text: '狗' });
+  assert.equal(r.error, true);
+  assert.equal(lines(r)[0], '没打对：[e4] 搜索框「搜索」 里现在是「」。看一下下面的页面，再打一次。');
+  f.state.deaf = false;
+  // select
+  assert.equal(lines(await f.run('browser_act', { do: 'select', target: '颜色', text: '蓝' }))[0], '在 [e6] 下拉框「颜色」 里选了「蓝」');
+  assert.match(lines(await f.run('browser_act', { do: 'select', target: '颜色' }))[0], /^没做：text 填要选的那一项上的字/);
+  // press: a key on the page, or on an element
+  assert.equal(lines(await f.run('browser_act', { do: 'press', text: 'Escape' }))[0], '按了 Escape');
+  assert.deepEqual(f.calls.filter((c) => c[0] === 'press').at(-1), ['press', 'Escape', undefined]);
+  assert.equal(lines(await f.run('browser_act', { do: 'press', text: 'ArrowDown', target: 'e6' }))[0], '在 [e6] 下拉框「颜色」 上按了 ArrowDown');
+  // scroll: to an element, a screen down, a screen up
+  assert.equal(lines(await f.run('browser_act', { do: 'scroll', target: '不能点' }))[0], '滚到了 [e16] 按钮「不能点」');
+  await f.run('browser_act', { do: 'scroll' });
+  await f.run('browser_act', { do: 'scroll', text: 'up' });
+  assert.deepEqual(f.calls.filter((c) => c[0].startsWith('scroll')).map((c) => c.join(' ')), ['scrollTo e16', 'scroll down', 'scroll up']);
+  // upload: paths in her computer, a relative one from her home
+  r = await f.run('browser_act', { do: 'upload', target: '附件', files: ['Downloads/a.png', '/tmp/b.txt'] });
+  assert.equal(lines(r)[0], '把 /home/gem/Downloads/a.png、/tmp/b.txt 传给了 [e15] 按钮「附件」');
+  assert.match(lines(await f.run('browser_act', { do: 'upload', target: '附件' }))[0], /^没做：files 填要传的文件/);
+  // a file chooser the page opened: upload without a target goes to it
+  f.state.chooser = true;
+  assert.match((await f.run('browser_look', {})).text, /页面在等你选文件/);
+  assert.equal(lines(await f.run('browser_act', { do: 'upload', files: ['/home/gem/c.pdf'] }))[0], '把 /home/gem/c.pdf 传给了 页面要的文件框');
+  assert.deepEqual(f.calls.filter((c) => c[0] === 'upload').at(-1), ['upload', null, ['/home/gem/c.pdf']]);
+  // a backend failure: one sentence and the page
+  f.state.covered = true;
+  r = await f.run('browser_act', { do: 'click', target: 'e8' });
+  assert.equal(r.error, true);
+  assert.equal(lines(r)[0], '没点到：它被别的东西挡住了（div class="cookie-banner"），先把挡着的关掉。下面是现在的页面。');
+  assert.equal(lines(r)[1], '页面：https://shop.example.com/item/1 —「猫抓板」');
+  assert.match(lines(await f.run('browser_act', { do: 'jump' }))[0], /^没做：do 填 click、type/);
+});
+
+test('browser tools: wait for words to appear or go, bounded; plain waiting', async () => {
+  const later = { url: 'https://x.example/', title: 'x', tree: [{ role: 'paragraph', ref: 'e1', text: '加载中' }] };
+  const ready = { url: 'https://x.example/', title: 'x', tree: [{ role: 'button', name: '下载完成，打开', ref: 'e2' }] };
+  const f = fake({ pages: { later, ready }, at: 'later' });
+  const r0 = await f.run('browser_act', { do: 'wait', text: '下载完成', seconds: 1 });
+  assert.equal(r0.error, true);
+  assert.equal(lines(r0)[0], '等了 1 秒，没等到「下载完成」出现。');
+  f.state.turn = { in: 3, to: 'ready' }; // the page is ready at the third read from now
+  const r = await f.run('browser_act', { do: 'wait', text: '下载完成', gone: '加载中' });
+  assert.equal(lines(r)[0], '等到了「下载完成」出现、「加载中」消失（1 秒）');
+  assert.equal(lines(await f.run('browser_act', { do: 'wait' }))[0], '等了 2 秒');
+});
+
+test('browser tools: tabs, a dialog that holds the page, downloads said when they start and end', async () => {
+  const f = fake();
+  f.state.tabs = [{ url: 'https://a.example/', title: 'A' }, { url: SHOP.url, title: SHOP.title }];
+  f.state.tab = 1;
+  let r = await f.run('browser_look', {});
+  assert.equal(lines(r)[1], '标签页：共 2 个，这是第 2 个（browser_open 的 tab 换）');
+  assert.equal(lines(await f.run('browser_open', { tab: 1 }))[0], '换到了第 1 个标签页');
+  assert.deepEqual(f.calls.find((c) => c[0] === 'switchTab'), ['switchTab', 0]);
+  assert.match(lines(await f.run('browser_open', { tab: 5 }))[0], /^没做：没有第 5 个标签页（现在有 2 个）/);
+  f.state.tabs = null; f.state.tab = 0;
+  // a dialog: the page cannot be read; only Enter / Escape answer it
+  f.state.dialog = { type: 'confirm', message: '确定删除？' };
+  r = await f.run('browser_act', { do: 'click', target: 'e8' });
+  assert.equal(r.error, true);
+  assert.deepEqual(lines(r), ['没做：页面上开着一个对话框，先处理它。', '页面：https://shop.example.com/item/1 —「猫抓板」', '对话框：确认「确定删除？」。先处理它：browser_act do=press，text 填 Enter 确定、Escape 取消。', '（对话框开着，页面读不了。）']);
+  assert.match(lines(await f.run('browser_act', { do: 'press', text: 'Tab' }))[0], /^没做：开着对话框时只能按 Enter/);
+  assert.equal(lines(await f.run('browser_act', { do: 'press', text: 'Escape' }))[0], '按了取消，对话框关了');
+  assert.deepEqual(f.calls.filter((c) => c[0] === 'dialog'), [['dialog', false]]);
+  // downloads: once when it starts, once when it ends
+  f.state.downloads = [{ id: 'g1', name: 'a.pdf', path: `${DOWNLOADS}/a.pdf`, state: 'inProgress' }];
+  assert.ok(lines(await f.run('browser_look', {})).includes(`下载开始：a.pdf → ${DOWNLOADS}/a.pdf`));
+  assert.ok(!lines(await f.run('browser_look', {})).some((l) => l.startsWith('下载')), 'said once');
+  f.state.downloads[0].state = 'completed';
+  assert.ok(lines(await f.run('browser_look', {})).includes(`下载完了：${DOWNLOADS}/a.pdf`));
+});
+
+test('browser tools: opening — back, forward, reload, a new tab; addresses that are not pages are refused; a picture when asked', async () => {
+  const f = fake();
+  for (const u of ['back', 'forward', 'reload']) await f.run('browser_open', { url: u });
+  await f.run('browser_open', { url: 'https://b.example/x', new_tab: true });
+  assert.deepEqual(f.calls.filter((c) => c[0] !== 'settle'), [['back'], ['forward'], ['reload'], ['newTab', 'https://b.example/x']]);
+  for (const u of ['javascript:alert(1)', 'data:text/html,hi', 'chrome://settings']) assert.match(lines(await f.run('browser_open', { url: u }))[0], /不是能打开的网址/, u);
+  assert.equal(normalUrl('/home/gem/a.html'), 'file:///home/gem/a.html');
+  assert.equal(normalUrl('about:blank'), 'about:blank');
+  const pic = await f.run('browser_look', { image: true });
+  assert.equal(pic.image.mediaType, 'image/jpeg');
+  assert.equal(lines(pic).at(-1), '页面的截图在下面。');
+  // the computer not up: said, nothing done
+  f.state.off = '电脑关着';
+  assert.deepEqual(await f.run('browser_act', { do: 'click', target: 'e8' }), { error: true, text: '电脑关着' });
+  // a page that cannot be read: said, and an action on it is not done
+  f.state.off = undefined; f.state.unread = true;
+  assert.match((await f.run('browser_look', {})).text, /页面读不出来/);
+  assert.match(lines(await f.run('browser_act', { do: 'click', target: '加入购物车' }))[0], /^没做：页面读不出来/);
+});
+
+test('browser tools: what each call lands on — the address opened, the page\'s host and title and the element resolved now; registered in lands', async () => {
+  const f = fake();
+  const L = (tool, input) => f.tools.lands(tool, input);
+  assert.equal(await L('browser_open', { url: 'www.binance.com' }), '打开 https://www.binance.com/');
+  assert.equal(await L('browser_open', { url: 'back' }), '在 shop.example.com「猫抓板」 后退');
+  assert.equal(await L('browser_open', { tab: 1 }), '换到第 1 个标签页：shop.example.com「猫抓板」');
+  assert.equal(await L('browser_look', { find: 'x' }), '看 shop.example.com「猫抓板」 的页面');
+  assert.equal(await L('browser_act', { do: 'click', target: '立即支付' }), '在 shop.example.com「猫抓板」 点 [e9] 按钮「立即支付」');
+  assert.equal(await L('browser_act', { do: 'click', target: 'e9' }), '在 shop.example.com「猫抓板」 点 [e9] 按钮「立即支付」', 'a ref says the element, not the ref alone');
+  assert.equal(await L('browser_act', { do: 'type', target: 'e4', text: 'wallet', enter: true }), '在 shop.example.com「猫抓板」 往 [e4] 搜索框「搜索」 里打「wallet」，按了回车');
+  assert.equal(await L('browser_act', { do: 'select', target: '颜色', text: '蓝' }), '在 shop.example.com「猫抓板」 在 [e6] 下拉框「颜色」 里选「蓝」');
+  assert.equal(await L('browser_act', { do: 'press', text: 'Enter' }), '在 shop.example.com「猫抓板」 按 Enter');
+  assert.equal(await L('browser_act', { do: 'hover', target: 'e10' }), '在 shop.example.com「猫抓板」 把鼠标移到 [e10] 链接「评价 12」 上');
+  assert.equal(await L('browser_act', { do: 'scroll' }), '在 shop.example.com「猫抓板」 翻页');
+  assert.equal(await L('browser_act', { do: 'upload', target: '附件', files: ['a.png'] }), '在 shop.example.com「猫抓板」 把 /home/gem/a.png 传给 [e15] 按钮「附件」');
+  assert.equal(await L('browser_act', { do: 'wait', text: 'x' }), '在 shop.example.com「猫抓板」 等页面变化');
+  assert.equal(await L('browser_act', { do: 'click', target: '确定' }), '在 shop.example.com「猫抓板」 点 确定（页面上没有）');
+  f.state.dialog = { type: 'confirm', message: '确定付款 25 元？' };
+  assert.equal(await L('browser_act', { do: 'press', text: 'Enter' }), '在 shop.example.com「猫抓板」 对着对话框「确定付款 25 元？」按 Enter');
+  f.state.dialog = null;
+  f.state.off = '电脑关着';
+  assert.equal(await L('browser_act', { do: 'click', target: 'e9' }), '电脑的浏览器用不了：电脑关着');
+  f.state.off = undefined;
+  // registered by tool name, as the computer component does
+  const offs = COMPUTER_TOOLS.map((n) => registerLands(n, (i) => f.tools.lands(n, i)));
+  try { assert.equal(await lands('browser_act', { do: 'click', target: 'e8' }), '在 shop.example.com「猫抓板」 点 [e8] 按钮「加入购物车」'); } finally { for (const o of offs) o(); }
+  // the shell and the web say theirs
+  assert.equal(bashLands({ command: 'ls -la', workdir: '/home/gem/work' }), '运行命令（在 /home/gem/work）：ls -la');
+  assert.equal(bashLands({ command: 'pwd' }), '运行命令：pwd');
+  assert.equal(webLands('web_search', { queries: ['东莞 天气', 'bank stock'] }), '上网搜：东莞 天气 / bank stock');
+  assert.equal(webLands('web_fetch', { url: 'https://example.com/a' }), '读网页：https://example.com/a');
+});
+
+test('money gate: app ids and hosts are looked at for money apps, words typed or searched are not; the browser\'s lines are refused for what they say', async () => {
+  // typing or searching the word passes
+  for (const w of ['wallet', 'bank', 'stock', 'my wallet is empty', 'Bank of China 营业时间']) {
+    assert.equal(moneyGate({ tool: 'phone_type', input: { text: w }, lands: `在 微信（com.tencent.mm）里往 [4] 输入框「」(480,2250) 打「${w}」` }), null, w);
+    assert.equal(moneyGate({ tool: 'web_search', input: { queries: [w] }, lands: webLands('web_search', { queries: [w] }) }), null, w);
+    assert.equal(moneyGate({ tool: 'browser_act', input: { do: 'type', target: 'e4', text: w }, lands: `在 shop.example.com「猫抓板」 往 [e4] 搜索框「搜索」 里打「${w}」` }), null, w);
+  }
+  assert.equal(moneyGate({ tool: 'browser_act', input: { do: 'upload', files: ['/home/gem/stock.csv', 'wallet.png'] }, lands: '在 x.example「x」 把 /home/gem/stock.csv、/home/gem/wallet.png 传给 [e3] 按钮「附件」' }), null, 'a file name is not an app');
+  // tapping in an app whose package matches is refused
+  const tap = moneyGate({ tool: 'phone_tap', input: { target: 3 }, lands: '在 支付宝（com.eg.android.AlipayGphone）里点 [3] 按钮「我的」(980,2250)' });
+  assert.equal(tap.kind, 'money');
+  assert.match(tap.what, /AlipayGphone/);
+  assert.equal(moneyGate({ tool: 'phone_tap', input: { target: 1 }, lands: '在 招商银行（cmb.pb）里点 [1] 字「首页」(100,200)' })?.kind, 'money');
+  // a browser click on 「立即支付」 is refused — the line comes from the tool's own read of the page
+  const f = fake();
+  const line = await f.tools.lands('browser_act', { do: 'click', target: 'e9' });
+  assert.deepEqual(moneyGate({ tool: 'browser_act', input: { do: 'click', target: 'e9' }, lands: line }), { kind: 'money', what: line });
+  assert.equal(moneyGate({ tool: 'browser_act', input: { do: 'click', target: 'e8' }, lands: await f.tools.lands('browser_act', { do: 'click', target: 'e8' }) }), null, 'another button on the same page passes');
+  // opening a page whose host matches is refused; any action on such a page too
+  assert.equal(moneyGate({ tool: 'browser_open', input: { url: 'www.binance.com' }, lands: await f.tools.lands('browser_open', { url: 'www.binance.com' }) })?.kind, 'money');
+  assert.equal(moneyGate({ tool: 'browser_open', input: { url: 'https://pay.alipay.com/x' }, lands: '' })?.kind, 'money', 'from the input alone too');
+  assert.equal(moneyGate({ tool: 'browser_act', input: { do: 'scroll' }, lands: '在 personalbank.cmbchina.com「招商银行」 翻页' })?.kind, 'money');
+  assert.equal(moneyGate({ tool: 'web_fetch', input: { url: 'https://news.example.com/stock-market' }, lands: webLands('web_fetch', { url: 'https://news.example.com/stock-market' }) }), null, 'a word in a path is not a host');
+  // the links and the words stay as they were
+  assert.equal(moneyGate({ tool: 'phone_open', input: { link: 'alipays://platformapi/startapp' }, lands: '' })?.kind, 'money');
+  assert.equal(moneyGate({ tool: 'web_search', input: { queries: ['提交订单 按钮'] }, lands: '' })?.kind, 'money');
+});
+
+test('browser tools: descriptions in prompt files, parameters as registered; the outline helpers', () => {
+  const defs = toolDefs();
+  assert.deepEqual(defs.map((d) => d.name), COMPUTER_TOOLS);
+  for (const d of defs) assert.ok(d.description.length > 40 && !/\{\w+\}/.test(d.description), d.name);
+  assert.deepEqual(defs[2].parameters.properties.do.enum, ['click', 'type', 'select', 'press', 'hover', 'scroll', 'upload', 'wait']);
+  const o = outline(SHOP.tree);
+  assert.equal(o.els.length, 9);
+  assert.equal(elLine(o.els[0]), '[e4] 搜索框「搜索」 （空，提示「搜商品」）');
+  // something with cursor: pointer and a ref is something to act on; what is inside an element is its words
+  const p = outline([{ role: 'generic', ref: 'e1', cursor: 'pointer', children: ['可点的块', { role: 'generic', ref: 'e2', cursor: 'pointer', text: '里面' }] }]);
+  assert.deepEqual(p.els.map(elLine), ['[e1] 可点的块「可点的块 里面」']);
+});
+
+test('cdpEndpoint: the browser\'s socket through the gateway, from the image\'s browser info or the DevTools version', async () => {
+  const base = 'http://127.0.0.1:18080', headers = { 'x-k': '1' };
+  const seen = [];
+  const get = (answers) => async (url, opts) => { seen.push([url, opts.headers]); const a = answers[url.slice(base.length)]; return a ? { ok: true, json: async () => a } : { ok: false, status: 404 }; };
+  assert.deepEqual(await cdpEndpoint({ base, headers, fetch: get({ '/v1/browser/info': { data: { cdp_url: 'ws://localhost:8080/cdp/devtools/browser/abc' } } }) }), { url: 'ws://127.0.0.1:18080/cdp/devtools/browser/abc', headers });
+  assert.deepEqual(seen[0], [`${base}/v1/browser/info`, headers], 'the key goes with the question');
+  assert.deepEqual(await cdpEndpoint({ base, headers, fetch: get({ '/cdp/json/version': { webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/browser/xyz' } }) }), { url: 'ws://127.0.0.1:18080/cdp/devtools/browser/xyz', headers });
+  await assert.rejects(cdpEndpoint({ base, headers, fetch: get({}) }), /endpoint was not found/);
+});
