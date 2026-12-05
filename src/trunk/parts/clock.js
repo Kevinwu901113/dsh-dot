@@ -3,7 +3,9 @@
 // the facts only: the time, how long since he and she last spoke, whether a hand is busy. Whether she does, and what
 // she says, is hers. Settings: dot.chance; what is kept: dsh-dot-trunk.json "chance".
 import { prompt } from '../../prompts.js';
+import { oneLine } from '../../cut.js';
 import { PLACE_NAME, stampOf } from '../text.js';
+import { textOf } from '../probe.js';
 
 /** The host's schedule tools in her preset: a reminder she sets comes back into her conversation as a message. */
 export const SCHEDULE_TOOLS = ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'];
@@ -38,6 +40,22 @@ export const chanceText = ({ now, him, her, hands = [] }) => prompt('dot.trunk.c
   him: ago(him, now), her: ago(her, now), hands: hands.length ? `手正在办事（${hands.join('、')}）。` : '手上没有在办的事。',
 }).trim();
 
+/**
+ * A message the host's schedule put into her conversation (dsh-schedule: a reminder due, several due at once, a task of
+ * hers changed elsewhere) as one thing she reads; what cannot be read is given as it is, said to be so.
+ */
+export function scheduleEvent(m) {
+  const raw = textOf(m?.content).trim(), line = (k) => raw.split('\n').find((l) => l.startsWith(`${k}: `))?.slice(k.length + 2);
+  const json = (k) => { try { return JSON.parse(line(k) ?? ''); } catch { return undefined; } };
+  if (raw.startsWith('[SCHEDULE CHANGE]')) {
+    const how = { created: '在别处新建了', updated: '在别处被改了', deleted: '被删了' }[line('change')], title = json('schedule_title_json');
+    return { kind: 'system', replyTo: 'owner', text: how && typeof title === 'string' ? prompt('dot.trunk.reminder.change', { title: oneLine(title), how }) : prompt('dot.trunk.reminder.change.raw', { raw }) };
+  }
+  const batch = raw.startsWith('[SCHEDULE REMINDER BATCH]') ? json('reminders_json') : null;
+  const what = Array.isArray(batch) ? batch.map((r) => r?.reminder_prompt).filter((x) => typeof x === 'string') : raw.startsWith('[SCHEDULE REMINDER]') ? [json('reminder_prompt_json')].filter((x) => typeof x === 'string') : [];
+  return { kind: 'reminder', replyTo: 'owner', text: what.length ? prompt('dot.trunk.reminder', { what: what.length > 1 ? `\n${what.map((w) => `- ${w}`).join('\n')}` : what[0] }) : prompt('dot.trunk.reminder.raw', { raw }) };
+}
+
 /** The clock part. `tickMs`: how often a chance is looked for (tests pass a large one). */
 export function clockPart(core, { tickMs = 60_000 } = {}) {
   const { ctx, store, now, audit } = core;
@@ -53,7 +71,7 @@ export function clockPart(core, { tickMs = 60_000 } = {}) {
     if (!forced && (t < nextChance(s, c, t) || busy.length || core.her()?.status === 'running' || !q.connected)) return '';
     const n = (c.day === dayOf(t) ? c.n ?? 0 : 0) + 1;
     note({ at: t, day: dayOf(t), n, jit: Math.random() });
-    await core.deliver({ at: t, kind: 'system', text: chanceText({ now: t, him: c.him, her: c.her, hands: busy }), replyTo: `user:${q.owner}` });
+    await core.deliver({ at: t, kind: 'system', text: chanceText({ now: t, him: c.him, her: c.her, hands: busy }), replyTo: 'owner' });
     audit('trunk-chance', { forced, n, him: c.him ?? null, her: c.her ?? null, hands: busy });
     return `送了（今天第 ${n} 次）`;
   }
@@ -63,6 +81,7 @@ export function clockPart(core, { tickMs = 60_000 } = {}) {
   return {
     name: 'clock', chance,
     tools: () => ({ host: SCHEDULE_TOOLS }),
+    inbound: { schedule: scheduleEvent },
     // A reminder goes to this conversation only: another target opens a session in her folder that is not her.
     check({ who, tool, input }) {
       if (who !== 'her' || !SCHEDULE_TOOLS.includes(tool) || input.target === undefined || input.target === 'this_session') return null;

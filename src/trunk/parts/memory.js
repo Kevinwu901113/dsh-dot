@@ -48,6 +48,7 @@ export function memoryPart({ herDir, settings }) {
       const f = (x) => x.toLocaleString('en-US');
       return { refuse: prompt('dot.trunk.memory.full', { now: f(was), limit: f(limit), after: f(n) }) };
     },
+    recall: () => null, // level 0: nothing is added to a message (C8)
     moment(name) { if (name === 'opened') now = read(); },
     status: () => `记忆文件：${now.error ? `读不到（${now.error.message}）` : `${count(lf(now.text))}/${limit} 字`}（${file}）`,
   };

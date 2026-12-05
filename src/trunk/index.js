@@ -25,10 +25,10 @@ import { dshHome } from '../settings.js';
 import { configure as configurePrompts, prompt } from '../prompts.js';
 import { effortFor } from '../llm-gate.js';
 import { buildText } from '../build.js';
-import { head } from '../cut.js';
+import { head, oneLine } from '../cut.js';
 import { handsPlaceOf } from '../tool-prefixes.js';
 import { deny } from '../refusals.js';
-import { envelope, MESSAGE_SOURCE, withImages } from './text.js';
+import { envelope, MESSAGE_SOURCE, withImages, withRecall } from './text.js';
 import { createProbe, textOf } from './probe.js';
 import { channelPart } from './parts/channel.js';
 import { handsPart } from './parts/hands.js';
@@ -48,6 +48,8 @@ export const FS_TOOLS = ['read', 'write', 'edit'];
 export const NOT_HERS = ['send_message', 'wait_agent', 'list_agents', 'list_subagent_models'];
 export const QUIET_MS = 2000, MAX_MS = 8000;
 export const PROBE_FILE = 'dsh-dot-trunk-probe.json';
+/** What the host puts into her conversation that is left as it is (INTERFACES.md §1.4). */
+const AS_IS = ['runtime-context', 'compact-checkpoint'];
 const RANK = { us: 0, him: 1, her: 2 };
 
 /** Where `p` really is (the longest existing part resolved through its links), so a link out of her folder is seen as out. */
@@ -76,7 +78,7 @@ export const systemFrom = (blocks) => blocks.map((b) => (b.owner === 'her' && b.
 
 /**
  * @param cfg   dot's settings (core.js defaults + dsh-dot.json "dot")
- * @param deps  for tests: { quietMs, maxMs, sleep, now, tickMs }
+ * @param deps  for tests: { quietMs, maxMs, sleep, now, tickMs, parts: (core) → more parts }
  */
 export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const home = cfg.home || join(homedir(), 'dot');
@@ -151,6 +153,16 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       if (effort && effort !== cur.reasoningEffort) m.select({ provider: cur.provider, model: cur.model, reasoningEffort: effort });
     } catch (err) { logger.warn(`trunk: reasoning effort not set: ${err.message}`); }
   }
+  const reply = (to) => { if (to && to !== replyTo) { replyTo = to; store.set('replyTo', to); } };
+  /** What the parts' recall found for a message, within dot.recall's time and length (MEMORY-PROTOCOL.md C6). */
+  async function recall(e) {
+    const r = cfg.recall ?? {}, ms = Number(r.timeoutMs) >= 0 ? Number(r.timeoutMs) : 400, max = Number(r.maxChars) > 0 ? Number(r.maxChars) : 1200;
+    let timer;
+    const late = new Promise((ok) => { timer = setTimeout(ok, ms); timer.unref?.(); });
+    const found = await Promise.all(each('recall', e).map((p) => Promise.race([p, late])));
+    clearTimeout(timer);
+    return head(found.map((f) => String(f?.text ?? '').trim()).filter(Boolean).join('\n'), max);
+  }
   /**
    * The one way in: one thing ({ at, kind, place, from, text, images, replyTo, label? }) as one message in the
    * envelope — a turn of its own when she is idle, her next step when she is in one.
@@ -164,9 +176,9 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     setup(agent); // agent/created may have come before this plugin listened (a reload)
     await thinkAt(agent);
     const e = { at: now(), ...event };
-    const text = envelope(e);
-    if (e.replyTo) { replyTo = e.replyTo; store.set('replyTo', replyTo); }
-    const message = createUserMessage({ content: e.images?.length ? withImages(text, e.images) : [{ type: 'text', text }], source: { ...MESSAGE_SOURCE, place: e.place ?? '' } });
+    const text = withRecall(envelope(e), e.kind === 'message' ? await recall(e) : '');
+    reply(e.replyTo);
+    const message = createUserMessage({ content: e.images?.length ? withImages(text, e.images) : [{ type: 'text', text }], source: { ...MESSAGE_SOURCE, place: e.place ?? '', replyTo: e.replyTo ?? '' } });
     if (agent.status === 'running' && typeof agent.steer === 'function') agent.steer(message); else agent.followup(message);
     tell(e);
   }
@@ -299,6 +311,37 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     return next();
   }, { prepend: true });
   ctx.on('tools/change', () => current?.hide());
+  // What the host puts into her conversation itself (a reminder due, a hand's end, his words typed into dsh), at the
+  // step it goes in: in the envelope too — the part whose host kind it is says what it was (`inbound`), his words are
+  // the core's own. The message keeps its id, role and source; only its content changes. Never in her way: any error
+  // here leaves the step as it was.
+  const unknown = new Set();
+  ctx.on('agent/pre-step', async (payload, next) => {
+    if (!sessionId || payload?.agent?.session?.id !== sessionId) return next();
+    const decision = await next();
+    try {
+      if (decision?.kind !== 'enter' || !Array.isArray(decision.messages)) return decision;
+      const messages = [];
+      for (const m of decision.messages) {
+        const kind = String(m?.source?.kind ?? ''), at = now();
+        if (ours(m)) { reply(m.source.replyTo); messages.push(m); continue; }
+        if (AS_IS.includes(kind) || m?.role !== 'user') { messages.push(m); continue; }
+        let e = null;
+        if (kind === 'user') e = { kind: 'message', place: 'dsh', from: 'owner', text: `[他]：${oneLine(textOf(m.content))}`, replyTo: 'owner' };
+        else {
+          const part = parts.find((p) => typeof p.inbound?.[kind] === 'function');
+          if (part) e = part.inbound[kind](m);
+          else if (!unknown.has(kind)) { unknown.add(kind); audit('trunk-unknown-inbound', { kind }); }
+        }
+        if (!e) { messages.push(m); continue; }
+        e = { at, ...e };
+        const text = withRecall(envelope(e), e.kind === 'message' ? await recall(e) : '');
+        messages.push({ ...m, content: [{ type: 'text', text }, ...(Array.isArray(m.content) ? m.content.filter((b) => b?.type === 'image') : [])] });
+        reply(e.replyTo); tell(e);
+      }
+      return { ...decision, messages };
+    } catch (err) { audit('trunk-pre-step-error', { why: head(err?.message, 200) }); return decision; }
+  }, { prepend: true });
   ctx.on('session/event', (session, event) => {
     if (!sessionId || session?.id !== sessionId) return;
     probe.event(event);
@@ -327,7 +370,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const clock = clockPart(core, { tickMs: deps.tickMs });
   parts = [
     notePart({ vars: () => ({ ask: ask.on ? '和用 ask 问外面的模型' : '', tz: Intl.DateTimeFormat().resolvedOptions().timeZone }) }),
-    channel, handsPart(core), ask, clock, personaPart({ home }), memory,
+    channel, handsPart(core), ask, clock, personaPart({ home }), memory, ...(deps.parts?.(core) ?? []),
   ];
   given = gather();
   { const a = sessionId ? ctx.get('agents')?.get?.(sessionId) : null; if (a) setup(a); }

@@ -9,6 +9,8 @@ import { phoneGate } from '../gate.js';
 import { handsPlaceOf, PHONE_TOOL_PREFIX, PHONE_TYPE_TOOL, VM_TOOL_PREFIX } from '../../tool-prefixes.js';
 import { PLACE_NAME } from '../text.js';
 
+const ENDED = { completed: '办完了', aborted: '被叫停了', error: '出错停下了', 'max-tokens': '没办完就停了（写不下了）', refusal: '没有接' };
+
 /** The host's subagent tools in her preset: handing a thing over, stopping one; the place she names none of. */
 export const HAND_TOOL = 'hand', STOP_TOOL = 'interrupt_agent', HAND_DEFAULT = 'dot-hands-web';
 
@@ -42,8 +44,19 @@ export function handsPart(core) {
     return { refuse: why };
   }
 
+  /** The host's notice that a hand of hers ended (dsh-subagent createSettlementMessage) as one thing she reads. */
+  function settled(m) {
+    const blocks = (Array.isArray(m?.content) ? m.content : []).map((b) => (b?.type === 'text' ? String(b.text ?? '') : ''));
+    const at = blocks.indexOf('Its closing message:'), stop = String(m?.source?.stopReason ?? 'completed');
+    const none = blocks.indexOf('It left no closing message.'), rest = none >= 0 ? blocks.slice(none + 1).join(' ').trim() : '';
+    const said = at >= 0 ? blocks.slice(at + 1).join('').trim() : blocks.includes('It sent you a message just before finishing, so its closing message is omitted.') ? '（它结束前给你发过消息，结束语略）' : `（没有留下结束语）${rest ? ` ${rest}` : ''}`;
+    const place = PLACE_NAME[core.handPlace(String(m?.source?.senderSessionId ?? ''))];
+    return { kind: 'result', replyTo: 'owner', text: prompt('dot.trunk.result', { how: ENDED[stop] ?? `没办完（${stop}）`, where: place ? `（${place}）` : '', said: said || '（没有留下结束语）' }) };
+  }
+
   return {
     name: 'hands',
+    inbound: { 'subagent-settled': settled },
     // What a hand starts with: whose device this is and the three things not to do. The rest it is told in the task.
     blocks: (who = 'her') => (who.startsWith('hand:') ? [{ name: 'hand', owner: 'us', limit: 300, text: prompt('dot.trunk.hand.note') }] : []),
     tools: () => ({ host: [HAND_TOOL, STOP_TOOL] }),

@@ -18,11 +18,13 @@ const NOT_YET = '还没有她的请求：给她发一条消息，等她这一轮
 
 /** The text of message content (string or blocks). */
 export const textOf = (content) => (typeof content === 'string' ? content : Array.isArray(content) ? content.map((c) => (c?.type === 'text' ? c.text ?? '' : '')).join('') : '');
-/** The system text of a request: its `system`, then the leading system-role messages (how the agent loop sends it). */
+/**
+ * The system text a request now runs under: its last system-role message — for a conversation that already has one,
+ * the host appends the new version rather than replacing the old (INTERFACES.md §3.2) — else its `system`.
+ */
 export function systemOf(req) {
-  const parts = typeof req?.system === 'string' && req.system ? [req.system] : [];
-  for (const m of Array.isArray(req?.messages) ? req.messages : []) { if (m?.role !== 'system') break; parts.push(textOf(m.content)); }
-  return parts.join('\n\n');
+  const last = (Array.isArray(req?.messages) ? req.messages : []).filter((m) => m?.role === 'system').at(-1);
+  return last ? textOf(last.content) : typeof req?.system === 'string' ? req.system : '';
 }
 
 /** The host package versions as this plugin can resolve them — which may not be the copies dsh itself runs. */

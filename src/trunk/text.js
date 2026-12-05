@@ -35,10 +35,14 @@ function labelOf(e) {
   if (e.label) return e.label;
   if (e.kind !== 'message') return SYSTEM;
   const p = String(e.place ?? '');
+  if (p === 'dsh') return '他在电脑上直接打的字（不在 QQ）';
   return p.startsWith('group:') ? `群 ${p.slice(6)}` : '私聊';
 }
 /** One thing as she reads it: `[time] where`, then its text. */
 export const envelope = (e) => `[${stampOf(Number.isFinite(e.at) ? e.at : Date.now())}] ${labelOf(e)}\n${e.text ?? ''}`;
+
+/** What a part's recall found, put under the message it was for (MEMORY-PROTOCOL.md C7). */
+export const withRecall = (text, found) => (found ? `${text}\n（记忆里翻到的，旧的，不一定准）\n${found}` : text);
 
 /** A batch's first line after the time: 私聊, or 群 <number> <its name, bracket-free>. */
 export const whereOf = (first) => (first.kind === 'group' ? ['群', first.groupId, nameText(first.groupName ?? '')].filter(Boolean).join(' ') : '私聊');

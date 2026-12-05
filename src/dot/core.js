@@ -156,6 +156,9 @@ export const defaults = {
   chance: null,
   // The new trunk's alone (trunk/parts/memory.js): { limit } — her memory file's limit in characters (default 3600). Unread here.
   memory: null,
+  // The new trunk's alone (trunk/index.js recall): { timeoutMs, maxChars } — how long a part's recall is waited for
+  // (default 400) and how much of what it found goes under a message (default 1200). Unread here.
+  recall: null,
 };
 
 /** An open turn as the panel and /dot show it: 'stalled' (no session event for turnStallMs) or 'running'. */
