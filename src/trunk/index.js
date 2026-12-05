@@ -216,7 +216,13 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     return '';
   };
   const globalNames = () => { try { return (ctx.get('tools')?.schemas?.() ?? []).map((s) => s.name); } catch { return []; } };
-  const systemNow = () => systemFrom(blocksOf(parts, 'her', (p, err) => audit('trunk-part-error', { part: p.name, method: 'blocks', why: head(err?.message, 200) })));
+  // Her system prompt. A block of ours past its limit is not cut: it is audited once (the built-in ones are held to theirs by a test).
+  const over = new Set();
+  const systemNow = () => {
+    const blocks = blocksOf(parts, 'her', (p, err) => audit('trunk-part-error', { part: p.name, method: 'blocks', why: head(err?.message, 200) }));
+    for (const b of blocks) if (b.owner === 'us' && b.limit && chars(b.text) > b.limit && !over.has(b.name)) { over.add(b.name); audit('trunk-block-over', { block: b.name, chars: chars(b.text), limit: b.limit }); }
+    return systemFrom(blocks);
+  };
 
   // ── her agent: everything above put on it, and only on it ──
   const ready = new WeakSet();
@@ -369,8 +375,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const channel = channelPart(core, { quietMs: deps.quietMs ?? QUIET_MS, maxMs: deps.maxMs ?? MAX_MS, sleep: deps.sleep });
   const clock = clockPart(core, { tickMs: deps.tickMs });
   parts = [
-    notePart({ vars: () => ({ ask: ask.on ? '和用 ask 问外面的模型' : '', tz: Intl.DateTimeFormat().resolvedOptions().timeZone }) }),
-    channel, handsPart(core), ask, clock, personaPart({ home }), memory, ...(deps.parts?.(core) ?? []),
+    notePart(), channel, handsPart(core), clock, ask, personaPart({ home }), memory, ...(deps.parts?.(core) ?? []),
   ];
   given = gather();
   { const a = sessionId ? ctx.get('agents')?.get?.(sessionId) : null; if (a) setup(a); }

@@ -1,0 +1,1 @@
+你也能给自己定提醒：schedule_create，target 写 this_session；一次性的 rrule 写成 DTSTART;TZID={tz}:20261205T150000 换一行 RRULE:FREQ=DAILY;COUNT=1。到点会进来一条系统消息，那是你自己定的。schedule_list 看定了哪些（他在别处定的也会列出来，那些是他的），schedule_edit 改或删。

@@ -56,6 +56,9 @@ export function scheduleEvent(m) {
   return { kind: 'reminder', replyTo: 'owner', text: what.length ? prompt('dot.trunk.reminder', { what: what.length > 1 ? `\n${what.map((w) => `- ${w}`).join('\n')}` : what[0] }) : prompt('dot.trunk.reminder.raw', { raw }) };
 }
 
+/** How she sets a reminder, with this machine's time zone. */
+export const clockBlocks = (who = 'her') => (who === 'her' ? [{ name: 'clock', owner: 'us', limit: 300, text: prompt('dot.trunk.clock.usage', { tz: Intl.DateTimeFormat().resolvedOptions().timeZone }) }] : []);
+
 /** The clock part. `tickMs`: how often a chance is looked for (tests pass a large one). */
 export function clockPart(core, { tickMs = 60_000 } = {}) {
   const { ctx, store, now, audit } = core;
@@ -80,6 +83,7 @@ export function clockPart(core, { tickMs = 60_000 } = {}) {
   ctx.effect(() => () => clearInterval(tick), 'dsh-dot/trunk: chances');
   return {
     name: 'clock', chance,
+    blocks: clockBlocks,
     tools: () => ({ host: SCHEDULE_TOOLS }),
     inbound: { schedule: scheduleEvent },
     // A reminder goes to this conversation only: another target opens a session in her folder that is not her.

@@ -133,7 +133,8 @@ test('trunk system prompt: how it works, her card exactly as on disk, her memory
   assert.ok(text.includes(PERSONA), 'the card, byte for byte ({name} and {{model}} untouched)');
   assert.match(text, /\n\n# 你的记忆 \[1% — 21\/3,600 字\]\n这是你自己的记忆，存在 [^\n]*记忆\.md，[^\n]*以你那次工具结果为准。\n\n## 想说还没说的\n- \{x\} 粉店关门了$/, 'the core\'s header, the memory\'s own usage, the file as she wrote it');
   assert.ok(text.includes(memoryFile));
-  assert.match(text, /除了聊天和用 ask 问外面的模型，你还能用 hand 把事交给手去办/);
+  const at = (w) => text.indexOf(w), order = ['不用句句后面再问一句', '除了聊天，你还能用 hand 把事交给手去办', '你也能给自己定提醒：schedule_create', '你还能用 ask 问外面的模型。', PERSONA, '# 你的记忆'].map(at);
+  assert.ok(order.every((x, i) => x > 0 && (!i || x > order[i - 1])), `the note, then how to use hands, reminders and ask, then his card, then her memory: ${order}`);
   assert.doesNotMatch(text.slice(0, mem), /记忆（|write、edit 改/, 'the behaviour note no longer tells her about her memory');
   assert.doesNotMatch(systemText({ memory: '' }), /ask/, 'no ask set up: not mentioned');
   assert.match(systemText({ memory: '  ' }), /# 你的记忆 \[0% — 2\/3,600 字\][\s\S]*\n\n（还是空的）$/);
@@ -184,6 +185,25 @@ test('trunk memory (L0): a write or an edit that would take the file past its li
   writeFileSync(file, 'x'.repeat(20));
   assert.equal(r('edit', { file_path: file, old_string: 'xxxxx', new_string: 'y', replace_all: true }), '', 'past the limit already (it was lowered): making it shorter goes');
   assert.match(r('write', { file_path: file, content: 'x'.repeat(21) }), /现在 20 字/);
+  h.stop();
+});
+
+test('trunk blocks: each built-in block of ours is within its limit (800 for the note, 300 for each part\'s), counted in characters', async () => {
+  const { blocksOf } = await import('../src/trunk/index.js');
+  const { notePart } = await import('../src/trunk/parts/note.js'), { handsBlocks } = await import('../src/trunk/parts/hands.js'), { clockBlocks } = await import('../src/trunk/parts/clock.js'), { askBlocks } = await import('../src/trunk/parts/ask.js');
+  const ours = [...blocksOf([notePart(), { blocks: handsBlocks }, { blocks: clockBlocks }, { blocks: askBlocks }]), ...handsBlocks('hand:phone')];
+  assert.deepEqual(ours.map((b) => [b.name, b.owner, b.limit]), [['note', 'us', 800], ['hands', 'us', 300], ['clock', 'us', 300], ['ask', 'us', 300], ['hand', 'us', 300]]);
+  for (const b of ours) assert.ok([...b.text].length <= b.limit, `${b.name}: ${[...b.text].length} > ${b.limit}`);
+});
+
+test('trunk blocks: one of ours past its limit (an override in <home>/prompts) is not cut, and audited once', () => {
+  const h = host();
+  mkdirSync(join(h.home, 'prompts'), { recursive: true });
+  writeFileSync(join(h.home, 'prompts', 'dot.trunk.clock.usage.txt'), '长'.repeat(301));
+  const t = applyTrunk(h.ctx, { home: h.home, herEffort: '' }, { logger: h.ctx.logger(), deps: { tickMs: 1e9 } });
+  assert.ok(t.systemNow().includes('长'.repeat(301)));
+  t.systemNow();
+  assert.deepEqual(h.audit.filter((e) => e.event === 'trunk-block-over').map((e) => [e.block, e.chars, e.limit]), [['clock', 301, 300]]);
   h.stop();
 });
 
@@ -332,7 +352,7 @@ test('trunk wiring: a message opens her conversation with the dot-chat preset; h
   assert.equal(guard({ name: 'schedule_edit', input: { id: 'x', action: 'delete' } }), undefined);
   assert.match(guard({ name: 'schedule_create', input: { target: 'new' } }), /target 写 this_session（这次是 new）/);
   assert.match(guard({ name: 'schedule_edit', input: { id: 'x', action: 'update', target: 'new_once' } }), /this_session/);
-  assert.match(guard({ name: 'send_message', input: {} }), /这里没有 send_message。你现在能用的只有 send、hand、interrupt_agent、ask、schedule_create、schedule_list、schedule_view、schedule_edit，和读写你自己文件夹里的文件/);
+  assert.match(guard({ name: 'send_message', input: {} }), /这里没有 send_message。你现在能用的只有 send、hand、interrupt_agent、schedule_create、schedule_list、schedule_view、schedule_edit、ask，和读写你自己文件夹里的文件/);
   // another agent (a session opened by hand, qq-bridge's) gets nothing
   const other = makeAgent('x1', '/elsewhere', undefined);
   await h.emit('agent/created', { agent: other, source: 'startup' });

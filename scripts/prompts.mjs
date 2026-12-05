@@ -70,10 +70,11 @@ export const GROUPS = [['system', '系统提示词'], ['wake', '叫醒她的消�
 async function herSystem({ memory = '', ask = false }) {
   const I = await import('../src/trunk/index.js'), C = await import('../src/persona/card.js');
   const { notePart } = await import('../src/trunk/parts/note.js'), { personaPart } = await import('../src/trunk/parts/persona.js'), { memoryPart } = await import('../src/trunk/parts/memory.js');
+  const { handsBlocks } = await import('../src/trunk/parts/hands.js'), { clockBlocks } = await import('../src/trunk/parts/clock.js'), { askBlocks } = await import('../src/trunk/parts/ask.js');
   const home = mkdtempSync(join(tmpdir(), 'dot-trunk-')), herDir = join(home, 'her');
   mkdirSync(herDir, { recursive: true }); writeFileSync(join(home, 'persona.md'), C.canonToCard(CANON)); writeFileSync(join(herDir, '记忆.md'), memory);
   const mem = memoryPart({ herDir });
-  return I.systemFrom(I.blocksOf([notePart({ vars: () => ({ ask: ask ? '和用 ask 问外面的模型' : '', tz: Intl.DateTimeFormat().resolvedOptions().timeZone }) }), personaPart({ home }), mem]));
+  return I.systemFrom(I.blocksOf([notePart(), { blocks: handsBlocks }, { blocks: clockBlocks }, ...(ask ? [{ blocks: askBlocks }] : []), personaPart({ home }), mem]));
 }
 
 export const entries = [
@@ -154,8 +155,8 @@ export const entries = [
     } },
   { id: 'score', group: 'call', name: '群消息打分', note: '群消息值不值得她插一句（群消息设成打分时）', files: ['qq.score.system', 'qq.score.who', 'qq.score.user'],
     render: () => { const r = Q.scorePrompt({ who: '小点：二十三岁，话少、直接', recent: '阿满：今晚谁打瓦\n老王：我', message: '小点你上次说的那个耳机多少钱', group: '123456' }); return variant([['system', r.system], ['user', r.user]]); } },
-  { id: 'trunk', group: 'system', name: '新主干：她的整段系统提示词（dot.trunk = "new"）', note: '新主干（src/trunk/）里她只有这一份系统提示词，挂在她自己的 agent 上（complete 段，宿主的段和运行时上下文都不要）。顺序固定：行为说明（.behavior），人设卡原文（<home>/persona.md，一字不改），她的记忆（<home>/her/记忆.md，她自己用 write / edit 写）：第一行是代码写的用量表头（# 你的记忆 [用了多少/上限 字]，上限 dot.memory.limit，默认 3600），下面是记忆自己的用法（.memory.usage），再下面是文件原文，空的时候写「还是空的」、读不到时写「记忆暂时读不到」。记忆文件在她的会话起来、恢复时读一次、宿主压缩之后再读一次。没设 dot.ask 时行为说明里不提 ask',
-    files: ['dot.trunk.behavior', 'dot.trunk.memory.usage'],
+  { id: 'trunk', group: 'system', name: '新主干：她的整段系统提示词（dot.trunk = "new"）', note: '新主干（src/trunk/）里她只有这一份系统提示词，挂在她自己的 agent 上（complete 段，宿主的段和运行时上下文都不要）。顺序固定：行为说明（.behavior，800 字以内：怎么读进来的消息、怎么说话、不必句句接、系统消息是什么），各部件自己的用法（各 300 字以内：手 .hands.usage、定时 .clock.usage、问外面的模型 .ask.usage——没设 dot.ask 时没有这一块），人设卡原文（<home>/persona.md，一字不改），她的记忆（<home>/her/记忆.md，她自己用 write / edit 写）：第一行是代码写的用量表头（# 你的记忆 [用了多少/上限 字]，上限 dot.memory.limit，默认 3600），下面是记忆自己的用法（.memory.usage），再下面是文件原文，空的时候写「还是空的」、读不到时写「记忆暂时读不到」。记忆文件在她的会话起来、恢复时读一次、宿主压缩之后再读一次。',
+    files: ['dot.trunk.behavior', 'dot.trunk.hands.usage', 'dot.trunk.clock.usage', 'dot.trunk.ask.usage', 'dot.trunk.memory.usage'],
     render: async () => { const t = await herSystem({ memory: '## 他\n- 在广州做 AI agent，常熬夜\n\n## 想说还没说的\n- 上次说的那家粉店关门了', ask: true }), e = await herSystem({ memory: '' }); return variant([['设了 dot.ask，记忆里有东西', t], ['没设 dot.ask、记忆还是空的：行为说明和最后一段（人设卡同上）', `${e.split('\n\n# 你是')[0]}\n\n……\n\n# 你的记忆${e.split('# 你的记忆')[1]}`]]); } },
   { id: 'trunk-io', group: 'wake', name: '新主干：进来的消息和 send', note: '新主干里叫醒她的只有 QQ 消息：同一处来的，等那边安静 2 秒（最多 8 秒）合成一条送进她的会话（她正在一轮里时插进下一步）。第一行时间和地方；之后一行一条，行首方括号是代码核对的身份（[他] 只按主人号码认，别人是 [QQ号] 加对方自己填的名字，名字里的方括号换成全角、正文里的换行换成 / ）；引用了哪条，下一行带上原文（取不到就写取不到）。这些格式是代码拼的，不是提示词文件。话只从 send 出去（.send-tool）：一到三条，一条一条隔一会儿发，发的途中那边又来消息就不发剩下的；结果原样告诉她发了什么（.sent / .sent.cancelled / .sent.failed / .send.refused）。不是她的工具、不在她文件夹里的文件被拦下（.refused.tool / .refused.path）；写记忆文件写完会超过上限时被拦下（.memory.full）',
     files: ['dot.trunk.send-tool', 'dot.trunk.sent', 'dot.trunk.sent.cancelled', 'dot.trunk.sent.failed', 'dot.trunk.send.refused', 'dot.trunk.refused.tool', 'dot.trunk.refused.path', 'dot.trunk.refused.schedule', 'dot.trunk.memory.full'],

@@ -14,6 +14,9 @@ const ENDED = { completed: '办完了', aborted: '被叫停了', error: '出错�
 /** The host's subagent tools in her preset: handing a thing over, stopping one; the place she names none of. */
 export const HAND_TOOL = 'hand', STOP_TOOL = 'interrupt_agent', HAND_DEFAULT = 'dot-hands-web';
 
+/** Her: how to hand a thing over. A hand: what it starts with — whose device this is and the three things not to do. */
+export const handsBlocks = (who = 'her') => [who.startsWith('hand:') ? { name: 'hand', owner: 'us', limit: 300, text: prompt('dot.trunk.hand.note') } : { name: 'hands', owner: 'us', limit: 300, text: prompt('dot.trunk.hands.usage') }];
+
 export function handsPart(core) {
   const { ctx, audit, probe } = core;
   const starting = new Map(); // place → when a `hand` for it was let through (until its child shows)
@@ -57,8 +60,7 @@ export function handsPart(core) {
   return {
     name: 'hands',
     inbound: { 'subagent-settled': settled },
-    // What a hand starts with: whose device this is and the three things not to do. The rest it is told in the task.
-    blocks: (who = 'her') => (who.startsWith('hand:') ? [{ name: 'hand', owner: 'us', limit: 300, text: prompt('dot.trunk.hand.note') }] : []),
+    blocks: handsBlocks,
     tools: () => ({ host: [HAND_TOOL, STOP_TOOL] }),
     check(call) {
       if (call.who.startsWith('hand:')) return gate(call);
