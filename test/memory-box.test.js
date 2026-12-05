@@ -1,0 +1,36 @@
+// The memory box stands alone: it imports nothing of dot's, and answers the protocol's six calls (docs/MEMORY-PROTOCOL.md).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createMemory, MEMORY_FILE } from '../src/memory-box/index.js';
+
+test('memory box: nothing in it imports from outside its own directory', () => {
+  const dir = new URL('../src/memory-box/', import.meta.url);
+  for (const f of readdirSync(dir).filter((n) => n.endsWith('.js'))) {
+    const from = [...readFileSync(new URL(f, dir), 'utf8').matchAll(/from\s+'([^']+)'/g)].map((m) => m[1]);
+    assert.deepEqual(from.filter((x) => !x.startsWith('node:') && !x.startsWith('./')), [], f);
+  }
+});
+
+test('memory box: the six calls, with no host and no dot around it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'memory-box-')), file = join(dir, MEMORY_FILE);
+  const m = createMemory({ dir, limit: 10 });
+  for (const call of ['blocks', 'tools', 'check', 'observe', 'recall', 'moment']) assert.equal(typeof m[call], 'function', call);
+  const [b] = m.blocks('her');
+  assert.deepEqual([b.owner, b.limit, b.used, b.title], ['her', 10, 0, '你的记忆']);
+  assert.match(b.text, /（还是空的）$/);
+  assert.deepEqual(m.blocks('hand:phone'), [], 'hers alone');
+  assert.deepEqual(m.tools(), {});
+  assert.equal(m.check({ who: 'her', tool: 'write', input: { file_path: file, content: '短' } }), null);
+  assert.match(m.check({ who: 'her', tool: 'write', input: { file_path: file, content: 'x'.repeat(11) } }).refuse, /上限 10 字，这次写完会是 11 字/);
+  assert.equal(m.check({ who: 'hand:phone', tool: 'write', input: { file_path: file, content: 'x'.repeat(11) } }), null, 'not her: not this box\'s to refuse');
+  writeFileSync(file, '一二三');
+  assert.equal(m.blocks('her')[0].used, 0, 'as it was when her conversation was opened');
+  assert.equal(m.observe({ kind: 'message', text: '在吗' }), undefined);
+  assert.equal(m.recall({ kind: 'message', text: '在吗' }), null);
+  m.moment('opened', { how: 'resume' });
+  assert.equal(m.blocks('her')[0].used, 3);
+  assert.match(m.check({ who: 'her', tool: 'edit', input: { file_path: file, old_string: '二', new_string: 'x'.repeat(9) } }).refuse, /现在 3 字/);
+});

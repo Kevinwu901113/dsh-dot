@@ -37,7 +37,7 @@ import { channelPart } from './parts/channel.js';
 import { handsPart } from './parts/hands.js';
 import { clockPart } from './parts/clock.js';
 import { askPart } from './parts/ask.js';
-import { memoryPart } from './parts/memory.js';
+import { createMemory } from '../memory-box/index.js';
 import { personaPart } from './parts/persona.js';
 import { filesPart } from './parts/files.js';
 import { notePart } from './parts/note.js';
@@ -352,7 +352,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     ctx, cfg, home, herDir, store, now, audit, logger, deliver, tell, probe: { note: probe.note },
     replyTo: () => replyTo, hands: () => hands, handPlace: (id) => handsEver.get(id) ?? '', her: () => current?.agent ?? null,
   };
-  const memory = memoryPart({ herDir, settings: cfg.memory });
+  const memory = createMemory({ dir: herDir, limit: cfg.memory?.limit });
   const ask = askPart(core);
   const channel = channelPart(core, { quietMs: deps.quietMs ?? QUIET_MS, maxMs: deps.maxMs ?? MAX_MS, sleep: deps.sleep });
   const clock = clockPart(core, { tickMs: deps.tickMs });
