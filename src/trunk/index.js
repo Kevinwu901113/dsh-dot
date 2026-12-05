@@ -287,6 +287,9 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       exec.dotGated = true; // computer/gate.js leaves these calls to the gates here
       g = classifyComputer({ tool: name, input, risk: pc?.gate?.riskOf?.(exec) ?? null, acts, page: acts ? (await pc?.page?.()) ?? null : null });
     }
+    // Typing a phone number is hers to do (his word, 12-05): a number is how an account is opened, and the code it brings
+    // still comes to him. The old trunk asked him each time; here nothing can hear his yes, so asking was the same as never.
+    if (g?.kind === 'phone-number') g = null;
     const why = g && prompt({ refuse: 'dot.gates.refuse', forbid: 'dot.trunk.gate.forbid', him: 'dot.trunk.gate.him' }[g.tier] ?? 'dot.trunk.gate.ask', { what: g.what });
     if (g) { gated.refused++; gated.last = { tool: name, place, tier: g.tier, why }; }
     probe.note('hands.gate', { ...gated });

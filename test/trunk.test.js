@@ -501,6 +501,7 @@ test('trunk gates: her hands\' calls are judged by dot/gates.js and a step that 
   assert.equal(r1.kind, 'deny'); assert.match(r1.reason, /^这一步现在不能替他做：在手机上装 App。没做。/);
   const again = await pre({ name: 'mcp__dot-phone__mobile_install_app', input: { path: 'x.apk' }, agent: kid }, next);
   assert.equal(again.kind, 'deny', 'no yes is kept: asked again, refused again');
+  assert.equal(await pre({ name: 'phone_type', input: { text: '13800138000' }, agent: kid }, next), 'next', 'a phone number is hers to type');
   assert.match((await pre({ name: 'mcp__dot-phone__mobile_launch_app', input: { packageName: 'com.eg.android.AlipayGphone' }, agent: kid }, next)).reason, /^这一步不做：打开 com\.eg\.android\.AlipayGphone/);
   assert.equal(await pre({ name: 'mcp__dot-phone__mobile_list_apps', input: {}, agent: kid }, next), 'next');
   const e = { name: 'bash', input: { command: 'sudo rm -rf /' }, agent: pc };
@@ -512,7 +513,7 @@ test('trunk gates: her hands\' calls are judged by dot/gates.js and a step that 
   for (const agent of [her(h), asChild(child('z1', 'phone'), 'someone-else'), makeAgent('x1', '/elsewhere')]) assert.equal(await pre({ name: 'mcp__dot-phone__mobile_install_app', input: {}, agent }, next), 'next');
   await h.cmd().handler({ rawInput: 'trunk probe' });
   const g = JSON.parse(readFileSync(join(h.dsh, PROBE_FILE), 'utf8')).hands.gate;
-  assert.equal(g.calls, 7); assert.equal(g.refused, 5); assert.equal(g.last.tool, 'bash'); assert.equal(g.last.place, 'host');
+  assert.equal(g.calls, 8); assert.equal(g.refused, 5); assert.equal(g.last.tool, 'bash'); assert.equal(g.last.place, 'host');
   assert.ok(h.audit.some((x) => x.event === 'trunk-gate' && x.tier === 'forbid'));
   h.stop();
 });
