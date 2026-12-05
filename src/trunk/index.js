@@ -303,7 +303,8 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   }, { prepend: true });
   ctx.on('tools/change', () => current?.hide());
   // What the host puts into her conversation itself (a reminder due, a hand's end, his words typed into dsh), at the
-  // step it goes in: in the envelope too — the part whose host kind it is says what it was (`inbound`). The message keeps its id, role and source; only its content changes. Never in her way: any error
+  // step it goes in: in the envelope too — the part whose host kind it is says what it was (`inbound`). The message
+  // keeps its id, role and source; only its content changes. Never in her way: any error
   // here leaves the step as it was.
   const unknown = new Set();
   ctx.on('agent/pre-step', async (payload, next) => {

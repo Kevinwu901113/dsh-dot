@@ -23,12 +23,14 @@
 
 ```
 { name,
-  blocks(),            // 常驻：返回 [{ name, owner, limit, text }]
-  tools(),             // 出：返回 { tools: [...], paths: [...] }
+  inbound: { <kind>: (message) → event | null },  // 进：认领宿主自己送进她会话的那种消息（§1.4）
+  blocks(who),         // 常驻：返回 [{ name, owner, limit, title, text, used }]；who 是 'her' 或 'hand:<地方>'
+  tools(),             // 出：返回 { tools, host, hidden }
   check(call),         // 拦：返回 null 或 { refuse }
   observe(event),      // 时机：发生了一件事
   recall(event),       // 进：给一条进来的消息附一段
-  moment(name, info) } // 时机：其它时刻
+  moment(name, info),  // 时机：其它时刻
+  status(), command(arg) }  // 只给他看：/dot status 里的一行，和部件自己的 /dot 命令
 ```
 
 部件要送一件事进她的会话，调核心给它的 `deliver(event)`。这是唯一的入口。
@@ -89,14 +91,14 @@
 
 ### 1.4 宿主自己送来的消息
 
-宿主会绕过 `deliver` 直接往她的会话里放消息。核心在每一步开始前的钩子（`agent/pre-step`）里按 `source.kind` 处理，保证她看到的只有 §1.2 的信封：
+宿主会绕过 `deliver` 直接往她的会话里放消息。核心在每一步开始前的钩子（`agent/pre-step`）里按 `source.kind` 找认领它的部件（部件的 `inbound`），由部件说这是一件什么事，核心装进 §1.2 的信封：
 
-| 宿主的 `source.kind` | 原文 | 核心怎么处理 |
+| 宿主的 `source.kind` | 原文 | 怎么处理 |
 |---|---|---|
 | `schedule`（到点） | `[SCHEDULE REMINDER]… from the user…` | 改写成 `reminder` 信封；同时到点的多条合成一条 |
 | `schedule`（任务被改的通知） | `[SCHEDULE CHANGE]…` | 改写成 `system` 信封 |
 | `subagent-settled` | `Background subagent agent-1 finished…Its closing message:…` | 改写成 `result` 信封：哪个地方的手、结束原因、结束语 |
-| `user`（他在宿主界面里直接打字） | 无信封的原文 | 包成 `message` 信封，`place` 记为 `dsh`，`from` 为 `owner`；`replyTo` 仍是他的私聊 |
+| `user`（他在宿主界面里直接打字） | 无信封的原文 | QQ 通道部件认领，包成 `message` 信封：第一行写明是他在电脑上直接打的字，`from` 为 `owner`；`replyTo` 仍是他的私聊 |
 | `runtime-context` | 目录、身份等英文段落 | 原样放过（宿主必带，改不了也不该改） |
 | `compact-checkpoint` | 压缩检查点 | 原样放过 |
 | `dsh-dot` | 我们自己经 `deliver` 送的 | 已是信封，放过 |
