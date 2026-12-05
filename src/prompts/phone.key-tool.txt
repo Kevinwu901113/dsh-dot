@@ -1,0 +1,1 @@
+按系统键：back 返回上一页，home 回桌面，enter 回车，delete 删掉光标前的一个字，recent 最近任务。

@@ -35,7 +35,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'n
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { sectionOf, dshHome } from '../settings.js';
-import { DOT_TOOLS, DOT_TOOL_PREFIXES, DEVICE_TOOL_PREFIXES, PHONE_TOOL_PREFIX, PHONE_TYPE_TOOL, PHONE_ZOOM_TOOL, HER_TOOLS, HANDS_ASK_TOOL, HANDS_DONE_TOOL, HANDS_HOST_TOOLS, PHONE_HANDS_TOOLS, HANDS_COMPUTER_HOST_TOOLS, HANDS_WEB_TOOLS, VM_TOOL_PREFIX, HANDS_WAIT_TOOL } from '../tool-prefixes.js';
+import { DOT_TOOLS, DOT_TOOL_PREFIXES, DEVICE_TOOL_PREFIXES, isPhoneTool, HER_TOOLS, HANDS_ASK_TOOL, HANDS_DONE_TOOL, HANDS_HOST_TOOLS, HANDS_COMPUTER_HOST_TOOLS, HANDS_WEB_TOOLS, VM_TOOL_PREFIX, HANDS_WAIT_TOOL } from '../tool-prefixes.js';
 
 export const name = 'dsh-dot/compat';
 export const inject = [];
@@ -167,8 +167,8 @@ export function classify({ id = '', cwd = '', preset, header } = {}, bridge, her
 
 /** Is this tool one of dot's own (hers to use, nobody else's): memory, account, qq_send, her SnowLuma actions …? */
 export const isDotTool = (n) => DOT_TOOLS.includes(n) || DOT_TOOL_PREFIXES.some((p) => n.startsWith(p));
-/** Is this tool her phone's or her computer's (mcp__dot-phone__*, mcp__dot-vm__*, phone_zoom)? */
-export const isDeviceTool = (n) => n === PHONE_ZOOM_TOOL || n === PHONE_TYPE_TOOL || DEVICE_TOOL_PREFIXES.some((p) => n.startsWith(p));
+/** Is this tool her phone's or her computer's (phone_*, mcp__dot-vm__*)? */
+export const isDeviceTool = (n) => isPhoneTool(n) || DEVICE_TOOL_PREFIXES.some((p) => n.startsWith(p));
 /** Is this tool qq-bridge's? */
 export const isBridgeTool = (n) => BRIDGE_TOOL_PREFIXES.some((p) => n.startsWith(p));
 
@@ -191,12 +191,12 @@ export function hiddenFor(owner, names, { ownerDevices = true, hideBridgeTools =
     // nothing else, whatever is registered now or later (no memory, no QQ, no subagents, no schedules, no bridge tools).
     // Each thing is in one place ('hands:phone' / 'hands:computer' / 'hands:web' / 'hands:host'): they are offered that place's tools
     // and not the other's — every step resends the tool list, and a thing on her phone has no use for her computer's
-    // thirty tools. Of her phone's server only what they use (PHONE_HANDS_TOOLS). 'hands' alone (the place not known —
+    // thirty tools. Her phone is its seven tools (PHONE_TOOLS). 'hands' alone (the place not known —
     // a session not made with one of the places' presets): nothing but asking her, saying it is done and waiting.
     if (owner === 'hands' || owner.startsWith('hands:')) {
       const device = owner.slice(6);
       if (!device) { if (n !== HANDS_ASK_TOOL && n !== HANDS_DONE_TOOL && n !== HANDS_WAIT_TOOL) out.push(n); continue; }
-      const phone = n === PHONE_TYPE_TOOL || n === PHONE_ZOOM_TOOL || (n.startsWith(PHONE_TOOL_PREFIX) && PHONE_HANDS_TOOLS.includes(n.slice(PHONE_TOOL_PREFIX.length)));
+      const phone = isPhoneTool(n);
       // The shell, its jobs and reading files: where they run is the thing's place (her computer, or — 'hands:host' —
       // the machine dsh runs on: computer/subprocess.js routes by the session's folder).
       const shell = HANDS_HOST_TOOLS.includes(n) && HANDS_COMPUTER_HOST_TOOLS.includes(n);

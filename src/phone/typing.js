@@ -17,19 +17,23 @@ export const KEYBOARD = Object.freeze({
 /** `text` in pieces of `size` characters (code points, so an emoji is never cut in two). */
 export const chunks = (text, size = 3) => { const cp = [...String(text ?? '')], out = []; for (let i = 0; i < cp.length; i += size) out.push(cp.slice(i, i + size).join('')); return out; };
 
-// What is on the screen, as a list of things with words on them: [{ words, x, y, w?, h?, focused, password }] (x, y: where
-// to tap it; w, h: how big it is, when the reader says). Two ways to get it, the same shape from both: the phone server's own reader (mobilecli `dump ui`, what
-// mobile_list_elements_on_screen shows) and, where that is not there, uiautomator's XML.
+// What is on the screen, as a list of things with words on them, and the fields to type in even while empty:
+// [{ words, x, y, w?, h?, focused, password, type?, selected?, checked?, disabled? }] (x, y: the centre, where to tap
+// it; w, h: how big it is, when the reader says; type: the class the reader names; the states only when they hold).
+// Two ways to get it, the same shape from both: mobilecli's `dump ui` (the reader mobile-mcp ships) and, where that is
+// not there, uiautomator's XML.
+const FIELD = /EditText|TextField|TextInput|AutoComplete/i;
+const states = (type, { selected, checked, enabled }) => ({ ...(type ? { type } : {}), ...(selected ? { selected: true } : {}), ...(checked ? { checked: true } : {}), ...(enabled ? {} : { disabled: true }) });
 const attr = (tag, name) => { const m = new RegExp(`\\b${name}="([^"]*)"`).exec(tag); return m ? m[1].replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#10;/g, '\n').replace(/&amp;/g, '&') : undefined; };
 /** From a `uiautomator dump`. */
 export function itemsFromXml(xml) {
   const out = [];
   for (const m of String(xml ?? '').matchAll(/<node\b[^>]*>/g)) {
     const b = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(m[0]);
-    const focused = attr(m[0], 'focused') === 'true';
+    const focused = attr(m[0], 'focused') === 'true', type = attr(m[0], 'class') ?? '';
     const words = (attr(m[0], 'text') || attr(m[0], 'content-desc') || '').replace(/\s+/g, ' ').trim();
-    if (!words && !focused) continue;
-    out.push({ words, x: b ? Math.round((Number(b[1]) + Number(b[3])) / 2) : 0, y: b ? Math.round((Number(b[2]) + Number(b[4])) / 2) : 0, ...(b ? { w: Number(b[3]) - Number(b[1]), h: Number(b[4]) - Number(b[2]) } : {}), focused, password: attr(m[0], 'password') === 'true' });
+    if (!words && !focused && !FIELD.test(type)) continue;
+    out.push({ words, x: b ? Math.round((Number(b[1]) + Number(b[3])) / 2) : 0, y: b ? Math.round((Number(b[2]) + Number(b[4])) / 2) : 0, ...(b ? { w: Number(b[3]) - Number(b[1]), h: Number(b[4]) - Number(b[2]) } : {}), focused, password: attr(m[0], 'password') === 'true', ...states(type, { selected: attr(m[0], 'selected') === 'true', checked: attr(m[0], 'checked') === 'true', enabled: attr(m[0], 'enabled') !== 'false' }) });
   }
   return out;
 }
@@ -40,8 +44,8 @@ export function itemsFromElements(elements) {
     if (!e || typeof e !== 'object') return;
     const words = String(e.text || e.value || e.label || e.name || '').replace(/\s+/g, ' ').trim();
     const r = e.rect ?? {};
-    const focused = e.focused === true;
-    if (words || focused) out.push({ words, x: Math.round((Number(r.x) || 0) + (Number(r.width) || 0) / 2), y: Math.round((Number(r.y) || 0) + (Number(r.height) || 0) / 2), ...(Number(r.width) > 0 && Number(r.height) > 0 ? { w: Number(r.width), h: Number(r.height) } : {}), focused, password: /password|secure/i.test(String(e.type ?? '')) });
+    const focused = e.focused === true, type = String(e.type ?? '');
+    if (words || focused || FIELD.test(type)) out.push({ words, x: Math.round((Number(r.x) || 0) + (Number(r.width) || 0) / 2), y: Math.round((Number(r.y) || 0) + (Number(r.height) || 0) / 2), ...(Number(r.width) > 0 && Number(r.height) > 0 ? { w: Number(r.width), h: Number(r.height) } : {}), focused, password: /password|secure/i.test(type), ...states(type, { selected: e.selected === true, checked: e.checked === true, enabled: e.enabled !== false }) });
     for (const c of Array.isArray(e.children) ? e.children : []) walk(c);
   };
   for (const e of Array.isArray(elements) ? elements : []) walk(e);
@@ -84,15 +88,18 @@ export function createTyping({ shell, install, read = () => dumpUi(shell), sleep
   return {
     ensure,
     /**
-     * Type `text` into the focused field. → { typed, verified: true | false | null, field? } — verified: the field
+     * Type `text` into the focused field (`clear`: emptied first). → { typed, verified: true | false | null, field? } — verified: the field
      * (the focused thing on the screen, when the reader sees one) holds the text, or, with no focused thing, the text
      * is on the screen where it was not before. null: nothing could be told (a password box, a screen that cannot be
      * read), so nothing is claimed.
      */
-    async type(text, { submit = false } = {}) {
+    async type(text, { submit = false, clear = false } = {}) {
       const t = String(text ?? '');
-      if (!t) return { typed: 0, verified: null };
+      if (!t && !clear) return { typed: 0, verified: null };
       await ensure();
+      // Clearing is the input method's own (ADB Keyboard's ADB_CLEAR_TEXT): what was in the field goes, whatever script.
+      if (clear) { await shell('am broadcast -a ADB_CLEAR_TEXT'); await sleep(150); }
+      if (!t) { if (submit) await shell('input keyevent 66'); return { typed: 0, verified: null, cleared: true, ...(submit ? { submitted: true } : {}) }; }
       const before = await safeRead();
       for (const part of chunks(t, chunkSize)) {
         await shell(`am broadcast -a ADB_INPUT_B64 --es msg ${Buffer.from(part, 'utf8').toString('base64')}`);

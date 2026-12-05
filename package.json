@@ -100,7 +100,7 @@
   },
   "dependencies": {
     "microsandbox": "0.7.8",
-    "@mobilenext/mobile-mcp": "1.0.12",
+    "@mobilenext/mobile-mcp": "1.0.21",
     "ws": "^8.18.0"
   }
 }

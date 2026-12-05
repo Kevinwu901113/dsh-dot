@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { readJson, writeJson } from '../fsstore.js';
 import { deny } from '../refusals.js';
-import { PHONE_TOOL_PREFIX, PHONE_TYPE_TOOL } from '../tool-prefixes.js';
+import { isOldPhoneTool } from '../tool-prefixes.js';
 import { typesText } from '../phone/phone.js';
 import { KNOWN_APPS, SOCIAL_PACKAGES } from '../phone/apps.js';
 import { prompt } from '../prompts.js';
@@ -174,17 +174,14 @@ export function createOwnTime({ ctx, cfg, home, file, doings, audit, dshDot, hou
     const f = freeOf(sessionId, exec.agent?.session?.header?.cwd);
     if (!f) return next();
     if (f.stopped) return deny(prompt('interlude.free.over'));
-    const tool = exec.name === PHONE_TYPE_TOOL ? exec.name : exec.name.startsWith(PHONE_TOOL_PREFIX) ? exec.name.slice(PHONE_TOOL_PREFIX.length) : '';
+    const tool = isOldPhoneTool(exec.name) ? exec.name : '';
     const input = exec.input ?? exec.args ?? exec.arguments;
     if (tool && typesText(tool, input)) {
       const phone = ctx.get('dshPhone');
       // Which app is in front (who may drive the phone at all is dsh-dot's lock, before this).
       let pkg = '';
       try { pkg = String((await phone?.foreground?.()) ?? '').split('/')[0]; } catch (error) { void error; }
-      // A batch that opens an app and types: the app it opens is where the typing lands.
-      const opened = tool === 'mobile_batch_commands' ? /launch_app[\s\S]*?"(?:packageName|package|appId)"\s*:\s*"([\w.]+)"/.exec(JSON.stringify(input ?? ''))?.[1] : '';
-      if (opened) pkg = opened;
-      if (SOCIAL_PACKAGES.includes(pkg) || (tool === 'mobile_batch_commands' && /launch_app/.test(JSON.stringify(input ?? '')) && !opened)) {
+      if (SOCIAL_PACKAGES.includes(pkg)) {
         const r = await next();
         if (r?.kind === 'deny' || r?.kind === 'ask') return r;
         const label = Object.keys(KNOWN_APPS.labels).find((k) => KNOWN_APPS.labels[k] === pkg) ?? (pkg || '一个刚打开的 App');

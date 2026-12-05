@@ -9,9 +9,9 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { join, resolve, sep } from 'node:path';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { deny } from '../refusals.js';
-import { HANDS_ASK_TOOL, HANDS_DONE_TOOL, SAY_TOOL, PHONE_TOOL_PREFIX, PHONE_TYPE_TOOL, PHONE_ZOOM_TOOL, VM_TOOL_PREFIX, isHerTool, HANDS_PRESETS, handsPlaceOf, HANDS_WAIT_TOOL, PHONE_LOOK_TOOLS } from '../tool-prefixes.js';
+import { HANDS_ASK_TOOL, HANDS_DONE_TOOL, SAY_TOOL, PHONE_TYPE_TOOL, isOldPhoneTool, VM_TOOL_PREFIX, isHerTool, HANDS_PRESETS, handsPlaceOf, HANDS_WAIT_TOOL, PHONE_LOOK_TOOLS } from '../tool-prefixes.js';
 import { VM_SCREENSHOT } from '../qq/qq.js';
-import { batchLaunch, createHowto, errorType, howtoTool, isRefusal, placeName } from './howto.js';
+import { createHowto, errorType, howtoTool, isRefusal, placeName } from './howto.js';
 import { HANDS_SOURCE, createHands } from './hands.js';
 import { checkInput, checkTool, settle as settleCheck, report as checkReport, hashOf } from './nightcheck.js';
 import { approvalKind, classify, classifyComputer, classifyHost, herWritable, HIM_KINDS } from './gates.js';
@@ -94,7 +94,7 @@ export function createHandsWiring(dot) {
   const labelOf = (pkg) => (!pkg || SYSTEM.test(pkg) ? 'phone' : appLabels[pkg] ?? pkg);
   const howto = createHowto({ dir: join(home, 'her', 'howto'), minSteps: cfg.howtoMinSteps, maxChars: cfg.howtoMaxChars, trial: cfg.howtoTrial });
   const howtoFor = async (exec, result) => {
-    const onPhone = exec.name.startsWith(PHONE_TOOL_PREFIX) || exec.name === PHONE_TYPE_TOOL;
+    const onPhone = isOldPhoneTool(exec.name);
     if (!onPhone && !exec.name.startsWith(VM_TOOL_PREFIX)) return null;
     const s = exec.agent?.session;
     const thing = s?.id ? hands?.thingOf(s.id) : null;
@@ -102,8 +102,8 @@ export function createHandsWiring(dot) {
     const input = exec.arguments ?? exec.input;
     let app = 'computer';
     if (onPhone) {
-      // The app this call happened in: the one in front after it (a launch, inside a batch too, says so directly).
-      let pkg = input?.packageName ?? batchLaunch(input);
+      // The app this call happened in: the one in front after it.
+      let pkg = '';
       try { pkg = String((await phone()?.foreground?.()) ?? '').split('/')[0] || pkg; } catch (error) { void error; }
       app = labelOf(pkg);
     }
@@ -155,7 +155,7 @@ export function createHandsWiring(dot) {
     if (!t) return null;
     const kept = hands.keptOf(t.id);
     const name = shortTool(exec.name);
-    if (!PHONE_LOOK_TOOLS.includes(name) || name === 'phone_zoom') { if (exec.name !== HANDS_WAIT_TOOL) kept.actedAt = Date.now(); delete kept.lookRun; return null; }
+    if (!PHONE_LOOK_TOOLS.includes(name)) { if (exec.name !== HANDS_WAIT_TOOL) kept.actedAt = Date.now(); delete kept.lookRun; return null; }
     const text = result?.isError ? '' : contentText(result?.content ?? []);
     const run = kept.lookRun ?? { seen: {}, n: 0 };
     run.n = text && run.seen[name] === text ? run.n + 1 : 0;
@@ -512,7 +512,7 @@ export function createHandsWiring(dot) {
   // call on her phone or her computer from any other session (a qq-bridge chat; without compat, any) holds the device
   // while it uses it (hands.hold) — and is refused, at once, while a thing of hers or another such session is on it.
   // First of the hooks (prepended): nothing else is asked or judged for a call that cannot run.
-  const placeOfTool = (name) => (name === PHONE_TYPE_TOOL || name === PHONE_ZOOM_TOOL || name.startsWith(PHONE_TOOL_PREFIX) ? 'phone' : name.startsWith(VM_TOOL_PREFIX) ? 'computer' : '');
+  const placeOfTool = (name) => (isOldPhoneTool(name) ? 'phone' : name.startsWith(VM_TOOL_PREFIX) ? 'computer' : '');
   const laneGate = async (exec, next) => {
     const device = placeOfTool(String(exec?.name ?? '')), s = exec?.agent?.session;
     if (!device || !s?.id || !hands) return next();
@@ -554,7 +554,7 @@ export function createHandsWiring(dot) {
     // Her phone is reached with its own tools, where the gates look: not through the shell.
     if (theirs && exec.name === 'bash' && /\b(?:adb|emulator|am\s+start|input\s+(?:tap|text|keyevent))\b/.test(String(args?.command ?? ''))) { audit('gate-shell', { session: id }); return deny(prompt('dot.gates.shell')); }
     // What her hands do on her phone, by the gates' four tiers (gates.js): code decides, from the screen as it was last read.
-    if (theirs && (exec.name.startsWith(PHONE_TOOL_PREFIX) || exec.name === PHONE_TYPE_TOOL)) {
+    if (theirs && isOldPhoneTool(exec.name)) {
       // Which app is in front, and what is on the screen: what could not be found out is passed on as not known
       // (null), and the gates ask about a press they cannot judge — nothing is let through for want of a reading.
       let fg = null;

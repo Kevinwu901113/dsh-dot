@@ -108,7 +108,7 @@ QQ 跑在她的电脑里，和手机上是同一个号。你发消息 1–2 秒�
 | 你想要 | 怎么做 |
 |---|---|
 | **完整的她**：人设、记忆、手机、电脑、QQ | 照下面装，然后在「dot 设置」里一步步点完 |
-| **只要一部手机和一台电脑**，不要角色 | 装好后在插件页关掉 dot / memory / interlude / qq 四个组件，工具还是 `mcp__dot-phone__*` / `mcp__dot-vm__*` |
+| **只要一部手机和一台电脑**，不要角色 | 装好后在插件页关掉 dot / memory / interlude / qq 四个组件，工具还是 `phone_*` / `mcp__dot-vm__*` |
 | **已经在用 [qq-bridge](https://github.com/Derpyu520/qq-bridge)** | 直接装，不用配，插件会自动和它分开，见 [docs/qq-bridge.md](docs/qq-bridge.md) |
 
 ### 安装

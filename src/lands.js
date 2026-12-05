@@ -1,0 +1,24 @@
+// dsh-dot/lands: what a call would land on, said by the tool package that knows. A package registers, per tool name,
+// a function (input) → Promise<one line of plain text | null>: the facts of what this call would touch (on her phone:
+// the app in front, the element a tap or typing resolves to, the app or link being opened). Whoever holds a call back
+// before it runs (trunk/hands.js, and the one valve that is to come) reads that line next to the tool's name and input
+// and knows no tool of its own. A tool with no function here is judged on its name and input alone.
+
+const said = new Map(); // tool name → (input) => Promise<string | null>
+
+/** Register `fn` for `tool`; → a function that takes it off again (only if it is still this one). */
+export function registerLands(tool, fn) {
+  said.set(tool, fn);
+  return () => { if (said.get(tool) === fn) said.delete(tool); };
+}
+
+/** Has `tool` a function that says what it lands on? */
+export const hasLands = (tool) => said.has(tool);
+
+/** The line for one call: null when `tool` has none or its function gave none. Its errors are the caller's. */
+export async function lands(tool, input) {
+  const fn = said.get(tool);
+  if (!fn) return null;
+  const line = await fn(input && typeof input === 'object' ? input : {});
+  return typeof line === 'string' && line.trim() ? line.trim() : null;
+}

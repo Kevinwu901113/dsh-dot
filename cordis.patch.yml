@@ -1,6 +1,6 @@
 # dsh-dot: one plugin, seven components. The character lives on her own devices.
 #   phone     — her phone: an Android emulator this plugin installs, boots and keeps alive;
-#               tools mcp__dot-phone__* (mobile-mcp over adb). Headless: watched on dsh's own pages.
+#               seven tools phone_* (mobilecli, which mobile-mcp ships, and adb). Headless: watched on dsh's own pages.
 #               DSH_DOT_PHONE=off turns it off.
 #   computer  — optional: a microVM (microsandbox, bundled; Docker as fallback) with shell, browser,
 #               desktop, live view, approval gates, audit log. The VM is the isolation boundary.

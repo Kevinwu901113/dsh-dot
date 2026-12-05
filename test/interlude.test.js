@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { PHONE_TOOL_PREFIX, VM_TOOL_PREFIX } from '../src/tool-prefixes.js';
+import { VM_TOOL_PREFIX } from '../src/tool-prefixes.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, existsSync, writeFileSync, mkdirSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -264,9 +264,9 @@ test('free time: her own time comes to her with a budget; QQ is hers as always, 
   assert.equal((await h.gate('e1', 'qq_send')).via, 'next');
   tasks[0].onStart('e1');
   assert.equal((await h.gate('e1', 'qq_send')).via, 'next', 'her own time: she may still write to anyone');
-  assert.equal((await h.gate('e1', `${PHONE_TOOL_PREFIX}mobile_type_keys`)).kind, 'ask');
+  assert.equal((await h.gate('e1', 'phone_type')).kind, 'ask');
   fg = 'com.android.chrome/.Main';
-  assert.equal((await h.gate('e1', `${PHONE_TOOL_PREFIX}mobile_type_keys`)).via, 'next', 'typing elsewhere passes to the phone gate');
+  assert.equal((await h.gate('e1', 'phone_type')).via, 'next', 'typing elsewhere passes to the phone gate');
   // the budget: 9000 tokens → warned; 11000 → stopped
   h.emit('e1', 'assistant/message', { message: { content: [] }, usage: { inputTokens: 8000, outputTokens: 1000 } });
   assert.deepEqual(cancelled, []);

@@ -8,13 +8,13 @@
 // On her phone the list that is kept is of what only looks (PHONE_LOOK_TOOLS): any other tool is an action, judged
 // here — one this file has no rule for is asked about, never let through for being unknown. A press at a point is
 // judged by the words under it; when the screen cannot be read, or the app in front is not known, it is asked about
-// too. A batch is its steps, each judged the same way.
+// too.
 // The lists are here and nowhere else: a word added to a list is the whole change.
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { sandboxAvailable } from '../computer/host-sandbox.js';
-import { PHONE_LOOK_TOOLS, PHONE_PASTE_TOOLS, PHONE_HANDS_TOOLS, PHONE_TYPE_TOOL } from '../tool-prefixes.js';
+import { PHONE_LOOK_TOOLS, PHONE_TYPE_TOOL } from '../tool-prefixes.js';
 
 export const KINDS = {
   message: '给不熟的人或群发消息', 'send-file': '把设备上的文件发给别人', install: '在手机上装 App', delete: '删除、清空或卸载',
@@ -67,10 +67,9 @@ const match = (rules, text) => { for (const [re, kind] of rules) if (re.test(tex
 const POINT = /^mobile_(click_on_screen_at_coordinates|double_tap_on_screen|long_press_on_screen_at_coordinates)$/;
 const LEAVES = /^(BACK|HOME)$/i; // the buttons that only take her out of where she is
 const PAY_URL = /^(?:alipays?|alipayqr|weixin|wxp|upwrp|uppay|unionpay|mqqwallet|bitcoin|ethereum):/i;
-const SEVERITY = { forbid: 0, him: 1, refuse: 2, ask: 3 };
 
-/** One action on her phone (a tool that is not a batch). `seen`: { items, fg } as they are now; null where not known. */
-function judge(t, args, { items, fg, onScreen, moved }) {
+/** One action on her phone. `seen`: { items, fg } as they are now; null where not known. */
+function judge(t, args, { items, fg, onScreen }) {
   if (PHONE_LOOK_TOOLS.includes(t)) return null;
   const pkg = String(args.packageName ?? args.package ?? args.appId ?? '');
   const app = String(fg ?? '').split('/')[0];
@@ -82,11 +81,7 @@ function judge(t, args, { items, fg, onScreen, moved }) {
   if (t === 'mobile_open_url' && ASK_URL.test(String(args.url ?? ''))) { const to = (/^[a-z]+:\/{0,2}([+\d][\d\s-]*)/i.exec(String(args.url))?.[1] ?? '').replace(/[\s-]/g, ''); return { tier: 'ask', kind: 'call', what: to ? `打电话、发短信（${to}）` : '打电话、发短信', ...(to ? { subject: to } : {}) }; }
   const askApp = (t === 'mobile_launch_app' && match(ASK_APPS, pkg)) || (!leaving && t !== 'mobile_swipe_on_screen' && t !== 'mobile_launch_app' && match(ASK_APPS, app));
   if (askApp) return { tier: 'ask', kind: askApp, what: '用电话或短信' };
-  if (t === 'mobile_install_app') return { tier: 'ask', kind: 'install', what: '在手机上装 App' };
-  if (t === 'mobile_uninstall_app') return { tier: 'ask', kind: 'delete', what: '在手机上卸载 App' };
   if (POINT.test(t)) {
-    // What is under a press that follows another action of the same batch is not on the screen yet: it cannot be judged.
-    if (moved) return { tier: 'refuse', kind: 'unseen', what: '这一批里前面的动作会让屏幕变，后面要点的地方现在还看不到：这一批只做到这一下之前，看了新的屏幕再点' };
     // A press given by a ref, or without both coordinates: the phone presses what the ref names, which is not read here — and
     // every rule below goes by the words under the point. Not judged blind and let through: said, so it is pressed by x and y.
     if (args.ref != null || !Number.isFinite(Number(args.x ?? NaN)) || !Number.isFinite(Number(args.y ?? NaN))) return { tier: 'refuse', kind: 'by-ref', what: '点哪里用坐标（x、y）说，不用 ref：按 ref 点的是什么，这里看不到' };
@@ -118,8 +113,7 @@ function judge(t, args, { items, fg, onScreen, moved }) {
 }
 
 /**
- * What an action of her hands on her phone is, by the four tiers. → null (hers to do) or { tier, kind, what, subject? };
- * tier 'refuse': not done as it was asked (a batch that has to be cut shorter), with `what` saying how.
+ * What an action of her hands on her phone is, by the four tiers. → null (hers to do) or { tier, kind, what, subject? }.
  * @param {object} a
  * @param {string} a.tool   the tool's name
  * @param {any} a.input     its arguments
@@ -129,20 +123,7 @@ function judge(t, args, { items, fg, onScreen, moved }) {
 export function classify({ tool, input, screen, fg = '', now = Date.now() }) {
   const t = short(tool), args = argsOf(input);
   const items = screen && now - (screen.at ?? 0) <= STALE_MS ? screen.items ?? [] : null;
-  const seen = { items, fg, onScreen: (items ?? []).map((it) => it.words ?? '').join(' '), moved: false };
-  if (t !== 'mobile_batch_commands') return judge(t, args, seen);
-  // A batch is its steps, in order: each is judged as if called alone. The worst of them is the batch's.
-  let worst = null;
-  for (const step of [].concat(args.steps ?? args.commands ?? [])) {
-    const name = short(step?.name ?? step?.tool), a = argsOf(step?.arguments ?? step?.args ?? {});
-    // A step is a tool they are offered when called alone: what is kept from them is not theirs inside a batch either.
-    const r = PHONE_PASTE_TOOLS.includes(name) ? { tier: 'refuse', kind: 'paste', what: `${name} 不能用：打字用 phone_type，一次打一处` }
-      : !PHONE_HANDS_TOOLS.includes(name) && !PHONE_LOOK_TOOLS.includes(name) ? { tier: 'refuse', kind: 'not-theirs', what: `${name || '这一步'} 不在你能用的工具里` }
-      : judge(name, a, seen);
-    if (r && (!worst || SEVERITY[r.tier] < SEVERITY[worst.tier])) worst = r;
-    if (!PHONE_LOOK_TOOLS.includes(name)) seen.moved = true;
-  }
-  return worst;
+  return judge(t, args, { items, fg, onScreen: (items ?? []).map((it) => it.words ?? '').join(' ') });
 }
 
 /** What a request the host (or a plugin) gates is, by kind: { kind, subject?, what }. */
@@ -152,9 +133,6 @@ export function approvalKind(toolName, reason = '') {
   if (/^dsh-dot\/qq: sending .*file/.test(r)) return { kind: 'send-file', subject: target, what: `把设备上的文件发给 ${target}` };
   if (/^dsh-dot\/qq: message to/.test(r)) return { kind: 'message', subject: target, what: `给 ${target} 发消息（对方最近没找过她）` };
   if (String(toolName).startsWith('mcp__dot-qq__')) return { kind: 'qq-action', subject: tool, what: `QQ 上的操作：${tool}` };
-  if (tool === 'mobile_install_app') return { kind: 'install', what: '在手机上装 App' };
-  if (tool === 'mobile_uninstall_app') return { kind: 'delete', what: '在手机上卸载 App' };
-  if (/looks sensitive/.test(r)) return { kind: 'secret', what: '在手机上打一段敏感的字' };
   if (tool === 'bash' || String(toolName).startsWith('mcp__dot-vm__')) return { kind: 'computer', subject: r.slice(0, 80), what: `电脑上：${r.replace(/\s+/g, ' ').slice(0, 80)}` };
   return { kind: 'other', subject: tool, what: `${tool}${r ? `：${r.slice(0, 60)}` : ''}` };
 }

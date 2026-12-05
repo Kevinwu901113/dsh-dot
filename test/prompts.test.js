@@ -146,38 +146,17 @@ test('prompts render: separate model calls (group score, memory consolidation)',
   assert.match(dailyPrompt({ day: '2026-11-03 周二', text: '', banks: null }), /\n=== 关于他 \/ 她自己记下的：由别的记忆插件负责[^\n]*===\n=== 今天的记录（2026-11-03 周二）===\n（今天没有记录）$/);
 });
 
-test('prompts render: phone.device — the number sentence only when she has a number', async () => {
+test('prompts render: the phone in her conversation (her hands hold the tools) says what it is to her, not how to press it; the number sentence only when she has a number', async () => {
   const { deviceText } = await import('../src/phone/phone.js');
-  const without = deviceText('emulator-5554');
+  const without = deviceText();
   assert.doesNotMatch(without, /你的手机号|\{number\}|\{stickers\}/);
   const stickers = prompt('phone.stickers');
-  assert.equal(without.split('\n').length, 2 + stickers.split('\n').length);
   assert.ok(without.endsWith(`\n${stickers}`), 'the sticker how-to closes the phone section');
-  assert.ok(without.includes(prompt('phone.device.wake')), 'with dot: notifications wake her');
-  assert.equal(without.split('\n')[1], '账号密码不要自己编、也不要记在记忆里：注册或登录前先 `account get <app>`，拿到手机号和密码；注册成功、或 App 逼你改了密码，马上 `account set` 记下来。');
-  assert.equal(deviceText('emulator-5554', '13800138000').split('\n')[1], '你的手机号是 13800138000：注册默认用它；已有账号按 account get 的记录登录，验证码会发到用户那里——点了发送就停下来问他要。');
-});
-
-test('prompts render: the phone in her conversation (her hands hold the tools) says what it is to her, not how to press it; her hands get how, without what wakes her', async () => {
-  const { deviceText } = await import('../src/phone/phone.js');
-  const hers = deviceText('emulator-5554', '13800138000', { tools: false });
+  const hers = deviceText('13800138000');
   assert.match(hers, /^你有一部自己的手机（Android）[^\n]*用 hands[^\n]*\n[^\n]*会直接叫醒你/);
-  assert.doesNotMatch(hers, /mobile_|mcp__|emulator-5554|\{\w+\}/, 'no tool names: she does not hold them');
-  assert.match(hers, /你的手机号是 13800138000/); assert.match(hers, /account get/); assert.match(hers, /dot-stickers/);
-  const hands = deviceText('emulator-5554', '', { dot: false, qq: false, memory: false, hands: true });
-  assert.match(hands, /工具 mcp__dot-phone__\*）。用法：先 mobile_list_elements_on_screen/);
-  assert.doesNotMatch(hands, /叫醒|dot-stickers/);
-});
-
-test('prompts render: phone.device alone — nothing that needs dot, qq or memory', async () => {
-  const { deviceText } = await import('../src/phone/phone.js');
-  const alone = deviceText('emulator-5554', '', { dot: false, qq: false, memory: false });
-  assert.doesNotMatch(alone, /叫醒你，用不着|dot-stickers|memory 工具|\{notify\}|\{stickers\}|\{learned\}/);
-  assert.ok(alone.includes(prompt('phone.device.no-wake')));
-  assert.equal(alone.split('\n').length, 2, 'device line + account line');
-  const noMemory = deviceText('emulator-5554', '', { memory: false });
-  assert.match(noMemory, /dot-stickers/);
-  assert.doesNotMatch(noMemory, /memory 工具|\{learned\}/);
+  assert.doesNotMatch(hers, /mobile_|mcp__|phone_|\{\w+\}/, 'no tool names: she does not hold them');
+  assert.match(hers, /你的手机号是 13800138000/); assert.match(hers, /dot-stickers/);
+  assert.doesNotMatch(deviceText('', { qq: false }), /dot-stickers|\{stickers\}/, 'no sticker album without qq');
 });
 
 test('prompts render: stickers — where they really are, and how each phone app adds them (taught, not pushed)', async () => {

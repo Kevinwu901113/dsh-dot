@@ -14,6 +14,9 @@ import { apply as applyQq } from '../src/qq/qq.js';
 import { newTrunk } from '../src/settings.js';
 import { applyTrunk, TRUNK_PRESET, TRUNK_SECTION, PROBE_FILE } from '../src/trunk/index.js';
 import { NOT_HERS } from '../src/trunk/hands.js';
+import { createPhoneTools } from '../src/phone/tools.js';
+import { registerLands } from '../src/lands.js';
+import { PHONE_TOOLS } from '../src/tool-prefixes.js';
 import { classify as compatClassify } from '../src/compat/qq-bridge.js';
 import { createChannel, placeKey } from '../src/trunk/channel.js';
 import { envelope, gapMs, messageText, sendProblem, MESSAGE_SOURCE } from '../src/trunk/text.js';
@@ -55,7 +58,7 @@ function makeAgent(id, cwd, preset, { suppress = true } = {}) {
   };
 }
 
-function host({ settings = { dot: { trunk: 'new' } }, agentOpts, refusePreset = false, globals = ['qq_send', 'qq_sticker_keep', 'mcp__dot-phone__mobile_list_apps', 'phone_zoom'] } = {}) {
+function host({ settings = { dot: { trunk: 'new' } }, agentOpts, refusePreset = false, globals = ['qq_send', 'qq_sticker_keep', 'phone_look', 'phone_tap'] } = {}) {
   const dsh = mkdtempSync(join(tmpdir(), 'dsh-'));
   process.env.DSH_HOME = dsh;
   writeFileSync(join(dsh, 'dsh-dot.json'), JSON.stringify(settings));
@@ -337,7 +340,7 @@ test('trunk wiring: a message opens her conversation with the dot-chat preset; h
   assert.equal(sec.length, 1); assert.equal(sec[0].name, TRUNK_SECTION); assert.equal(sec[0].complete, true); assert.equal(sec[0].interpolate, false);
   assert.equal(sec[0].text(), t.systemNow());
   assert.equal(a.ctx.systemPrompt.suppressed, 1);
-  assert.deepEqual(a.ctx.tools.restricted, [{ deny: ['qq_send', 'qq_sticker_keep', 'mcp__dot-phone__mobile_list_apps', 'phone_zoom'] }, ...NOT_HERS.map((n) => ({ deny: [n] }))], 'everything global hidden from her, and the subagent control tools that are not hers');
+  assert.deepEqual(a.ctx.tools.restricted, [{ deny: ['qq_send', 'qq_sticker_keep', 'phone_look', 'phone_tap'] }, ...NOT_HERS.map((n) => ({ deny: [n] }))], 'everything global hidden from her, and the subagent control tools that are not hers');
   // the guard: not hers, or a file outside her folder, is refused; her own files are not
   const guard = a.ctx.tools.guards[0];
   assert.match(guard({ name: 'qq_send', input: {} }), /这里没有 qq_send/);
@@ -573,44 +576,52 @@ test('trunk hands: one thing a place — `hand` is refused while that place has 
   h.stop();
 });
 
-test('trunk gates: on her phone code holds one line, money, and sends back a press made by ref; everything else there is hers; her computer is still judged the old way; other sessions pass', async () => {
+test('trunk gates: on her phone code holds one line, money — judged on the tool, its input and what its package says the call lands on; everything else there is hers; her computer is still judged the old way; other sessions pass', async () => {
   const h = host();
   const g0 = h.ctx.get;
-  const phone = { lastScreen: { items: [{ words: '立即购买', x: 500, y: 1800, w: 300, h: 100 }, { words: '安装', x: 500, y: 900, w: 200, h: 80 }], at: Date.now() }, foreground: async () => 'com.shop/.Main', screenItems: async () => [] };
   const computer = { audit: (e) => h.audit.push(e), gate: { acts: () => false, riskOf: (e) => (String(e.input?.command ?? '').includes('sudo') ? { cat: 'shell', command: e.input.command } : null) } };
-  h.ctx.get = (n) => (n === 'dshPhone' ? phone : n === 'dshComputer' ? computer : g0(n));
+  h.ctx.get = (n) => (n === 'dshComputer' ? computer : g0(n));
+  // her phone's package, over a fake phone: a shop's page with a pay button
+  const phone = { at: { pkg: 'com.shop', name: '某商城' } };
+  const backend = { read: async () => ({ items: [{ words: '安装', x: 500, y: 900, w: 200, h: 80, type: 'android.widget.Button' }, { words: '立即购买', x: 500, y: 1800, w: 300, h: 100, type: 'android.widget.Button' }], app: phone.at }), size: async () => ({ width: 1080, height: 2400 }), apps: async () => [{ pkg: 'com.eg.android.AlipayGphone', name: '支付宝' }] };
+  const tools = createPhoneTools({ backend, sleep: async () => {} });
+  await tools.run('phone_look', {});
+  const offs = PHONE_TOOLS.map((n) => registerLands(n, (input) => tools.lands(n, input)));
   bootNew(h);
   h.qq.emit(msg({ text: '在吗' }));
   await new Promise((r) => setTimeout(r, 40));
   const pre = h.handlers['tools/pre-execute'][0];
   const next = async () => 'next';
   const kid = asChild(child('c1', 'phone')), pc = asChild(child('c2', 'computer'));
-  const tap = (input) => pre({ name: 'mcp__dot-phone__mobile_click_on_screen_at_coordinates', input, agent: kid }, next);
-  // hers: installing, a phone number, a code, a press on anything that is not money
-  assert.equal(await pre({ name: 'mcp__dot-phone__mobile_install_app', input: { path: 'x.apk' }, agent: kid }, next), 'next');
+  const tap = (target) => pre({ name: 'phone_tap', input: { target }, agent: kid }, next);
+  // hers: a phone number, a press on anything that is not money, by number or by its words
   assert.equal(await pre({ name: 'phone_type', input: { text: '13800138000' }, agent: kid }, next), 'next');
-  assert.equal(await tap({ x: 500, y: 900 }), 'next');
-  // money: the app, the link, the words under the press — alone or inside a batch
-  assert.match((await pre({ name: 'mcp__dot-phone__mobile_launch_app', input: { packageName: 'com.eg.android.AlipayGphone' }, agent: kid }, next)).reason, /^这一步不做：打开 com\.eg\.android\.AlipayGphone。花钱的事不碰/);
-  assert.match((await pre({ name: 'mcp__dot-phone__mobile_open_url', input: { url: 'alipays://platformapi/x' }, agent: kid }, next)).reason, /付款的链接/);
-  assert.match((await tap({ x: 500, y: 1800 })).reason, /点「立即购买」/);
-  assert.match((await pre({ name: 'mcp__dot-phone__mobile_batch_commands', input: { steps: [{ name: 'mobile_swipe_on_screen', arguments: { direction: 'up' } }, { name: 'mobile_click_on_screen_at_coordinates', arguments: { x: 500, y: 1800 } }] }, agent: kid }, next)).reason, /点「立即购买」/);
-  // a press by ref is not judged blind: it is sent back to be made by x and y
-  assert.match((await tap({ ref: '@e7' })).reason, /^这一步没做：点哪里用坐标/);
-  phone.foreground = async () => 'com.eg.android.AlipayGphone/.Pay';
-  assert.match((await tap({ x: 1, y: 1 })).reason, /在 com\.eg\.android\.AlipayGphone 里操作/);
-  assert.equal(await pre({ name: 'mcp__dot-phone__mobile_press_button', input: { button: 'HOME' }, agent: kid }, next), 'next', 'leaving is let');
+  assert.equal(await tap(1), 'next');
+  assert.equal(await tap('安装'), 'next');
+  // money: the app opened by its name, the link, the words of the element a number resolves to
+  assert.match((await pre({ name: 'phone_open', input: { app: '支付宝' }, agent: kid }, next)).reason, /^这一步不做：打开 支付宝（com\.eg\.android\.AlipayGphone）。花钱的事不碰/);
+  assert.match((await pre({ name: 'phone_open', input: { link: 'alipays://platformapi/x' }, agent: kid }, next)).reason, /^这一步不做：打开链接 alipays:/);
+  assert.match((await tap(2)).reason, /^这一步不做：在 某商城（com\.shop） 里点 \[2\] 按钮「立即购买」\(500,1800\)。/);
+  assert.match((await tap([520, 1810])).reason, /那里是 \[2\] 按钮「立即购买」/, 'a point: the words under it');
+  phone.at = { pkg: 'com.eg.android.AlipayGphone', name: '支付宝' };
+  assert.match((await tap(1)).reason, /在 支付宝（com\.eg\.android\.AlipayGphone） 里点/);
+  assert.equal(await pre({ name: 'phone_key', input: { key: 'home' }, agent: kid }, next), 'next', 'leaving is let');
+  // a tool at her phone whose package says nothing: judged on its name and input, said once
+  assert.match((await pre({ name: 'web_fetch', input: { url: 'weixin://dl/pay' }, agent: kid }, next)).reason, /付款的链接/);
+  assert.equal(await pre({ name: 'web_fetch', input: { url: 'https://example.com' }, agent: kid }, next), 'next');
+  assert.equal(h.audit.filter((x) => x.event === 'trunk-gate-unlanded' && x.tool === 'web_fetch').length, 1);
   // her computer: the old judgement still
   const e = { name: 'bash', input: { command: 'sudo rm -rf /' }, agent: pc };
   assert.match((await pre(e, next)).reason, /现在不能替他做：用管理员权限/);
   assert.equal(e.dotGated, true, 'computer/gate.js leaves it to these gates');
   assert.equal(await pre({ name: 'bash', input: { command: 'ls' }, agent: pc }, next), 'next');
   // not a hand of hers: her own calls, another tree's subagent, a plain session
-  for (const agent of [her(h), asChild(child('z1', 'phone'), 'someone-else'), makeAgent('x1', '/elsewhere')]) assert.equal(await pre({ name: 'mcp__dot-phone__mobile_launch_app', input: { packageName: 'com.eg.android.AlipayGphone' }, agent }, next), 'next');
+  for (const agent of [her(h), asChild(child('z1', 'phone'), 'someone-else'), makeAgent('x1', '/elsewhere')]) assert.equal(await pre({ name: 'phone_open', input: { app: '支付宝' }, agent }, next), 'next');
   await h.cmd().handler({ rawInput: 'trunk probe' });
   const g = JSON.parse(readFileSync(join(h.dsh, PROBE_FILE), 'utf8')).hands.gate;
-  assert.equal(g.calls, 12); assert.equal(g.refused, 7); assert.equal(g.last.tool, 'bash'); assert.equal(g.last.place, 'computer');
+  assert.equal(g.calls, 13); assert.equal(g.refused, 7); assert.equal(g.last.tool, 'bash'); assert.equal(g.last.place, 'computer');
   assert.ok(h.audit.some((x) => x.event === 'trunk-gate' && x.kind === 'money'));
+  for (const off of offs) off();
   h.stop();
 });
 

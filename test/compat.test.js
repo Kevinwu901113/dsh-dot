@@ -4,7 +4,8 @@ import { mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { apply, classify, hiddenFor, findRoot, readBridge, botUins, doctor, isDotTool, isDeviceTool, BRIDGE_ID_RE, BRIDGE_TOOL_PREFIXES } from '../src/compat/qq-bridge.js';
-import { DOT_TOOLS, DOT_TOOL_PREFIXES, DEVICE_TOOL_PREFIXES, PHONE_ZOOM_TOOL, HANDS_PRESETS, handsPlaceOf } from '../src/tool-prefixes.js';
+import { DOT_TOOLS, DOT_TOOL_PREFIXES, DEVICE_TOOL_PREFIXES, PHONE_TOOLS, HANDS_PRESETS, handsPlaceOf } from '../src/tool-prefixes.js';
+import { toolDefs } from '../src/phone/tools.js';
 import DshComputerSubprocess from '../src/computer/subprocess.js';
 
 /** A qq-bridge checkout: config.json, state/mode.json, its bundles linked into a fake ~/.dsh. */
@@ -26,23 +27,23 @@ function fakeBridge({ mode = 'reserved2', ownerQQ = 20002, groups = [111, 222], 
   return { root, dsh };
 }
 
-const TOOLS = ['bash', 'read', 'memory', 'recall', 'account', 'qq_send', 'qq_sticker_keep', 'phone_zoom',
-  'mcp__dot-phone__mobile_take_screenshot', 'mcp__dot-vm__browser_navigate', 'mcp__dot-qq__send_group_msg',
+const TOOLS = ['bash', 'read', 'memory', 'recall', 'account', 'qq_send', 'qq_sticker_keep', 'phone_tap',
+  'phone_look', 'mcp__dot-vm__browser_navigate', 'mcp__dot-qq__send_group_msg',
   'mcp__snowluma__send_private_msg', 'mcp__snowluma-host__x', 'mcp__web-search-safe__search', 'todo_write'];
 
 test('tool-prefixes: every tool src/ registers is classified as dot\'s own or a device tool', () => {
   const names = new Set();
   const walk = (dir) => { for (const f of readdirSync(dir, { withFileTypes: true })) { const p = join(dir, f.name); if (f.isDirectory()) walk(p); else if (f.name.endsWith('.js')) for (const m of readFileSync(p, 'utf8').matchAll(/tools\.register\(\{\s*name:\s*(?:'([^']+)'|([A-Z_]+))/g)) names.add(m[1] ?? m[2]); } };
   walk('src');
-  names.delete('PHONE_ZOOM_TOOL'); names.add(PHONE_ZOOM_TOOL);
-  names.delete('PHONE_TYPE_TOOL'); names.add('phone_type');
+  for (const d of toolDefs()) names.add(d.name); // the phone's seven, registered from their definitions (phone.js)
   names.delete('HANDS_ASK_TOOL'); names.add('ask_her');
   names.delete('SAY_TOOL'); names.add('say');
   names.delete('HIS_OK_TOOL'); names.add('his_ok');
   names.delete('HANDS_DONE_TOOL'); names.add('done');
   names.delete('HANDS_WAIT_TOOL'); names.add('wait_for');
   assert.ok(names.size >= 8, `found ${[...names]}`);
-  for (const n of names) assert.ok(isDotTool(n) || isDeviceTool(n) || n === PHONE_ZOOM_TOOL, `${n} is in neither DOT_TOOLS nor a device prefix (src/tool-prefixes.js)`);
+  assert.deepEqual(toolDefs().map((d) => d.name), PHONE_TOOLS);
+  for (const n of names) assert.ok(isDotTool(n) || isDeviceTool(n), `${n} is in neither DOT_TOOLS nor a device prefix (src/tool-prefixes.js)`);
   for (const n of DOT_TOOLS) assert.ok(names.has(n), `DOT_TOOLS lists ${n}, which nothing registers any more`);
   assert.ok(DOT_TOOL_PREFIXES.length && DEVICE_TOOL_PREFIXES.length);
 });
@@ -108,22 +109,22 @@ test('classify: hers, qq-bridge sandbox, qq-bridge owner chat, everyone else', (
   // her hands: told apart before anything else of hers
   const withHands = Object.assign((id, cwd) => hers(id, cwd), { hands: (id) => id === 'h1' });
   assert.equal(classify({ id: 'h1', cwd: '/x' }, null, withHands), 'hands');
-  assert.deepEqual(hiddenFor('hands:phone', ['memory', 'recall', 'account', 'qq_send', 'hands', 'mcp__dot-phone__mobile_type_keys', 'mcp__dot-vm__browser_click', 'mcp__dot-qq__invoke_action', 'bash']), ['memory', 'recall', 'qq_send', 'hands', 'mcp__dot-phone__mobile_type_keys', 'mcp__dot-vm__browser_click', 'mcp__dot-qq__invoke_action', 'bash'], 'her hands type with phone_type: the paste-based typing is not offered');
-  assert.deepEqual(hiddenFor('hands:phone', ['mcp__dot-phone__mobile_take_screenshot', 'phone_zoom', 'mcp__dot-phone__mobile_list_elements_on_screen', 'phone_type']), ['mcp__dot-phone__mobile_take_screenshot'], 'the screen comes back as text after each action; a part of it is looked at with phone_zoom, not a whole-screen picture every step');
+  assert.deepEqual(hiddenFor('hands:phone', ['memory', 'recall', 'account', 'qq_send', 'hands', 'mcp__dot-phone__mobile_type_keys', 'mcp__dot-vm__browser_click', 'mcp__dot-qq__invoke_action', 'bash']), ['memory', 'recall', 'qq_send', 'hands', 'mcp__dot-phone__mobile_type_keys', 'mcp__dot-vm__browser_click', 'mcp__dot-qq__invoke_action', 'bash'], 'a tool of the old phone server, were one mounted, is not theirs');
+  assert.deepEqual(hiddenFor('hands:phone', PHONE_TOOLS), [], 'her phone is its seven tools');
 });
 
 test('hiddenFor: what each kind of session does not see', () => {
-  assert.deepEqual(hiddenFor('dot', TOOLS), ['bash', 'qq_send', 'phone_zoom', 'mcp__dot-phone__mobile_take_screenshot', 'mcp__dot-vm__browser_navigate', 'mcp__snowluma__send_private_msg', 'mcp__snowluma-host__x', 'mcp__web-search-safe__search']);
-  assert.deepEqual(hiddenFor('dot', TOOLS, { hideBridgeTools: false }), ['bash', 'qq_send', 'phone_zoom', 'mcp__dot-phone__mobile_take_screenshot', 'mcp__dot-vm__browser_navigate'], 'her conversation never has the device tools: her hands do');
+  assert.deepEqual(hiddenFor('dot', TOOLS), ['bash', 'qq_send', 'phone_tap', 'phone_look', 'mcp__dot-vm__browser_navigate', 'mcp__snowluma__send_private_msg', 'mcp__snowluma-host__x', 'mcp__web-search-safe__search']);
+  assert.deepEqual(hiddenFor('dot', TOOLS, { hideBridgeTools: false }), ['bash', 'qq_send', 'phone_tap', 'phone_look', 'mcp__dot-vm__browser_navigate'], 'her conversation never has the device tools: her hands do');
   const sandbox = hiddenFor('qqb-sandbox', TOOLS);
   assert.ok(!sandbox.includes('bash') && !sandbox.includes('todo_write') && !sandbox.includes('mcp__snowluma__send_private_msg'), 'only ours are touched');
-  for (const n of ['memory', 'recall', 'account', 'qq_send', 'qq_sticker_keep', 'phone_zoom', 'mcp__dot-phone__mobile_take_screenshot', 'mcp__dot-vm__browser_navigate', 'mcp__dot-qq__send_group_msg']) assert.ok(sandbox.includes(n), `${n} hidden from a sandbox session`);
+  for (const n of ['memory', 'recall', 'account', 'qq_send', 'qq_sticker_keep', 'phone_tap', 'phone_look', 'mcp__dot-vm__browser_navigate', 'mcp__dot-qq__send_group_msg']) assert.ok(sandbox.includes(n), `${n} hidden from a sandbox session`);
   const owner = hiddenFor('qqb-owner', TOOLS);
   assert.ok(owner.includes('account') && owner.includes('qq_send') && owner.includes('mcp__dot-qq__send_group_msg'), 'her account store and her QQ stay hers');
-  assert.ok(!owner.includes('phone_zoom') && !owner.includes('mcp__dot-phone__mobile_take_screenshot') && !owner.includes('mcp__dot-vm__browser_navigate'), 'the owner chat gets her phone and computer');
+  assert.ok(!owner.includes('phone_tap') && !owner.includes('phone_look') && !owner.includes('mcp__dot-vm__browser_navigate'), 'the owner chat gets her phone and computer');
   assert.ok(hiddenFor('qqb-owner', TOOLS, { ownerDevices: false }).includes('mcp__dot-vm__browser_navigate'));
   const other = hiddenFor('other', TOOLS);
-  assert.ok(other.includes('account') && other.includes('memory') && !other.includes('mcp__dot-phone__mobile_take_screenshot'), 'another plugin\'s session: her tools no, her devices as before');
+  assert.ok(other.includes('account') && other.includes('memory') && !other.includes('phone_look'), 'another plugin\'s session: her tools no, her devices as before');
   for (const p of BRIDGE_TOOL_PREFIXES) assert.ok(other.every((n) => !n.startsWith(p)));
 });
 
@@ -158,14 +159,14 @@ test('compat service: finds qq-bridge, restricts each new agent by owner, guards
   assert.equal(h.api.ownerOfCwd(h.api.bridge().slangCwd), 'qqb-sandbox');
   assert.equal(h.api.ownerOfCwd('/home/me/dot/x'), 'dot');
   const hers = h.create('s1', '/home/me/dot');
-  assert.deepEqual(hers.restricts, [{ deny: ['bash', 'qq_send', 'phone_zoom', 'mcp__dot-phone__mobile_take_screenshot', 'mcp__dot-vm__browser_navigate', 'mcp__snowluma__send_private_msg', 'mcp__snowluma-host__x', 'mcp__web-search-safe__search'] }]);
+  assert.deepEqual(hers.restricts, [{ deny: ['bash', 'qq_send', 'phone_tap', 'phone_look', 'mcp__dot-vm__browser_navigate', 'mcp__snowluma__send_private_msg', 'mcp__snowluma-host__x', 'mcp__web-search-safe__search'] }]);
   const group = h.create('qqb-g-111-' + 'b'.repeat(32), h.api.bridge().sessionCwd, 'qq-chat-v2');
   assert.ok(group.restricts[0].deny.includes('mcp__dot-vm__browser_navigate') && group.restricts[0].deny.includes('qq_send'));
   assert.equal(group.guards[0]({ name: 'qq_send' }), 'dsh-dot: qq_send is not available in this session (qqb-sandbox)');
   assert.equal(group.guards[0]({ name: 'mcp__snowluma__send_group_msg' }), undefined);
   const owner = h.create('qqb-p-20002-' + 'c'.repeat(32), h.api.bridge().sessionCwd);
   assert.ok(!owner.restricts[0].deny.includes('mcp__dot-vm__browser_navigate') && owner.restricts[0].deny.includes('account'));
-  assert.equal(owner.guards[0]({ name: 'mcp__dot-phone__mobile_take_screenshot' }), undefined);
+  assert.equal(owner.guards[0]({ name: 'phone_look' }), undefined);
   assert.equal(owner.guards[0]({ name: 'account' }), 'dsh-dot: account is not available in this session (qqb-owner)');
   // a tool mounted later (her VM booted): the restriction is recomputed
   h.names.push('mcp__dot-vm__desktop_click');
@@ -234,20 +235,18 @@ test('doctor: same account, owner account, shared groups, missing bot number', (
 test('hiddenFor: a lean conversation of hers sees only her own tools and her QQ actions, whatever else is registered', () => {
   const names = ['hands', 'say', 'qq_send', 'memory', 'recall', 'qq_sticker_keep', 'schedule_create', 'create_goal', 'web_search', 'read', 'write',
     'account', 'bash', 'glob', 'grep', 'subagent', 'workflow', 'todo_write', 'plugin_manager', 'present', 'ask_user_question', 'job_list', 'some_tool_added_later',
-    'mcp__dot-qq__invoke_action', 'mcp__dot-phone__mobile_swipe_on_screen', 'mcp__dot-vm__browser_click', 'phone_type', 'mcp__snowluma__x'];
+    'mcp__dot-qq__invoke_action', 'phone_swipe', 'mcp__dot-vm__browser_click', 'phone_type', 'mcp__snowluma__x'];
   const hidden = hiddenFor('dot-lean', names);
   assert.deepEqual(names.filter((n) => !hidden.includes(n)), ['hands', 'say', 'memory', 'recall', 'qq_sticker_keep', 'schedule_create', 'create_goal', 'read', 'write', 'mcp__dot-qq__invoke_action']);
   assert.ok(hiddenFor('dot', names).length < hidden.length, 'a conversation begun before keeps what its history was written with');
 });
 
-test('hiddenFor: her hands are offered the tools of the device the thing is on, and of her phone only what they use', () => {
-  const P = 'mcp__dot-phone__', V = 'mcp__dot-vm__';
-  const all = ['account', 'ask_her', 'done', 'web_search', 'web_fetch', 'bash', 'job_output', 'job_kill', 'job_list', 'read', 'read_image', 'write', 'edit', 'phone_type', 'phone_zoom',
-    `${P}mobile_click_on_screen_at_coordinates`, `${P}mobile_double_tap_on_screen`, `${P}mobile_batch_commands`, `${P}mobile_list_elements_on_screen`,
-    `${P}mobile_take_screenshot`, `${P}mobile_type_keys`, `${P}mobile_clipboard`, `${P}mobile_login_to_cloud_provider`, `${P}mobile_start_screen_recording`, `${P}mobile_get_device_logs`, `${P}get_more_tools`,
-    `${V}browser_click`, `${V}sandbox_execute_bash`, 'memory', 'hands', 'say'];
+test('hiddenFor: her hands are offered the tools of the device the thing is on, and of her phone its seven tools', () => {
+  const V = 'mcp__dot-vm__';
+  const all = ['account', 'ask_her', 'done', 'web_search', 'web_fetch', 'bash', 'job_output', 'job_kill', 'job_list', 'read', 'read_image', 'write', 'edit', ...PHONE_TOOLS,
+    'mcp__dot-phone__mobile_click_on_screen_at_coordinates', 'phone_zoom', `${V}browser_click`, `${V}sandbox_execute_bash`, 'memory', 'hands', 'say'];
   const seen = (owner) => all.filter((n) => !hiddenFor(owner, all).includes(n));
-  assert.deepEqual(seen('hands:phone'), ['account', 'ask_her', 'done', 'web_search', 'web_fetch', 'phone_type', 'phone_zoom', `${P}mobile_click_on_screen_at_coordinates`, `${P}mobile_double_tap_on_screen`, `${P}mobile_batch_commands`, `${P}mobile_list_elements_on_screen`]);
+  assert.deepEqual(seen('hands:phone'), ['account', 'ask_her', 'done', 'web_search', 'web_fetch', ...PHONE_TOOLS]);
   assert.deepEqual(seen('hands:computer'), ['account', 'ask_her', 'done', 'web_search', 'web_fetch', 'bash', 'job_output', 'job_kill', 'read', 'read_image', `${V}browser_click`, `${V}sandbox_execute_bash`]);
   assert.deepEqual(seen('hands:web'), ['ask_her', 'done', 'web_search', 'web_fetch']);
   // on the machine dsh runs on: the shell and reading, none of her devices and none of her accounts

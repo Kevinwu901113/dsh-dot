@@ -60,8 +60,6 @@ function callLine(tool, input) {
   const a = input && typeof input === 'object' ? input : {};
   const bits = [];
   for (const k of ['packageName', 'text', 'button', 'direction', 'url', 'command', 'x', 'y']) if (a[k] !== undefined && a[k] !== '') bits.push(k === 'x' || k === 'y' ? a[k] : clip(k === 'url' ? noUrls(a[k]) : a[k], 30));
-  const list = batchSteps(a);
-  if (list) bits.push(list.map((s) => String(s?.name ?? s?.tool ?? '').replace(/^mobile_/, '')).join('+'));
   return `${short}(${bits.join(',')})`;
 }
 /** A step of a route: the call without the words typed (they belong to that one time), coordinates as they were. */
@@ -76,12 +74,6 @@ function sameWay(a, b) {
     return x.every((n, j) => Math.abs(Number(n) - Number(y[j])) <= 30);
   });
 }
-/** The steps of a mobile_batch_commands call, or null. */
-const batchSteps = (a) => { const l = a?.steps ?? a?.commands; return Array.isArray(l) ? l : null; };
-/** The app a batch opens, if it does. */
-export const batchLaunch = (a) => (batchSteps(a) ?? []).map((s) => s?.arguments?.packageName ?? s?.args?.packageName ?? s?.packageName).find(Boolean) ?? '';
-/** Failed steps reported inside a batch's text result ("Step 3 (…) failed: …"). */
-export const batchFailures = (text) => [...String(text ?? '').matchAll(/Step \d+[^\n]*?\) failed:([^\n]*)/g)].map((m) => m[1].trim());
 
 /** The reply tool of the reflection: provider-validated JSON. */
 export function howtoTool() {
@@ -266,9 +258,8 @@ export function createHowto({ dir, minSteps = 12, maxChars = 800, keepRuns = 400
       const run = runs.get(sessionId) ?? new Map();
       runs.set(sessionId, run);
       const a = run.get(app) ?? { steps: 0, errors: [], calls: [], route: [], refused: 0 };
-      const batch = batchSteps(input);
-      a.steps += batch ? Math.max(1, batch.length) : 1;
-      const failures = [...(isError ? [error] : []), ...(batch ? batchFailures(error) : [])].filter((e) => e && !isRefusal(e)).map(errorType);
+      a.steps += 1;
+      const failures = (isError ? [error] : []).filter((e) => e && !isRefusal(e)).map(errorType);
       a.errors.push(...failures);
       const refused = isError && !failures.length && isRefusal(error);
       if (refused) a.refused++;

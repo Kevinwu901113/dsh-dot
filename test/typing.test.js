@@ -7,8 +7,8 @@ const dump = (text, { password = false } = {}) => `<?xml version='1.0'?><hierarc
 
 test('typing: installs the keyboard once, sends the text in pieces through it, and says whether it arrived', async () => {
   assert.deepEqual(chunks('鲸鱼娘 贴吧😀x', 3), ['鲸鱼娘', ' 贴吧', '😀x']);
-  assert.deepEqual(itemsFromXml(dump('a &amp; b')).find((i) => i.focused), { words: 'a & b', x: 0, y: 0, focused: true, password: false });
-  assert.deepEqual(itemsFromElements([{ type: 'View', children: [{ type: 'EditText', text: '鲸鱼娘', focused: true, rect: { x: 100, y: 300, width: 400, height: 100 }, children: [] }, { label: '百度一下', rect: { x: 800, y: 300, width: 200, height: 100 } }] }]), [{ words: '鲸鱼娘', x: 300, y: 350, w: 400, h: 100, focused: true, password: false }, { words: '百度一下', x: 900, y: 350, w: 200, h: 100, focused: false, password: false }]);
+  assert.deepEqual(itemsFromXml(dump('a &amp; b')).find((i) => i.focused), { words: 'a & b', x: 0, y: 0, focused: true, password: false, type: 'android.widget.EditText' });
+  assert.deepEqual(itemsFromElements([{ type: 'View', children: [{ type: 'EditText', text: '鲸鱼娘', focused: true, rect: { x: 100, y: 300, width: 400, height: 100 }, children: [] }, { label: '百度一下', rect: { x: 800, y: 300, width: 200, height: 100 } }] }]), [{ words: '鲸鱼娘', x: 300, y: 350, w: 400, h: 100, focused: true, password: false, type: 'EditText' }, { words: '百度一下', x: 900, y: 350, w: 200, h: 100, focused: false, password: false }]);
   const cmds = []; let field = '', installed = 0, hasPkg = false, ime = 'com.google.android.inputmethod.latin/.LatinIME', works = true;
   const shell = async (cmd) => {
     cmds.push(cmd);
@@ -38,6 +38,26 @@ test('typing: a field that cannot be read back (a password) claims nothing', asy
   const shell = async (cmd) => (cmd.startsWith('pm list') ? `package:${KEYBOARD.pkg}` : cmd.startsWith('settings get') ? KEYBOARD.ime : cmd.startsWith('uiautomator') ? dump('••••', { password: true }) : '');
   const r = await createTyping({ shell, install: async () => { throw new Error('not needed'); }, sleep: async () => {} }).type('hunter2');
   assert.deepEqual(r, { typed: 7, verified: null });
+});
+
+test('typing: clear first empties the field through the input method, then types and reads back; clearing alone types nothing', async () => {
+  const cmds = []; let field = '旧的字';
+  const shell = async (cmd) => {
+    cmds.push(cmd);
+    if (cmd.startsWith('pm list')) return `package:${KEYBOARD.pkg}`;
+    if (cmd.startsWith('settings get')) return KEYBOARD.ime;
+    if (cmd === 'am broadcast -a ADB_CLEAR_TEXT') field = '';
+    if (cmd.startsWith('am broadcast -a ADB_INPUT_B64')) field += Buffer.from(cmd.split(' ').pop(), 'base64').toString('utf8');
+    return cmd.startsWith('uiautomator') ? `<hierarchy><node text="${field}" class="android.widget.EditText" focused="true" /></hierarchy>` : '';
+  };
+  const typing = createTyping({ shell, install: async () => {}, sleep: async () => {} });
+  assert.deepEqual(await typing.type('新的', { clear: true }), { typed: 2, verified: true, field: '新的' });
+  assert.ok(cmds.indexOf('am broadcast -a ADB_CLEAR_TEXT') < cmds.findIndex((c) => c.startsWith('am broadcast -a ADB_INPUT_B64')), 'cleared before typing');
+  assert.deepEqual(await typing.type('', { clear: true }), { typed: 0, verified: null, cleared: true });
+  assert.equal(field, '');
+  // the elements reader keeps an empty field to type in, and the states that hold
+  assert.deepEqual(itemsFromElements([{ type: 'android.widget.EditText', rect: { x: 0, y: 0, width: 10, height: 10 } }, { type: 'android.widget.Switch', text: '开', checked: true, enabled: false, rect: { x: 0, y: 0, width: 10, height: 10 } }, { type: 'android.view.View', rect: { x: 0, y: 0, width: 10, height: 10 } }]),
+    [{ words: '', x: 5, y: 5, w: 10, h: 10, focused: false, password: false, type: 'android.widget.EditText' }, { words: '开', x: 5, y: 5, w: 10, h: 10, focused: false, password: false, type: 'android.widget.Switch', checked: true, disabled: true }]);
 });
 
 test('typing: no focused field in the dump (a web page) — the text newly on the screen counts; its absence claims nothing', async () => {

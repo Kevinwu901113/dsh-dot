@@ -39,7 +39,7 @@
 | `dot` | qq-bridge 的 `mcp__snowluma__*`、`mcp__snowluma-host__*`、`mcp__web-search-safe__*`（`compat.hideBridgeTools`）；她的手机和电脑的工具、`bash`、手的 `ask_her` `done` `wait_for`、`qq_send`（设备是手的事） |
 | `dot-lean` | 除了她自己的（`HER_TOOLS`）和她 QQ 的 action 以外的一切 |
 | `hands:<地方>` | 只留 `ask_her` `done` `wait_for`，加上那个地方的：手机——手机的工具（`PHONE_HANDS_TOOLS`）、`account`、查资料；电脑——`mcp__dot-vm__*`、命令行和读文件、`account`、查资料；查资料——查资料；本机——命令行和读文件。其余全藏 |
-| `qqb-sandbox` | dsh-dot 的全部：`memory` `recall` `account` `hands` `qq_send` `qq_sticker_keep` `phone_zoom` `phone_type`、`mcp__dot-phone__*`、`mcp__dot-vm__*`、`mcp__dot-qq__*` |
+| `qqb-sandbox` | dsh-dot 的全部：`memory` `recall` `account` `hands` `qq_send` `qq_sticker_keep`、`phone_*`、`mcp__dot-vm__*`、`mcp__dot-qq__*` |
 | `qqb-owner` | 她自己的：`memory` `recall` `account` `hands` `qq_send` `qq_sticker_keep`、`mcp__dot-qq__*`；手机和电脑给（`compat.ownerDevices`） |
 | `other` | 她自己的那些（`account` 里存着她 App 的密码，不给任何第三方会话）；手机电脑照旧 |
 

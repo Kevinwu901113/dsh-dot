@@ -1,6 +1,6 @@
 // What dot says in its own words to her and to him, and the small readings of a message it rests on: no state, no host.
 // (Taken out of core.js as it was; core.js re-exports these names.)
-import { PHONE_TOOL_PREFIX, PHONE_TYPE_TOOL } from '../tool-prefixes.js';
+import { isOldPhoneTool } from '../tool-prefixes.js';
 import { qqSpoken } from '../qq/qq.js';
 import { typedText } from '../phone/phone.js';
 import { fill, prompt, table } from '../prompts.js';
@@ -90,8 +90,8 @@ export const replyCheckText = ({ hits = [] } = {}) => prompt('dot.reply-check', 
 export function spokenOf(name, args) {
   const q = qqSpoken(name, args);
   if (q) return { via: 'qq', ...q };
-  if (name !== PHONE_TYPE_TOOL && !String(name ?? '').startsWith(PHONE_TOOL_PREFIX)) return null;
-  const text = typedText(name === PHONE_TYPE_TOOL ? name : String(name).slice(PHONE_TOOL_PREFIX.length), args);
+  if (!isOldPhoneTool(name)) return null;
+  const text = typedText(name, args);
   return text ? { via: 'phone', to: '', text } : null;
 }
 /**

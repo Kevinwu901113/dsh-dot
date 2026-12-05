@@ -79,8 +79,22 @@ async function herSystem({ memory = '', ask = false }) {
 export const entries = [
   { id: 'rules', group: 'system', name: '工作方式', note: '她和他之间的几件事：定时任务（先看已有的）、问一次就放下、静默、审批。动手的说明不在这里（在手那边）', files: ['dot.rules'],
     render: () => D.workingRules() },
-  { id: 'phone', group: 'system', name: '手机', note: '手机开着时才有；通知叫醒她那句要 dot 组件在；设了手机号（/phone number）才有那一句；表情包段要 qq 组件在', files: ['phone.device', 'phone.hers', 'phone.device.wake', 'phone.device.no-wake', 'phone.device.number', 'phone.stickers', 'dot.computer.hers'],
-    render: () => variant([['她的对话里（工具在手那边）', deviceText('dot', '13800138000', { tools: false })], ['她对话里电脑那一行', P.prompt('dot.computer.hers')], ['手的会话里', deviceText('dot', '13800138000', { dot: false, qq: false, memory: false, hands: true })], ['设了手机号', deviceText('dot', '13800138000')], ['没设手机号', deviceText('dot')], ['只装手机（没有 dot、qq、memory）', deviceText('dot', '', { dot: false, qq: false, memory: false })]]) },
+  { id: 'phone', group: 'system', name: '手机', note: '手机开着时才有，只在她自己的、不拿手机工具的对话里（工具在手那边）；设了手机号（/phone number）才有那一句；表情包段要 qq 组件在。手怎么用手机不在任何系统提示里，只在工具里（下一条）', files: ['phone.hers', 'phone.device.number', 'phone.stickers', 'dot.computer.hers'],
+    render: () => variant([['她的对话里（工具在手那边）', deviceText('13800138000')], ['她对话里电脑那一行', P.prompt('dot.computer.hers')], ['没设手机号', deviceText()], ['没有 qq 组件', deviceText('', { qq: false })]]) },
+  { id: 'phone-tools', group: 'system', name: '手机的工具（手拿到的）', note: '手机就是这七个工具：说明（.look-tool 等）和工具的返回就是手知道的全部。每个动作回同一个样子：第一行前台 App 和这一步做了什么，屏幕和上一次一样时说「屏幕没有变化」，下面一行一个东西 [号] 类型「字」(x,y)（类型词在 phone.kinds）。号、字在动手前对着新读的屏幕再认一次；认不准就不做，带着现在的屏幕说一句为什么。所有返回的句子在 phone.said（每行 键=句子；lands.* 是给闸看的「这一步落在哪」）',
+    files: ['phone.look-tool', 'phone.tap-tool', 'phone.type-tool', 'phone.swipe-tool', 'phone.key-tool', 'phone.open-tool', 'phone.wait-tool', 'phone.said', 'phone.kinds'],
+    render: async () => {
+      const T = await import('../src/phone/tools.js');
+      const screens = [
+        [{ words: '返回', x: 60, y: 150, w: 100, h: 100, type: 'android.widget.ImageButton' }, { words: '张三', x: 540, y: 150 }, { words: '在吗', x: 300, y: 600 }, { words: '', x: 480, y: 2250, w: 700, h: 120, type: 'android.widget.EditText', focused: true }, { words: '发送', x: 980, y: 2250, w: 160, h: 100, type: 'android.widget.Button' }],
+        [{ words: '返回', x: 60, y: 150, w: 100, h: 100, type: 'android.widget.ImageButton' }, { words: '张三', x: 540, y: 150 }, { words: '在吗', x: 300, y: 600 }, { words: '在的', x: 780, y: 760 }, { words: '', x: 480, y: 2250, w: 700, h: 120, type: 'android.widget.EditText', focused: true }, { words: '发送', x: 980, y: 2250, w: 160, h: 100, type: 'android.widget.Button' }],
+      ];
+      let at = 0, t = 0;
+      const backend = { read: async () => ({ items: screens[at], app: { pkg: 'com.tencent.mm', name: '微信' } }), size: async () => ({ width: 1080, height: 2400 }), apps: async () => [{ pkg: 'com.tencent.mm', name: '微信' }, { pkg: 'com.xingin.xhs', name: '小红书' }], tap: async () => { at = 1; }, type: async (text) => ({ typed: text.length, verified: true, field: text }) };
+      const tools = T.createPhoneTools({ backend, sleep: async (ms) => { t += ms; }, now: () => t });
+      const look = await tools.run('phone_look', {}), tap = await tools.run('phone_tap', { target: 5 }), again = await tools.run('phone_tap', { target: [1000, 1500] }), gone = await tools.run('phone_tap', { target: '张四' }), open = await tools.run('phone_open', { app: '抖音' });
+      return variant([...T.toolDefs().map((d) => [`${d.name} 说明`, d.description]), ['phone_look', look.text], ['phone_tap（点 5）', tap.text], ['phone_tap（点在没东西的地方）', again.text], ['phone_tap（字不在屏幕上）', gone.text], ['phone_open（没装的 App）', open.text], ['phone_tap 给闸看的一行', await tools.lands('phone_tap', { target: '发送' })]]);
+    } },
   { id: 'howto', group: 'system', name: '手艺簿（手到一个地方时给）', note: '她的手做一件事时，每一步按地方（某个 App、手机本身、电脑）记下；一件事结束，按地方各记一行（步数、错、这件事的结果、用时、花费，<home>/her/howto/_log.jsonl）。一件事里第一次到某个地方（手机上第一次操作时先给手机本身的），那里以前记下的经验和各件事做得怎样跟着工具结果给手（.given；还没有经验时 .no-notes）。整理经验的那次调用在「独立模型调用」里', files: ['dot.howto.given'],
     render: () => P.prompt('dot.howto.given', { app: '小黑盒', recent: '「搜游戏」做成 3/4 次，步数 23→14→9；11-08 12 步、没做成', notes: '## 教训\n- 详情页点图片会跳到旁边的商品，要点标题\n## 捷径\n- 搜游戏（在首页时）：点右上角搜索 → 输入 {游戏名} → 回车 → 点第一个结果（可一次做完）' }) },
 
@@ -166,9 +180,9 @@ export const entries = [
   { id: 'trunk-host', group: 'wake', name: '新主干：宿主自己送进她会话的消息', note: '宿主会绕过入口直接往她的会话里放消息：到点的提醒、她的任务在别处被改的通知（dsh-schedule）、手结束的通知（dsh-subagent）、他在 dsh 界面里直接打的字。新主干在每一步开始前（agent/pre-step）把它们换成和别的消息一样的信封：第一行时间和「系统（这不是谁发来的消息）」（他打的字是 .typed，下一行 [他]：），下面只有事实。消息的 id 和来源不变，只换内容。读不出来的，照原文给她并说明。这之后 send 不写 to 就发给他',
     files: ['dot.trunk.reminder', 'dot.trunk.reminder.raw', 'dot.trunk.reminder.change', 'dot.trunk.reminder.how', 'dot.trunk.reminder.change.raw', 'dot.trunk.result', 'dot.trunk.result.how', 'dot.trunk.result.none', 'dot.trunk.result.omitted', 'dot.trunk.result.raw', 'dot.trunk.typed'],
     render: async () => { const C = await import('../src/trunk/clock.js'); const T = await import('../src/trunk/text.js'); const Ch = await import('../src/trunk/channel.js'); const at = Date.parse('2026-12-05T14:30:00+08:00'); const env = (e) => T.envelope({ at, ...e }); const r = (p) => ['[SCHEDULE REMINDER]', 'This is a scheduled message from the user', 'schedule_id_json: "t1"', 'occurrence_at: 2026-12-05T06:30:00.000Z', `reminder_prompt_json: ${JSON.stringify(p)}`].join('\n'); const m = (text) => ({ content: [{ type: 'text', text }] }); return variant([['一条提醒到点', env(C.scheduleEvent(m(r('问他面试怎么样'))))], ['同时到点的几条', env(C.scheduleEvent(m(['[SCHEDULE REMINDER BATCH]', 'This is a scheduled message from the user', `reminders_json: ${JSON.stringify([{ reminder_prompt: '喝水' }, { reminder_prompt: '看天气' }])}`].join('\n'))))], ['读不出来的提醒', env(C.scheduleEvent(m('[SCHEDULE REMINDER]\nreminder_prompt_json: {坏的')))], ['她的提醒在别处被改了', env(C.scheduleEvent(m('[SCHEDULE CHANGE]\nchange: updated\nschedule_id_json: "t1"\nschedule_title_json: "问面试"')))], ['手办完了', env({ kind: 'result', text: P.prompt('dot.trunk.result', { how: '办完了', where: '（手机）', said: '东莞明天多云，12 到 19 度' }) })], ['手被叫停了', env({ kind: 'result', text: P.prompt('dot.trunk.result', { how: '被叫停了', where: '（查资料）', said: '查到一半' }) })], ['他在 dsh 里直接打字', env(Ch.typedEvent(m('在吗')))], ['手的通知没认出来', env({ kind: 'result', text: P.prompt('dot.trunk.result.raw', { how: '办完了', where: '（手机）', raw: 'Background subagent agent-1 finished.\nIts last words were:\n…' }) })]]); } },
-  { id: 'trunk-hands', group: 'wake', name: '新主干：交给手、手被拦下', note: '新主干里她的手是宿主原生的子代理（hand 工具，按地方选预设），办完宿主送回一条通知。一个地方同时只办一件，再交被拒时她看到 .hand.busy。手的某一步碰到闸（dot/gates.js 四档）就被拒，拒绝的原因手看得到（.gate.forbid / .gate.him / .gate.ask，批量要拆开的仍是 dot.gates.refuse），手停下把问题写在最后的话里交回；闸不记任何状态',
-    files: ['dot.trunk.hand.busy', 'dot.trunk.hand.note', 'dot.trunk.gate.money', 'dot.trunk.gate.redo', 'dot.trunk.gate.forbid', 'dot.trunk.gate.him', 'dot.trunk.gate.ask'],
-    render: () => variant([['同一个地方再交一件', P.prompt('dot.trunk.hand.busy', { place: '手机' })], ['钱的事', P.prompt('dot.trunk.gate.forbid', { what: '打开支付宝' })], ['要他本人来', P.prompt('dot.trunk.gate.him', { what: '验证码' })], ['要先问过他', P.prompt('dot.trunk.gate.ask', { what: '在手机上装 App' })]]) },
+  { id: 'trunk-hands', group: 'wake', name: '新主干：交给手、手被拦下', note: '新主干里她的手是宿主原生的子代理（hand 工具，按地方选预设），办完宿主送回一条通知。一个地方同时只办一件，再交被拒时她看到 .hand.busy。手的某一步碰到闸就被拒，拒绝的原因手看得到：手机上只拦钱（.gate.money，what 是工具包说的「这一步落在哪」），电脑上仍是 dot/gates.js 四档（.gate.forbid / .gate.him / .gate.ask），手停下把问题写在最后的话里交回；闸不记任何状态',
+    files: ['dot.trunk.hand.busy', 'dot.trunk.hand.note', 'dot.trunk.gate.money', 'dot.trunk.gate.forbid', 'dot.trunk.gate.him', 'dot.trunk.gate.ask'],
+    render: () => variant([['同一个地方再交一件', P.prompt('dot.trunk.hand.busy', { place: '手机' })], ['手机上碰到钱', P.prompt('dot.trunk.gate.money', { what: '在 支付宝（com.eg.android.AlipayGphone）里点 [7] 按钮「确认支付」(540,2100)' })], ['电脑上：钱的事', P.prompt('dot.trunk.gate.forbid', { what: '打开支付宝' })], ['要他本人来', P.prompt('dot.trunk.gate.him', { what: '验证码' })], ['要先问过他', P.prompt('dot.trunk.gate.ask', { what: '在手机上装 App' })]]) },
   { id: 'setup', group: 'system', name: '手机/电脑还在装', note: '只在第一次安装、开机还没好时带着（装好就消失）；装好那一刻用 dot.setup-done 叫她自己说一声', files: ['dot.setup', 'dot.setup-done'], render: () => `${D.setupText({ state: 'downloading', progress: { text: '下载系统镜像 820/1450 MB，约 6 分钟' } }, { state: 'starting', stage: 'downloading' })}\n\n${P.prompt('dot.setup-done', { device: '手机' })}` },
 ];
 const entryOf = (id) => entries.find((e) => e.files.includes(id));
@@ -193,7 +207,7 @@ export async function full() {
   const parts = [
     ['人设（Canon）', I.renderCanon(readCanon() ?? CANON)],
     ['工作方式', D.workingRules()],
-    ['手机、电脑', [deviceText('dot', '', { tools: false }), P.prompt('dot.computer.hers')].join('\n')],
+    ['手机、电脑', [deviceText(), P.prompt('dot.computer.hers')].join('\n')],
     ['电脑上的 QQ', Q.channelText({ qq: '123456789', owner: '987654321', groupPolicy: 'score', stickers: STICKERS })],
     ['—— 以下在对话历史之后 ——', ''],
     ['现在几点', D.nowText(Date.now(), Date.now() - (3 * 60 + 12) * 6e4)],

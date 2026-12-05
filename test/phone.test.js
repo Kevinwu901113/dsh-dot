@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
-import { apply, resolveDownloads, avdConfig, hostTarget, phoneGate, blankPng, screencapRetry, decodePng, encodePng, zoomPng, typedText, typesText } from '../src/phone/phone.js';
+import { apply, resolveDownloads, avdConfig, hostTarget, blankPng, screencapRetry, decodePng, encodePng, zoomPng, typedText, typesText } from '../src/phone/phone.js';
 import { deflateSync } from 'node:zlib';
 
 const REPO_XML = `
@@ -83,15 +83,6 @@ test('avdConfig and hostTarget', () => {
   assert.deepEqual(hostTarget('win32', 'x64'), { osTag: 'windows', abi: 'x86_64' });
 });
 
-test('phoneGate: installs and sensitive typing ask; looking does not', () => {
-  const cfg = { askTools: ['mobile_install_app', 'mobile_uninstall_app'], sensitivePatterns: ['密码', 'pay'] };
-  assert.equal(phoneGate({ name: 'mcp__dot-phone__mobile_take_screenshot' }, cfg), null);
-  assert.match(phoneGate({ name: 'mcp__dot-phone__mobile_install_app', input: {} }, cfg), /mobile_install_app/);
-  assert.match(phoneGate({ name: 'mcp__dot-phone__mobile_type_keys', input: { text: '我的密码是' } }, cfg), /sensitive/);
-  assert.equal(phoneGate({ name: 'mcp__dot-phone__mobile_type_keys', input: { text: '你好' } }, cfg), null);
-  assert.equal(phoneGate({ name: 'mcp__dot-vm__browser_click' }, cfg), null);
-});
-
 function harness({ installed = true, license = true, bootAfter = 1, running = false, foreign = false, files = {}, config = {} } = {}) {
   const state = { running, foreign };
   const dsh = mkdtempSync(join(tmpdir(), 'dsh-'));
@@ -108,6 +99,15 @@ function harness({ installed = true, license = true, bootAfter = 1, running = fa
   let polls = 0;
   const run = async (file, args) => {
     execs.push([file.split('/').slice(-1)[0], ...args]);
+    // mobilecli (the binary mobile-mcp ships): the screen, the app in front, the apps; every action answers ok
+    if (/mobilecli/.test(file)) {
+      if (args[0] === 'dump') return { stdout: JSON.stringify({ status: 'ok', data: { elements: state.screen ?? [] } }) };
+      if (args[0] === 'apps' && args[1] === 'foreground') return { stdout: JSON.stringify({ status: 'ok', data: { packageName: 'com.tencent.mm', appName: '微信' } }) };
+      if (args[0] === 'apps' && args[1] === 'list') return { stdout: JSON.stringify({ status: 'ok', data: [{ packageName: 'com.tencent.mm', appName: '微信' }] }) };
+      if (args[0] === 'screenshot') return { stdout: Buffer.from('jpeg') };
+      return { stdout: '{"status":"ok"}' };
+    }
+    if (args.includes('wm size')) return { stdout: 'Physical size: 1080x2400\n' };
     if (args[0] === 'devices') return { stdout: `List of devices attached\n${state.running || state.foreign ? 'emulator-5554\tdevice\n' : ''}` };
     if (args.includes('emu') && args.includes('avd') && args.includes('name')) { if (state.running && args.includes('emulator-5554')) return { stdout: 'dot\r\nOK\r\n' }; throw new Error('connection refused'); }
     if (args.includes('emu') && args.includes('kill')) { state.running = false; return { stdout: '' }; }
@@ -151,7 +151,7 @@ test('an attached emulator that stops answering adb (QEMU crash) is noticed and 
   h.stop();
 });
 
-test('phone: installed SDK → AVD written, emulator spawned, booted, settled, MCP mounted; section and /phone reflect it', async () => {
+test('phone: installed SDK → AVD written, emulator spawned, booted, settled, its seven tools there (no MCP server); section and /phone reflect it', async () => {
   const h = harness();
   assert.ok(await until(() => h.ctx.dshPhone.isReady), 'ready');
   assert.ok(existsSync(join(h.home, 'avd', 'dot.avd', 'config.ini')));
@@ -171,13 +171,10 @@ test('phone: installed SDK → AVD written, emulator spawned, booted, settled, M
     assert.ok(swap > 0, 'swapped live through the emulator console');
     assert.equal(h.execs[swap - 1].join(' '), 'adb -s emulator-5554 emu virtualscene-image wall', 'the poster is cleared right before each new picture'); }
   assert.ok(h.execs.some((e) => e.some((a) => String(a).includes('stayon'))), 'screen kept on');
-  assert.equal(h.plugins.length, 1);
-  assert.equal(h.plugins[0].c.serverName, 'dot-phone');
-  assert.equal(h.plugins[0].c.transport, 'stdio');
-  assert.match(h.plugins[0].c.args[0], /mcp-entry\.cjs$/, 'started through the wrapper that hides console windows on Windows');
-  assert.match(h.plugins[0].c.env.DSH_DOT_MOBILE_MCP_ENTRY, /mobile-mcp/);
+  assert.equal(h.plugins.length, 0, 'no MCP server: the tools are the plugin\'s own');
+  assert.deepEqual(h.tools.map((t) => t.name).filter((n) => n.startsWith('phone_')), ['phone_look', 'phone_tap', 'phone_type', 'phone_swipe', 'phone_key', 'phone_open', 'phone_wait']);
   assert.ok(h.spawned[0].args.includes('-no-window'), 'headless by default: she is watched on the dot page');
-  assert.match(h.sections[0].text(), /设备 dot，/, 'the id mobile-mcp takes (the AVD), not the adb serial');
+  assert.equal(h.sections[0].text(), '', 'a session that holds the tools learns the phone from them alone');
   const out = await h.cmd().handler({ rawInput: '' });
   assert.match(out.text, /phone: ready/);
   assert.match(out.text, /live view: http:\/\/127\.0\.0\.1:3080\/dsh-dot\/phone\//, 'the live view lives on dsh\'s own web server');
@@ -229,7 +226,6 @@ test('phone: another emulator on the port (MuMu and the like) is never attached;
   assert.equal(h.ctx.dshPhone.serial, 'emulator-5556');
   assert.equal(h.ctx.dshPhone.status().serial, 'emulator-5556');
   assert.ok(!h.execs.some((e) => e.includes('emulator-5554') && e.includes('shell')), 'nothing run on the other emulator');
-  assert.equal(h.plugins[0].c.env.ANDROID_SERIAL, 'emulator-5556');
   h.stop();
 });
 
@@ -253,13 +249,6 @@ test('phone: nothing installed and no license → needs-license; /phone accept r
   assert.ok(await until(() => h.ctx.dshPhone.state === 'error'), 'download attempted (fails offline in tests)');
   assert.match(h.ctx.dshPhone.error, /no network/);
   assert.equal(JSON.parse(readFileSync(join(process.env.DSH_HOME, 'dsh-phone.json'), 'utf8')).acceptLicense, true);
-  h.stop();
-});
-
-test('phone gate asks through tools/pre-execute', async () => {
-  const h = harness();
-  assert.equal((await h.gate('mcp__dot-phone__mobile_install_app', {})).kind, 'ask');
-  assert.equal((await h.gate('mcp__dot-phone__mobile_swipe_on_screen', {})).via, 'next');
   h.stop();
 });
 
@@ -502,12 +491,14 @@ test('phone storage: 16 GB by default, chosen before the phone exists, fixed aft
 
 test('phone number: /phone number persists and wins over dsh-dot.json; the device section says it, or not', async () => {
   const h = harness();
+  const get0 = h.ctx.get;
+  h.ctx.get = (n) => (n === 'dshDotCompat' ? { ownerOf: () => 'dot', hiddenFor: () => ['phone_tap'] } : get0(n)); // her conversation: her hands hold the tools
   assert.ok(await until(() => h.ctx.dshPhone.isReady), 'ready');
   assert.doesNotMatch(h.sections[0].text(), /你的手机号/, 'no number, no sentence');
   assert.match((await h.cmd().handler({ rawInput: '' })).text, /number: \(none: \/phone number <digits>\) · accounts: 0 app\(s\)/);
   assert.match((await h.cmd().handler({ rawInput: 'number 138 0013-8000' })).text, /number set to 13800138000/);
   assert.equal(JSON.parse(readFileSync(join(process.env.DSH_HOME, 'dsh-phone.json'), 'utf8')).number, '13800138000');
-  assert.match(h.sections[0].text(), /\n你的手机号是 13800138000：注册默认用它；已有账号按 account get 的记录登录，验证码会发到用户那里——点了发送就停下来问他要。\n账号密码不要自己编/);
+  assert.match(h.sections[0].text(), /\n你的手机号是 13800138000：注册默认用它；已有账号按 account get 的记录登录，验证码会发到用户那里——点了发送就停下来问他要。\n账号密码不用你记/);
   assert.match((await h.cmd().handler({ rawInput: 'number abc' })).text, /digits only/);
   assert.equal(h.ctx.dshPhone.number(), '13800138000', 'a bad number changes nothing');
   assert.match((await h.cmd().handler({ rawInput: 'number -' })).text, /number cleared/);
@@ -567,58 +558,58 @@ test('zoomPng: crops screen px (clamped), enlarges ≤ 3× (bilinear), encodes a
   assert.equal(blankPng(encodePng({ width: 3, height: 2, bpp: 3, pixels: Buffer.alloc(18, 255) })), true);
 });
 
-test('phone_zoom tool: a part of the screen, enlarged, through the attachment store; says why when it cannot', async () => {
+test('phone tools through mobilecli and adb: the screen read by `dump ui` and the app in front, a tap by number at the element\'s centre on her device, a picture through the attachment store; each call says what it lands on', async () => {
+  const { lands } = await import('../src/lands.js');
   const h = harness();
   assert.ok(await until(() => h.ctx.dshPhone.isReady), 'ready');
-  const tool = h.tools.find((t) => t.name === 'phone_zoom');
-  assert.ok(tool, 'registered');
-  assert.equal(tool.parameters.properties.scale.maximum, 3);
-  h.ctx.dshPhone.screenshot = async () => png(8, 6, (x) => (x < 4 ? [0, 0, 255, 255] : [255, 255, 255, 255]));
-  const none = await tool.execute({ x: 0, y: 0, w: 4, h: 4 });
-  assert.match(tool.output.render({}, none)[0].text, /^没放大成：没有附件仓库/);
-  const saved = [];
-  const get0 = h.ctx.get;
-  h.ctx.get = (n) => (n === 'attachments' ? { saveImages: async (inputs) => { saved.push(...inputs); return inputs.map(() => ({ id: 'att-1', mediaType: 'image/png' })); } } : get0(n));
-  const v = await tool.execute({ x: 0, y: 0, w: 4, h: 4, scale: 2 });
-  assert.equal(saved.length, 1); assert.equal(saved[0].mediaType, 'image/png');
-  assert.deepEqual([decodePng(Buffer.from(saved[0].data)).width, decodePng(Buffer.from(saved[0].data)).height], [8, 8]);
-  assert.deepEqual(tool.output.render({}, v), [{ type: 'text', text: '屏幕 (0, 0) 起 4×4，放大 2 倍：' }, { type: 'image', attachment: { id: 'att-1', mediaType: 'image/png' } }]);
-  assert.equal(JSON.stringify(v).includes('"png"'), false, 'the bytes are not in the value');
-  assert.match(readFileSync(join(process.env.DSH_HOME, 'dsh-phone-audit.jsonl'), 'utf8'), /"kind":"phone-zoom"/);
-  assert.match(h.sections[0].text(), /用 phone_zoom 看那一块，不用去电脑里裁图/);
+  h.state.screen = [{ type: 'FrameLayout', rect: { x: 0, y: 0, width: 1080, height: 2400 }, children: [{ type: 'android.widget.Button', text: '发送', rect: { x: 900, y: 2200, width: 160, height: 100 } }, { type: 'android.widget.EditText', text: '', focused: true, rect: { x: 100, y: 2190, width: 700, height: 120 } }] }];
+  const tool = (n) => h.tools.find((t) => t.name === n);
+  const text = async (n, args) => tool(n).output.render({}, await tool(n).execute(args)).map((c) => c.text ?? c.type).join('\n');
+  assert.equal(await text('phone_look', {}), '微信（com.tencent.mm）\n[1] 输入框「」(450,2250) ←光标\n[2] 按钮「发送」(980,2250)');
+  assert.ok(h.execs.some((e) => e[0].includes('mobilecli') && e.join(' ').endsWith('dump ui --device dot')), 'mobilecli names her phone by its AVD');
+  assert.equal(await lands('phone_tap', { target: 2 }), '在 微信（com.tencent.mm） 里点 [2] 按钮「发送」(980,2250)');
+  assert.match(await text('phone_tap', { target: 2 }), /^微信（com\.tencent\.mm） 点了 \[2\] 按钮「发送」\(980,2250\)\n屏幕没有变化。/);
+  assert.ok(h.execs.some((e) => e.join(' ').endsWith('io tap 980,2250 --device dot')));
+  await tool('phone_key').execute({ key: 'back' });
+  assert.ok(h.execs.some((e) => e.join(' ').endsWith('io button BACK --device dot')));
+  // a picture: through the attachment store, or said that it cannot go
+  assert.match(await text('phone_look', { image: true }), /整屏的截图在下面。\n（图传不过去：没有附件仓库）$/);
+  const saved = [], get0 = h.ctx.get;
+  h.ctx.get = (n) => (n === 'attachments' ? { saveImages: async (inputs) => { saved.push(...inputs); return inputs.map(() => ({ id: 'att-1', mediaType: 'image/jpeg' })); } } : get0(n));
+  const v = await tool('phone_look').execute({ image: true });
+  assert.equal(saved[0].mediaType, 'image/jpeg');
+  assert.deepEqual(tool('phone_look').output.render({}, v).at(-1), { type: 'image', attachment: { id: 'att-1', mediaType: 'image/jpeg' } });
+  assert.equal(JSON.stringify(v).includes('"data"'), false, 'the bytes are not in the value');
+  assert.match(readFileSync(join(process.env.DSH_HOME, 'dsh-phone-audit.jsonl'), 'utf8'), /"kind":"phone-tool","tool":"phone_tap"/);
   h.stop();
+  assert.equal(await lands('phone_tap', { target: 2 }), null, 'gone with the phone');
 });
 
 test('phone: no lease of its own — who may drive it is dsh-dot\'s one lock a place; two sessions\' calls both go on here', async () => {
   const h = harness({ config: { leaseWaitMs: 300, leaseIdleMs: 700 } }); // keys of the old lease, as an older settings file still has them: read by nothing
-  const T = 'mcp__dot-phone__mobile_click_on_screen_at_coordinates';
-  assert.equal((await h.gate(T, {}, 'errand')).via, 'next');
-  assert.equal((await h.gate('mcp__dot-phone__mobile_take_screenshot', {}, 'interlude')).via, 'next', 'not held here, not waited for');
+  assert.equal((await h.gate('phone_tap', {}, 'errand')).via, 'next');
+  assert.equal((await h.gate('phone_look', {}, 'interlude')).via, 'next', 'not held here, not waited for');
   assert.equal(h.ctx.dshPhone.lease, undefined);
   assert.equal(h.ctx.dshPhone.setPriority, undefined);
   h.stop();
 });
 
-test('phone: typedText — what a call types, alone or in a batch', () => {
-  assert.equal(typedText('mobile_type_keys', { text: '你好' }), '你好');
-  assert.equal(typedText('mobile_batch_commands', { steps: [{ name: 'mobile_click_on_screen_at_coordinates', arguments: { x: 1, y: 2 } }, { name: 'mobile_type_keys', arguments: { text: '第一句' } }, { name: 'mobile_type_keys', arguments: { text: '第二句' } }] }), '第一句\n第二句');
-  assert.equal(typedText('mobile_press_button', { button: 'ENTER' }), '');
-  assert.ok(typesText('mobile_press_button', { button: 'ENTER' }));
+test('phone: typedText — what a call types; typesText — typing or Enter', () => {
+  assert.equal(typedText('phone_type', { text: '你好' }), '你好');
+  assert.equal(typedText('phone_key', { key: 'enter' }), '');
+  assert.ok(typesText('phone_key', { key: 'enter' }) && typesText('phone_type', { text: 'x' }) && !typesText('phone_tap', { target: 1 }));
 });
 
-test('phone: the device section — everyone with the phone gets it, her parts (wake, stickers, memory) only in her sessions, a qq-bridge sandbox nothing', async () => {
+test('phone: the device section — only her conversation, which does not hold the tools, gets it (what the phone is to her); whoever holds the tools gets nothing', async () => {
   const h = harness({ running: true });
   const owners = { s1: 'dot', s2: 'other', s3: 'qqb-sandbox', s4: 'qqb-owner' };
   const get = h.ctx.get;
-  h.ctx.get = (n) => ({ dshDotCompat: { ownerOf: (c) => owners[c.agent.session.id] }, dshDot: {}, dshQq: {}, dotMemory: {} }[n] ?? get(n));
+  h.ctx.get = (n) => ({ dshDotCompat: { ownerOf: (c) => owners[c.agent.session.id], hiddenFor: (o) => (o === 'dot' ? ['phone_tap'] : []) }, dshDot: {}, dshQq: {}, dotMemory: {} }[n] ?? get(n));
   assert.ok(await until(() => h.ctx.dshPhone.isReady), 'attached and ready');
   const text = (id) => h.sections[0].text({ agent: { session: { id, header: { cwd: '/x' } } } });
-  assert.match(text('s1'), /表情包|sticker/, 'hers: the sticker album');
-  assert.match(text('s2'), /设备 dot，/, 'another plugin\'s session: the phone itself');
-  assert.doesNotMatch(text('s2'), /表情包|sticker/, 'but not her album');
-  assert.match(text('s4'), /设备 dot，/);
-  assert.doesNotMatch(text('s4'), /表情包|sticker/);
-  assert.equal(text('s3'), '', 'a qq-bridge sandbox session does not see the phone');
+  assert.match(text('s1'), /^你有一部自己的手机（Android）[\s\S]*表情包/, 'hers: what it is to her, and the sticker album');
+  assert.doesNotMatch(text('s1'), /phone_|mobile_|mcp__/);
+  for (const id of ['s2', 's3', 's4']) assert.equal(text(id), '', id);
   h.stop();
 });
 
@@ -630,8 +621,8 @@ test('phone power: off shuts her phone down, refuses her phone tools and nothing
   assert.equal(h.ctx.dshPhone.status().state, 'off');
   assert.ok(h.execs.some((e) => e.includes('emu') && e.includes('kill')), 'the emulator was asked to shut down');
   assert.equal(JSON.parse(readFileSync(join(process.env.DSH_HOME, 'dsh-dot.json'), 'utf8')).phone.power, false, 'written to the settings file');
-  const r = await h.gate('mcp__dot-phone__mobile_take_screenshot', {});
-  assert.equal(r.kind, 'deny'); assert.match(r.reason, /手机关着/);
+  const r = await h.tools.find((t) => t.name === 'phone_look').execute({});
+  assert.equal(r.error, true); assert.match(r.text, /^手机关着/);
   const n = h.spawned.length;
   await new Promise((r2) => setTimeout(r2, 80)); // restartDelayMs 10, aliveEveryMs 20: nothing brings it back
   assert.equal(h.spawned.length, n, 'not relaunched while off');
@@ -652,24 +643,3 @@ test('phone power: switched off in dsh-dot.json → not booted at start; /phone 
   h.stop();
 });
 
-test('mcp-entry: every process starter hides its window by default; a caller\'s own choice stays', async () => {
-  const { hideChildWindows } = (await import('node:module')).createRequire(import.meta.url)('../src/phone/mcp-entry.cjs');
-  const seen = [];
-  const rec = (name) => (...args) => { seen.push([name, ...args]); };
-  const cp = hideChildWindows({ spawn: rec('spawn'), execFileSync: rec('execFileSync'), execFile: rec('execFile'), exec: rec('exec') });
-  const cb = () => {};
-  cp.execFileSync('adb', ['devices']);
-  cp.execFileSync('adb', ['shell'], { timeout: 5 });
-  cp.execFile('adb', ['x'], cb);
-  cp.exec('adb x', cb);
-  cp.spawn('adb');
-  cp.spawn('adb', [], { windowsHide: false });
-  assert.deepEqual(seen, [
-    ['execFileSync', 'adb', ['devices'], { windowsHide: true }],
-    ['execFileSync', 'adb', ['shell'], { windowsHide: true, timeout: 5 }],
-    ['execFile', 'adb', ['x'], { windowsHide: true }, cb],
-    ['exec', 'adb x', { windowsHide: true }, cb],
-    ['spawn', 'adb', { windowsHide: true }],
-    ['spawn', 'adb', [], { windowsHide: false }],
-  ]);
-});

@@ -1,18 +1,17 @@
 // dsh-dot/phone: the character's own phone — an Android emulator this plugin installs, boots and
-// keeps alive, exposed to the model as mcp__dot-phone__* (mobile-mcp over adb). Nothing to install by
-// hand: on first start the plugin fetches the emulator, platform-tools and one system image from
-// Google's repository (after the SDK license is accepted), writes the AVD itself (no Java, no
-// sdkmanager), boots it, and mounts the MCP server once the phone answers. She runs headless and is
+// keeps alive, given to the model as seven tools (phone_look, phone_tap … — tools.js) over mobilecli, the
+// binary mobile-mcp ships, and adb. Nothing to install by hand: on first start the plugin fetches the
+// emulator, platform-tools and one system image from Google's repository (after the SDK license is
+// accepted), writes the AVD itself (no Java, no sdkmanager) and boots it. She runs headless and is
 // watched (and operated by hand) on dsh's own pages; state (apps, logins) lives in the AVD's data partition and survives dsh restarts.
-import { deny } from '../refusals.js';
-import { PHONE_SERVER, PHONE_TOOL_PREFIX, PHONE_TYPE_TOOL, PHONE_ZOOM_TOOL } from '../tool-prefixes.js';
-import { KEYBOARD, createTyping, dumpUi, itemsFromElements, screenLines } from './typing.js';
-import { createUserMessage } from '@deepseek-ai/dsh-llm';
+import { PHONE_TOOLS, PHONE_TYPE_TOOL } from '../tool-prefixes.js';
+import { KEYBOARD, createTyping, dumpUi, itemsFromElements } from './typing.js';
+import { createPhoneTools, toolDefs } from './tools.js';
+import { registerLands } from '../lands.js';
 import { spawn, execFile } from 'node:child_process';
 import { chmodSync, closeSync, readdirSync, createWriteStream, existsSync, openSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
 import { platform, arch as osArch } from 'node:os';
 import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
@@ -77,13 +76,6 @@ export const defaults = {
   notifyApps: [],           // [] = every app she installs, now or later, until muted
   notifyMuted: [],          // packages whose notifications never wake her (also /phone notify mute <pkg>, persisted)
   notifyCatchUpMs: 12 * 3600_000, // at start, notifications that arrived while dsh was down (no older than this) still wake her
-  screenAfter: true,        // after a tap, swipe, launch, typing: what is on the screen now comes with the result
-  screenAfterMs: 700,       // how long the screen is given to settle before it is read
-  mcp: true,                // mount mobile-mcp as mcp__dot-phone__*
-  toolCallTimeoutMs: 60_000,
-  // Gate: phone tools that are asked for approval (dsh-computer-style), and typed text that is.
-  askTools: ['mobile_install_app', 'mobile_uninstall_app'],
-  sensitivePatterns: ['password', '密码', '支付', '付款', 'pay', '转账', '验证码', 'otp', 'credit card', '银行卡'],
 };
 
 const REPO = 'https://dl.google.com/android/repository';
@@ -193,30 +185,10 @@ export function avdConfig({ avd, api, tag, abi, device, ramMb, dataGb }) {
   return `${Object.entries(lines).map(([k, v]) => `${k}=${v}`).join('\n')}\n`;
 }
 
-/** Approval decision for a phone tool call (null = allow). */
-export function phoneGate(exec, cfg) {
-  if (!exec.name.startsWith(PHONE_TOOL_PREFIX)) return null;
-  const tool = exec.name.slice(PHONE_TOOL_PREFIX.length);
-  if (cfg.askTools.includes(tool)) return `dsh-dot/phone: ${tool}`;
-  if (tool === 'mobile_type_keys') {
-    const text = JSON.stringify(exec.input ?? exec.args ?? exec.arguments ?? {});
-    if (cfg.sensitivePatterns.some((p) => new RegExp(p, 'i').test(text))) return 'dsh-dot/phone: typing something that looks sensitive';
-  }
-  return null;
-}
-
-/** A phone call that would type or send in the foreground app: typing, Enter (alone or in a batch). */
-export const typesText = (tool, input) => tool === 'mobile_type_keys' || tool === PHONE_TYPE_TOOL || (['mobile_press_button', 'mobile_batch_commands'].includes(tool) && /ENTER|type_keys/i.test(JSON.stringify(input ?? '')));
-/** The text a phone call types (mobile_type_keys, alone or as steps of a batch), '' when it types none. */
-export function typedText(tool, input) {
-  const a = input && typeof input === 'object' ? input : {};
-  if (tool === 'mobile_type_keys' || tool === PHONE_TYPE_TOOL) return String(a.text ?? '');
-  if (tool !== 'mobile_batch_commands') return '';
-  const steps = Array.isArray(a.steps) ? a.steps : Array.isArray(a.commands) ? a.commands : [];
-  return steps.filter((st) => /type_keys$/.test(String(st?.name ?? st?.tool ?? ''))).map((st) => String((st.arguments ?? st.args ?? st)?.text ?? '')).filter(Boolean).join('\n');
-}
-
-
+/** A phone call that would type or send in the foreground app: typing, Enter. */
+export const typesText = (tool, input) => tool === PHONE_TYPE_TOOL || (tool === 'phone_key' && input?.key === 'enter');
+/** The text a phone call types, '' when it types none. */
+export const typedText = (tool, input) => (tool === PHONE_TYPE_TOOL ? String(input?.text ?? '') : '');
 
 function withFileLog(logger) {
   const file = join(dshHome(), 'dsh-phone.log');
@@ -364,23 +336,12 @@ export async function screencapRetry(grab, { waitMs = 400, wait = sleep } = {}) 
   return grab();
 }
 
-/** Her system-prompt section about the phone (only while it is ready): the device, her number, accounts, how each app adds her stickers. */
 /**
- * The phone section. Parts that only hold with a sibling component are said only when it is there
- * (the phone also runs alone, next to someone else's character): notifications wake her only
- * through dot, and the sticker album is fed by qq. Defaults: all on.
+ * Her system-prompt section about the phone, for a conversation of hers that does not hold its tools (her hands do):
+ * what the phone is to her, her number, how each app adds her stickers (only with qq). How to operate it is said
+ * nowhere but in the tools themselves.
  */
-export const deviceText = (serial, number = '', has = {}) => {
-  const { dot = true, qq = true, tools = true, hands = false } = has;
-  const parts = {
-    number: number ? prompt('phone.device.number', { number }) : '',
-    stickers: qq ? prompt('phone.stickers') : '',
-  };
-  // Her conversation when her hands hold the phone's tools: what the phone is to her, not how to press it.
-  if (!tools) return prompt('phone.hers', parts);
-  // How to operate it, for whoever holds the tools. Her hands are not woken by anything and go where she says.
-  return prompt('phone.device', { serial, phonePrefix: PHONE_TOOL_PREFIX, notify: hands ? '' : prompt(dot ? 'phone.device.wake' : 'phone.device.no-wake'), ...parts });
-};
+export const deviceText = (number = '', { qq = true } = {}) => prompt('phone.hers', { number: number ? prompt('phone.device.number', { number }) : '', stickers: qq ? prompt('phone.stickers') : '' });
 
 /** A phone number as typed (spaces, dashes allowed); '' clears it. Throws on anything else. */
 export function parseNumber(s) {
@@ -439,11 +400,10 @@ export function apply(ctx, config = {}, deps = {}) {
     audit({ kind: 'status', state, error });
     for (const fn of listeners) { try { fn(phone.status()); } catch {} }
   };
-  // The device id her mobile-mcp tools take: mobilecli names an emulator by its AVD ("dot"), not by the
-  // adb serial (emulator-5554) — with the serial every first call failed with "Device … not found".
-  // MOBILEMCP_LEGACY_ROBOT=1 makes mobile-mcp use adb serials again.
-  const mcpDevice = () => (process.env.MOBILEMCP_LEGACY_ROBOT === '1' ? serial : String(cfg.avd).replace(/_/g, ' '));
-  phone.status = () => ({ state: phone.state, ...(phone.slowBoot && phone.state === 'booting' ? { slowBoot: true } : {}), device: mcpDevice(), ...(phone.progress && phone.state === 'downloading' ? { progress: progressView(phone.progress) } : {}), serial, error: phone.error, api: cfg.api, abi, window: cfg.window, home, liveViewUrl: phone.liveViewUrl, publicLiveViewUrl: phone.publicLiveViewUrl });
+  // The device id mobilecli takes: it names an emulator by its AVD ("dot"), not by the adb serial (emulator-5554) —
+  // with the serial every first call failed with "Device … not found".
+  const cliDevice = () => String(cfg.avd).replace(/_/g, ' ');
+  phone.status = () => ({ state: phone.state, ...(phone.slowBoot && phone.state === 'booting' ? { slowBoot: true } : {}), device: cliDevice(), ...(phone.progress && phone.state === 'downloading' ? { progress: progressView(phone.progress) } : {}), serial, error: phone.error, api: cfg.api, abi, window: cfg.window, home, liveViewUrl: phone.liveViewUrl, publicLiveViewUrl: phone.publicLiveViewUrl });
   phone.onStatus = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
   /** For /dot doctor: what is configured, and what is already on disk / running. */
   phone.doctorInfo = () => ({ installed: installed(), running: Boolean(child) || phone.isReady, ramMb: cfg.ramMb, dataGb: phone.storage().gb, port, adbPort: cfg.adbPort || 5037, gpu: gpuMode(cfg.gpu), crashed: lastCrash, paths: { emulator: paths.emulator } });
@@ -473,13 +433,17 @@ export function apply(ctx, config = {}, deps = {}) {
   };
   /** The resumed activity, "pkg/.Activity" ('' when unknown). */
   phone.foreground = async () => { try { return /([\w.]+\/[\w.$]+)/.exec(await phone.shell("dumpsys activity activities | grep -m1 -E 'topResumedActivity|mResumedActivity'"))?.[1] ?? ''; } catch { return ''; } };
-  // What is on the screen, as items (typing.js): the phone server's own reader first — mobilecli `dump ui`, the one
-  // behind mobile_list_elements_on_screen, which reads web pages and apps uiautomator gives up on — else uiautomator.
+  // mobilecli, the binary mobile-mcp ships (its own MCP server is not run: the tools are ours, tools.js), run here
+  // as a child like adb — never blocking the event loop, never a console window.
   let cli = '';
+  const cliPath = () => (cli ||= new (createRequire(import.meta.url)('@mobilenext/mobile-mcp/lib/mobilecli.js').Mobilecli)().getPath());
+  const mcli = async (args, opts = {}) => String((await exec(cliPath(), [...args, '--device', cliDevice()], { env: env(), timeout: 30_000, maxBuffer: 32 * 1024 * 1024, ...opts })).stdout);
+  const mjson = async (args) => { const out = JSON.parse(await mcli(args)); if (out?.status && out.status !== 'ok') throw new Error(String(out.error ?? out.message ?? `mobilecli ${args.join(' ')}: ${out.status}`)); return out?.data; };
+  // What is on the screen, as items (typing.js): mobilecli `dump ui` first, which reads web pages and apps
+  // uiautomator gives up on — else uiautomator.
   phone.screenItems = async () => {
     try {
-      cli ||= new (createRequire(import.meta.url)('@mobilenext/mobile-mcp/lib/mobilecli.js').Mobilecli)().getPath();
-      const { stdout } = await exec(cli, ['dump', 'ui', '--device', mcpDevice()], { env: env(), timeout: 15_000, maxBuffer: 32 * 1024 * 1024 });
+      const stdout = await mcli(['dump', 'ui'], { timeout: 15_000 });
       const items = itemsFromElements(JSON.parse(String(stdout)).data?.elements);
       if (items.length) { phone.lastScreen = { items, at: Date.now() }; return items; }
     } catch (err) { logger.debug?.(`dump ui: ${err.message}`); }
@@ -515,8 +479,7 @@ export function apply(ctx, config = {}, deps = {}) {
   // The phone's own screen stream, for the live view: mobilecli (the binary behind her phone tools) writes
   // JPEG frames to stdout for as long as it runs.
   phone.openScreenStream = () => {
-    cli ||= new (createRequire(import.meta.url)('@mobilenext/mobile-mcp/lib/mobilecli.js').Mobilecli)().getPath();
-    return spawnImpl(cli, ['screencapture', '--device', mcpDevice(), '--format', 'mjpeg'], { env: env(), stdio: ['ignore', 'pipe', 'ignore'] });
+    return spawnImpl(cliPath(), ['screencapture', '--device', cliDevice(), '--format', 'mjpeg'], { env: env(), stdio: ['ignore', 'pipe', 'ignore'] });
   };
   /**
    * Put a PNG in front of her camera, live: the emulator console's `virtualscene-image wall <png>`
@@ -672,7 +635,7 @@ export function apply(ctx, config = {}, deps = {}) {
   const env = () => ({ ...process.env, ANDROID_HOME: home, ANDROID_SDK_ROOT: home, ANDROID_AVD_HOME: paths.avdHome, ANDROID_SERIAL: serial, ...adbPortEnv(), PATH: `${join(home, 'platform-tools')}${osTag === 'windows' ? ';' : ':'}${process.env.PATH ?? ''}` });
 
   let off = cfg.power === false; // the power switch: nothing boots or relaunches her phone while it is off
-  let child = null, stopping = false, mcpFork = null, quickExits = 0, lastCrash = 0, crashTimes = [];
+  let child = null, stopping = false, quickExits = 0, lastCrash = 0, crashTimes = [];
   /** The last lines of emulator.log, for the error a failed launch leaves. */
   const logTail = (n = 8) => { try { return readFileSync(join(home, 'emulator.log'), 'utf8').trimEnd().split(/\r?\n/).slice(-n).join('\n'); } catch { return ''; } };
   /** Windows: no WHPX / AEHD → x86_64 emulation exits at once. Say how to turn it on instead of launching. */
@@ -725,22 +688,6 @@ export function apply(ctx, config = {}, deps = {}) {
       for (const cmd of [`dumpsys deviceidle whitelist +${pkg}`, `cmd appops set ${pkg} RUN_ANY_IN_BACKGROUND allow`, `cmd appops set ${pkg} RUN_IN_BACKGROUND allow`, `am set-standby-bucket ${pkg} active`]) await sh(cmd);
     }
     return pkgs;
-  }
-  async function mountMcp() {
-    if (!cfg.mcp || mcpFork) return;
-    let mcpClient, entry;
-    try {
-      entry = createRequire(import.meta.url).resolve('@mobilenext/mobile-mcp/lib/index.js');
-      mcpClient = deps.mcpClient ?? await import('@deepseek-ai/dsh-mcp-client');
-    } catch (err) { logger.error(`${PHONE_TOOL_PREFIX}* unavailable: ${err.message}`); return; }
-    mcpFork = ctx.plugin(mcpClient, {
-      // Through mcp-entry.cjs, which hides the console windows mobile-mcp's own adb calls would open on Windows.
-      transport: 'stdio', serverName: PHONE_SERVER, command: process.execPath, args: [fileURLToPath(new URL('./mcp-entry.cjs', import.meta.url))], cwd: home,
-      // ELECTRON_RUN_AS_NODE: inside the desktop app process.execPath is Electron; this makes it run as plain Node.
-      env: { ANDROID_HOME: home, ANDROID_SDK_ROOT: home, ANDROID_SERIAL: serial, ...adbPortEnv(), ELECTRON_RUN_AS_NODE: '1', DSH_DOT_MOBILE_MCP_ENTRY: entry },
-      toolCallTimeoutMs: cfg.toolCallTimeoutMs, failOnStartupError: false, reconnect: { maxAttempts: 1000 },
-    });
-    logger.info(`${PHONE_TOOL_PREFIX}* mounted (mobile-mcp over adb)`);
   }
   /** Console ports of every emulator adb lists. MuMu, LDPlayer, BlueStacks and other AVDs show up as emulator-<port> too. */
   async function listedPorts() {
@@ -839,7 +786,6 @@ export function apply(ctx, config = {}, deps = {}) {
       if (cfg.notifications) shade.start();
       logger.info(`phone ready — ${serial}, Android API ${cfg.api} (${abi}), ${cfg.window ? 'window on the desktop' : 'headless'}`);
       watchAlive();
-      await mountMcp();
     } catch (err) {
       if (err.superseded) return;
       if (phone.state !== 'needs-license') {
@@ -949,42 +895,44 @@ export function apply(ctx, config = {}, deps = {}) {
     }, 'dsh-dot/phone: live view'));
   }
 
-  // Approval gate for phone tools: installs/uninstalls, and typing that looks like a secret or a payment.
-  ctx.on('tools/pre-execute', async (exec_, next) => {
-    if (off && (exec_.name?.startsWith(PHONE_TOOL_PREFIX) || exec_.name === PHONE_ZOOM_TOOL || exec_.name === PHONE_TYPE_TOOL)) return deny('手机关着（他关的）。不用等，也别自己去开；要用就请他在左侧栏 dot 页面打开，或发 /phone on');
-    const reason = phoneGate(exec_, cfg);
-    if (!reason) return next();
-    audit({ kind: 'approval-asked', tool: exec_.name, session: exec_.agent?.session?.id, reason });
-    return { kind: 'ask', reason };
-  });
-
   // Who may drive the phone right now is not decided here: dsh-dot has one lock a place (dot/hands.js holder), the
   // phone's among them — a thing of hers holds it from start to end, any other session while it uses it.
 
-  // After a call that changes the screen, what the screen shows now comes along with the result: the words on it and
-  // where to tap them. Looking again after every tap was half of all phone calls (11-18: 6 of 11, 442 of 1500).
-  let screenUnread = false;
-  const ACTS = /mobile_(click_on_screen_at_coordinates|double_tap_on_screen|long_press_on_screen_at_coordinates|swipe_on_screen|press_button|launch_app|open_url|batch_commands)$/;
-  ctx.on('tools/post-execute', async (exec_, result, next) => {
-    const name = String(exec_?.name ?? '');
-    if (!cfg.screenAfter || !(ACTS.test(name) || name === PHONE_TYPE_TOOL) || result?.isError || !phone.isReady) return next();
-    const d = await next();
-    try {
-      await new Promise((r) => setTimeout(r, cfg.screenAfterMs));
-      const lines = screenLines(await phone.screenItems());
-      // Not read (the page never comes to rest, or the dump fails): said in the log once per run, so it is not a silent nothing.
-      if (!lines) { if (!screenUnread) { screenUnread = true; audit({ kind: 'screen-unread', after: name.split('__').pop() }); } return d; }
-      audit({ kind: 'screen-read', after: name.split('__').pop(), lines: lines.split('\n').length });
-      const note = createUserMessage({ content: [{ type: 'text', text: `（屏幕上现在有这些，括号里是点它的位置；看不出布局或图片时再截图）\n${lines}` }], source: { kind: 'dsh-dot', form: 'phone-screen' } });
-      return { ...d, additionalContexts: [...(d?.additionalContexts ?? []), note] };
-    } catch (err) { logger.debug?.(`screen not read: ${err.message}`); return d; }
-  });
+  // Her phone as the tools see it (tools.js): reading and pressing through mobilecli, typing through the input method,
+  // pictures through adb's screencap.
+  const backend = {
+    ready: () => (off ? '手机关着（他关的）。不用等，也别自己去开；要用就请他在左侧栏 dot 页面打开，或发 /phone on' : phone.isReady ? '' : `手机还没就绪（${phone.state}）`),
+    read: async () => {
+      const [items, app] = await Promise.all([phone.screenItems(), mjson(['apps', 'foreground']).then((d) => ({ pkg: d?.packageName, name: d?.appName }), async () => ({ pkg: (await phone.foreground()).split('/')[0] }))]);
+      return { items, app };
+    },
+    size: async () => { const m = /(\d+)x(\d+)\s*$/.exec(String(await phone.shell('wm size')).trim()); return m ? { width: Number(m[1]), height: Number(m[2]) } : null; },
+    apps: async () => [].concat((await mjson(['apps', 'list'])) ?? []).map((a) => ({ pkg: a?.packageName, name: a?.appName })),
+    tap: (x, y) => mcli(['io', 'tap', `${x},${y}`]),
+    doubleTap: (x, y) => mcli(['io', 'doubletap', `${x},${y}`]),
+    longPress: (x, y, ms) => mcli(['io', 'longpress', `${x},${y}`, '--duration', String(Math.round(ms))]),
+    swipe: (x1, y1, x2, y2) => mcli(['io', 'swipe', `${x1},${y1},${x2},${y2}`]),
+    drag: (x1, y1, x2, y2) => mcli(['io', 'drag', `${x1},${y1},${x2},${y2}`]),
+    key: (name) => mcli(['io', 'button', name]),
+    launch: (pkg) => mcli(['apps', 'launch', pkg]),
+    stop: (pkg) => mcli(['apps', 'terminate', pkg]),
+    openLink: (url) => mcli(['url', url]),
+    type: (text, opts) => typing.type(text, opts),
+    picture: async () => {
+      try { return { data: Buffer.from((await exec(cliPath(), ['screenshot', '--device', cliDevice(), '--format', 'jpeg', '--max-size', '1280', '--output', '-'], { env: env(), timeout: 30_000, encoding: 'buffer', maxBuffer: 32 * 1024 * 1024 })).stdout), mediaType: 'image/jpeg' }; } catch (err) { logger.debug?.(`mobilecli screenshot: ${err.message}`); }
+      return { data: await phone.screenshot(), mediaType: 'image/png' };
+    },
+    zoom: async (region) => { const z = zoomPng(await phone.screenshot(), region); if (z.error) throw new Error(z.error); return { data: z.png, mediaType: 'image/png', scale: z.scale }; },
+  };
+  const tools = createPhoneTools({ backend, audit });
+  phone.tools = tools;
+  // What each call lands on, for whoever holds calls back before they run (src/lands.js).
+  ctx.effect(() => { const offs = PHONE_TOOLS.map((n) => registerLands(n, (input) => tools.lands(n, input))); return () => { for (const f of offs) f(); }; }, 'dsh-dot/phone: what its calls land on');
 
   ctx.inject(['systemPrompt'], (scope) => {
-    // The phone section goes to every session that has the phone tools; the parts about her (wake-ups
-    // through dot, her sticker album, remembering) only to her own sessions (compat says whose a
-    // session is; without compat every session counts as hers, as before). A session compat hides
-    // the phone from (a qq-bridge sandbox) gets nothing.
+    // The phone section goes to a session of hers that does not hold the phone's tools (her conversation: her hands
+    // hold them) — what the phone is to her. A session that holds them learns the phone from the tools alone; a
+    // session compat hides the phone from (a qq-bridge sandbox) gets nothing.
     const ownerOf = (c) => { try { return ctx.get?.('dshDotCompat')?.ownerOf?.(c) ?? 'dot'; } catch { return 'dot'; } };
     scope.effect(() => scope.systemPrompt.section({
       name: 'phone:device',
@@ -993,10 +941,10 @@ export function apply(ctx, config = {}, deps = {}) {
         if (phone.state !== 'ready') return '';
         const o = ownerOf(c);
         if (o === 'qqb-sandbox') return '';
-        const hers = o === 'dot';
-        let tools = true; // does this session hold the phone's tools (compat hides them from her conversation: her hands hold them)
-        try { tools = !ctx.get?.('dshDotCompat')?.hiddenFor?.(o, [`${PHONE_TOOL_PREFIX}mobile_click_on_screen_at_coordinates`])?.length; } catch { /* no compat: every session holds them */ }
-        return deviceText(mcpDevice(), cfg.number, { dot: hers && Boolean(ctx.get?.('dshDot')), qq: hers && Boolean(ctx.get?.('dshQq')), tools, hands: o === 'hands' });
+        let held = true; // does this session hold the phone's tools (compat hides them from her conversation: her hands hold them)
+        try { held = !ctx.get?.('dshDotCompat')?.hiddenFor?.(o, ['phone_tap'])?.length; } catch { /* no compat: every session holds them */ }
+        // Whoever holds the tools learns the phone from them alone.
+        return held ? '' : deviceText(cfg.number, { qq: o === 'dot' && Boolean(ctx.get?.('dshQq')) });
       },
     }), 'dsh-dot/phone: device section');
   });
@@ -1021,42 +969,24 @@ export function apply(ctx, config = {}, deps = {}) {
     }), 'dsh-dot/phone: account tool');
   });
 
-  // A part of the screen, enlarged: mobile-mcp only scales the whole screenshot down (scale ≤ 1, maxSize),
-  // so small text and details were cropped in the computer instead. The image goes through the
-  // attachment store, like mobile_take_screenshot's (dsh-mcp-client); without one, no zoom.
+  // The seven tools (tools.js). A picture goes through the attachment store, like any tool's; without one it is said.
   ctx.inject(['tools'], (scope) => {
-    scope.effect(() => scope.tools.register({
-      name: PHONE_TYPE_TOOL,
-      description: '在手机上打字：把 text 打进当前有光标的输入框（先点一下输入框）。字是一个一个出现的，打完会读一遍输入框核对。submit: true 打完按回车（搜索、发送）。打字只用这个。',
-      parameters: { type: 'object', properties: { text: { type: 'string' }, submit: { type: 'boolean' } }, required: ['text'], additionalProperties: false },
-      output: { schema: { type: 'object', properties: { typed: { type: 'number' } }, additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: v?.error ? `没打成：${v.error}` : v?.verified === false ? `没打进去：输入框里现在是「${v.field ?? ''}」。先点一下要打字的输入框，再打。` : v?.verified === true ? `打进去了，输入框里现在是「${v.field ?? ''}」${v.submitted ? '，已按回车' : ''}。` : `打了 ${v?.typed ?? 0} 个字${v?.submitted ? '，已按回车' : ''}；这个输入框读不出来，没法核对，自己看一眼屏幕。` }] },
-      async execute(args) {
-        if (!phone.isReady) return { error: `手机还没就绪（${phone.state}）` };
-        try { return await typing.type(String(args?.text ?? ''), { submit: Boolean(args?.submit) }); } catch (err) { return { error: err.message }; }
-      },
-    }), 'dsh-dot/phone: type tool');
-    scope.effect(() => scope.tools.register({
-      name: PHONE_ZOOM_TOOL,
-      description: '把手机屏幕的一块放大来看（现截一张）。x、y 是那块的左上角，w、h 是宽和高，单位是屏幕像素（和 mobile_list_elements_on_screen 的坐标一样）；scale 是放大倍数，最多 3，不填就放到看得清的大小。小字、图里的细节看不清时用。',
-      parameters: { type: 'object', properties: { x: { type: 'number' }, y: { type: 'number' }, w: { type: 'number' }, h: { type: 'number' }, scale: { type: 'number', exclusiveMinimum: 0, maximum: ZOOM_MAX_SCALE } }, required: ['x', 'y', 'w', 'h'], additionalProperties: false },
-      output: {
-        schema: { type: 'object', properties: { error: { type: 'string' } }, additionalProperties: true },
-        render: (_a, v) => (v.error ? [{ type: 'text', text: `没放大成：${v.error}` }] : [{ type: 'text', text: `屏幕 (${v.x}, ${v.y}) 起 ${v.w}×${v.h}，放大 ${v.scale} 倍：` }, { type: 'image', attachment: v.image }]),
-      },
-      async execute(args) {
-        if (!phone.isReady) return { error: `手机还没就绪（${phone.state}）` };
-        const store = ctx.get?.('attachments');
-        if (typeof store?.saveImages !== 'function') return { error: '没有附件仓库（ctx.attachments），图传不过去' };
-        try {
-          const z = zoomPng(await phone.screenshot(), args);
-          if (z.error) return { error: z.error };
-          const { png, ...at } = z;
-          const [image] = await store.saveImages([{ data: new Uint8Array(png), mediaType: 'image/png', name: 'phone-zoom' }]);
-          audit({ kind: 'phone-zoom', ...at, bytes: png.length });
-          return { ...at, image };
-        } catch (err) { return { error: err.message }; }
-      },
-    }), 'dsh-dot/phone: zoom tool');
+    for (const def of toolDefs()) {
+      scope.effect(() => scope.tools.register({
+        ...def,
+        output: { schema: { type: 'object', properties: { text: { type: 'string' } }, additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: String(v?.text ?? '') }, ...(v?.image ? [{ type: 'image', attachment: v.image }] : [])] },
+        async execute(args) {
+          const r = await tools.run(def.name, args);
+          let image;
+          if (r.image) {
+            const store = ctx.get?.('attachments');
+            if (typeof store?.saveImages === 'function') { try { [image] = await store.saveImages([{ data: new Uint8Array(r.image.data), mediaType: r.image.mediaType, name: r.image.name }]); } catch (err) { logger.warn(`phone picture: ${err.message}`); } }
+          }
+          audit({ kind: 'phone-tool', tool: def.name, error: Boolean(r.error), lines: String(r.text ?? '').split('\n').length, ...(r.image ? { image: Boolean(image) } : {}) });
+          return { text: r.image && !image ? `${r.text}\n（图传不过去：没有附件仓库）` : r.text, ...(r.error ? { error: true } : {}), ...(image ? { image } : {}) };
+        },
+      }), `dsh-dot/phone: ${def.name}`);
+    }
   });
 
   ctx.inject(['commands'], (scope) => {
@@ -1103,7 +1033,7 @@ export function apply(ctx, config = {}, deps = {}) {
           extra += `\nnotifications wake her from every app except: ${pol.muted.length ? pol.muted.join(', ') : '(none muted)'}\napps seen: ${pol.apps.length ? pol.apps.map((a) => `${a.pkg} ×${a.count} (${a.policy})`).join(', ') : '(none yet)'}\n/phone notify mute <pkg> · /phone notify wake <pkg>`;
         }
         const s = phone.status();
-        return { kind: 'success', text: `${fileError() ? `⚠️ ~/.dsh/dsh-dot.json 格式不对，整个文件被忽略：${fileError()}\n` : ''}phone: ${s.state}${s.slowBoot ? ' — booting slowly, still going' : ''}${s.progress ? ` — ${s.progress.text}` : ''}${s.error ? ` — ${s.error}` : ''}\nserial: ${serial} · Android API ${cfg.api} (${abi}) · ${cfg.window ? 'window' : 'headless'} · home: ${home}\nlive view: ${phone.publicLiveViewUrl ?? phone.liveViewUrl ?? 'off'}\nstorage: ${phone.storage().gb} GB · license: ${cfg.acceptLicense ? 'accepted' : `not accepted (${LICENSE_URL})`} · mcp: ${mcpFork ? 'mounted' : 'not mounted'}\nnumber: ${cfg.number || '(none: /phone number <digits>)'} · accounts: ${phone.accounts.count()} app(s) in ${phone.accounts.file ?? 'the account store'}${extra}` };
+        return { kind: 'success', text: `${fileError() ? `⚠️ ~/.dsh/dsh-dot.json 格式不对，整个文件被忽略：${fileError()}\n` : ''}phone: ${s.state}${s.slowBoot ? ' — booting slowly, still going' : ''}${s.progress ? ` — ${s.progress.text}` : ''}${s.error ? ` — ${s.error}` : ''}\nserial: ${serial} · Android API ${cfg.api} (${abi}) · ${cfg.window ? 'window' : 'headless'} · home: ${home}\nlive view: ${phone.publicLiveViewUrl ?? phone.liveViewUrl ?? 'off'}\nstorage: ${phone.storage().gb} GB · license: ${cfg.acceptLicense ? 'accepted' : `not accepted (${LICENSE_URL})`}\nnumber: ${cfg.number || '(none: /phone number <digits>)'} · accounts: ${phone.accounts.count()} app(s) in ${phone.accounts.file ?? 'the account store'}${extra}` };
       },
     }), 'dsh-dot/phone: /phone command');
   });
@@ -1118,8 +1048,7 @@ export function apply(ctx, config = {}, deps = {}) {
     return () => {
       stopping = true;
       if (aliveTimer) { clearInterval(aliveTimer); aliveTimer = null; }
-      // The phone keeps running across dsh restarts, like the computer does; only the MCP child is ours.
-      mcpFork?.dispose?.();
+      // The phone keeps running across dsh restarts, like the computer does.
     };
   }, 'dsh-dot/phone: emulator lifecycle');
 }

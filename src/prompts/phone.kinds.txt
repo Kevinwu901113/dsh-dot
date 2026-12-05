@@ -1,0 +1,15 @@
+input=输入框
+switch=开关
+check=勾选框
+radio=单选
+button=按钮
+image=图
+tab=标签
+web=网页
+text=字
+other=框
+focused=←光标
+selected=已选中
+checked=已勾上
+disabled=点不了
+password=密码框

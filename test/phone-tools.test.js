@@ -1,0 +1,251 @@
+// dsh-dot/phone/tools: the seven tools over a fake backend standing in for mobilecli/adb, and what they say they land on.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createPhoneTools, layout, screenText, findApp, toolDefs, LINES_MAX, UNTIL_MAX } from '../src/phone/tools.js';
+import { PHONE_TOOLS } from '../src/tool-prefixes.js';
+import { registerLands, hasLands, lands } from '../src/lands.js';
+import { moneyGate } from '../src/trunk/gate.js';
+
+const B = 'android.widget.Button', E = 'android.widget.EditText';
+const CHAT = [
+  { words: '9:41', x: 80, y: 40 }, // the status bar
+  { words: '返回', x: 60, y: 150, w: 100, h: 100, type: 'android.widget.ImageButton' },
+  { words: '张三', x: 540, y: 150 },
+  { words: '在吗', x: 300, y: 600 },
+  { words: '', x: 480, y: 2250, w: 700, h: 120, type: E, focused: true },
+  { words: '发送', x: 980, y: 2250, w: 160, h: 100, type: B },
+];
+
+/** A phone that shows `screens[at]` and moves on as each action says (`on`: action → index of the next screen, or a function). */
+function fake({ screens = { chat: CHAT }, at = 'chat', app = { pkg: 'com.tencent.mm', name: '微信' }, apps = [{ pkg: 'com.tencent.mm', name: '微信' }, { pkg: 'com.xingin.xhs', name: '小红书' }, { pkg: 'com.eg.android.AlipayGphone', name: '支付宝' }], on = {} } = {}) {
+  const calls = [];
+  let t = 1_000_000, reads = 0, field = '';
+  const state = { at, app, field };
+  const move = (what, ...args) => { calls.push([what, ...args]); const to = on[what]; const next = typeof to === 'function' ? to(...args) : to; if (next) state.at = next; };
+  const backend = {
+    ready: () => state.off ?? '',
+    read: async () => { reads++; const items = state.unread ? null : screens[state.at].map((i) => (i.type === E && i.focused ? { ...i, words: state.field } : i)); if (!items) throw new Error('dump failed'); return { items, app: state.app }; },
+    size: async () => ({ width: 1080, height: 2400 }),
+    apps: async () => apps,
+    tap: async (x, y) => move('tap', x, y), doubleTap: async (x, y) => move('doubleTap', x, y), longPress: async (x, y, ms) => move('longPress', x, y, ms),
+    swipe: async (...p) => move('swipe', ...p), drag: async (...p) => move('drag', ...p), key: async (k) => move('key', k),
+    launch: async (pkg) => move('launch', pkg), stop: async (pkg) => move('stop', pkg), openLink: async (url) => move('openLink', url),
+    type: async (text, opts) => { calls.push(['type', text, opts]); if (opts.clear) state.field = ''; if (!state.deaf) state.field += text; if (opts.submit) move('enter'); return state.deaf ? { typed: [...text].length, verified: false, field: state.field } : { typed: [...text].length, verified: true, field: state.field, ...(opts.submit ? { submitted: true } : {}) }; },
+    picture: async () => ({ data: Buffer.from('jpeg'), mediaType: 'image/jpeg' }),
+    zoom: async (region) => { calls.push(['zoom', region]); return { data: Buffer.from('png'), mediaType: 'image/png', scale: 2 }; },
+  };
+  const tools = createPhoneTools({ backend, sleep: async (ms) => { t += ms; }, now: () => t });
+  return { tools, calls, state, reads: () => reads, tick: (ms = 5000) => { t += ms; }, run: (n, i) => tools.run(n, i) };
+}
+const lines = (r) => r.text.split('\n');
+
+test('phone tools: the screen as text — app first, [n] kind「words」(x,y) at the centre, status bar dropped, top to bottom; the cap and what is off the screen in one line', async () => {
+  const f = fake();
+  const r = await f.run('phone_look', {});
+  assert.deepEqual(lines(r), ['微信（com.tencent.mm）', '[1] 按钮「返回」(60,150)', '[2] 字「张三」(540,150)', '[3] 字「在吗」(300,600)', '[4] 输入框「」(480,2250) ←光标', '[5] 按钮「发送」(980,2250)']);
+  // many things, some below the screen: 60 listed, the rest said in one line
+  const many = Array.from({ length: 75 }, (_, i) => ({ words: `第${i + 1}条`, x: 540, y: 200 + i * 30 }));
+  const v = layout([...many, { words: '更下面', x: 540, y: 3000 }, { words: '右边外面', x: 1500, y: 500 }], { width: 1080, height: 2400 });
+  const text = screenText(v).split('\n');
+  assert.equal(text.length, LINES_MAX + 1);
+  assert.equal(text[0], '[1] 字「第1条」(540,200)');
+  assert.equal(text.at(-1), `（还有 17 个没列出：屏幕下面 2 个、屏幕左右外面 1 个、超出 ${LINES_MAX} 行的 14 个）`);
+  // the same words at the same place once; states said
+  assert.deepEqual(screenText(layout([{ words: 'A', x: 100, y: 500 }, { words: 'A', x: 104, y: 503 }, { words: '开', x: 900, y: 500, type: 'android.widget.Switch', checked: true, disabled: true }])).split('\n'), ['[1] 字「A」(100,500)', '[2] 开关「开」(900,500) 已勾上 点不了']);
+  // a screen that cannot be read says so, and still names the app
+  f.state.unread = true;
+  assert.match((await f.run('phone_look', {})).text, /^（看不出前台是哪个 App）\n（屏幕读不出来/);
+});
+
+test('phone tools: a tap by number, by text or at [x,y] presses the element\'s centre found again in a fresh read; every action answers with the new screen', async () => {
+  const sent = [...CHAT.slice(0, 4), { words: '你好', x: 780, y: 760 }, ...CHAT.slice(4)];
+  const f = fake({ screens: { chat: CHAT, sent }, on: { tap: (x) => (x === 980 ? 'sent' : null) } });
+  await f.run('phone_look', {});
+  const r = await f.run('phone_tap', { target: 5 });
+  assert.deepEqual(f.calls.at(-1), ['tap', 980, 2250]);
+  assert.equal(lines(r)[0], '微信（com.tencent.mm） 点了 [5] 按钮「发送」(980,2250)');
+  assert.ok(lines(r).includes('[4] 字「你好」(780,760)'), 'the screen after it');
+  // by its words: found where it is now
+  await f.run('phone_tap', { target: '发送' });
+  assert.deepEqual(f.calls.at(-1), ['tap', 980, 2250]);
+  assert.equal(lines(await f.run('phone_tap', { target: '6' }))[0], '微信（com.tencent.mm） 点了 [6] 按钮「发送」(980,2250)', 'a number written as text is a number');
+  // nothing changed: said plainly
+  assert.equal(lines(await f.run('phone_tap', { target: '发送' }))[1], '屏幕没有变化。');
+  // at a point: what is there is named; hold and twice
+  assert.equal(lines(await f.run('phone_tap', { target: [990, 2260], hold: 2 }))[0], '微信（com.tencent.mm） 按住 (990,2260)，那里是 [6] 按钮「发送」(980,2250) 2 秒');
+  assert.deepEqual(f.calls.at(-1), ['longPress', 990, 2260, 2000]);
+  await f.run('phone_tap', { target: [10, 1200], twice: true });
+  assert.deepEqual(f.calls.at(-1), ['doubleTap', 10, 1200]);
+});
+
+test('phone tools: a stale number, words not there, words there twice — nothing pressed, the current screen and one sentence', async () => {
+  const moved = [CHAT[1], { words: '设置', x: 540, y: 400 }];
+  const f = fake({ screens: { chat: [...CHAT, { words: '发送', x: 500, y: 900 }], moved } });
+  await f.run('phone_look', {});
+  const two = await f.run('phone_tap', { target: '发送' });
+  assert.equal(two.error, true);
+  assert.equal(lines(two)[0], '微信（com.tencent.mm） 没做：「发送」有 2 个：[4] 字「发送」(500,900)、[6] 按钮「发送」(980,2250)。用号再说一次。');
+  assert.equal(lines(two)[1], '[1] 按钮「返回」(60,150)', 'the screen comes with it');
+  const none = await f.run('phone_tap', { target: '张四' });
+  assert.match(lines(none)[0], /没做：屏幕上没有「张四」。下面是现在的屏幕。$/);
+  f.state.at = 'moved'; f.tick();
+  const stale = await f.run('phone_tap', { target: 6 });
+  assert.match(lines(stale)[0], /没做：\[6\] 按钮「发送」\(980,2250\) 已经不在屏幕上了（屏幕变了）。下面是现在的屏幕，用新的号。$/);
+  assert.ok(lines(stale).includes('[2] 字「设置」(540,400)'));
+  assert.match(lines(await f.run('phone_tap', { target: 9 }))[0], /最近给你的屏幕上没有 \[9\]/);
+  assert.equal(f.calls.filter((c) => c[0] === 'tap').length, 0, 'nothing pressed');
+  assert.match(lines(await fake().run('phone_tap', { target: 3 }))[0], /还没给你看过屏幕/);
+});
+
+test('phone tools: typing clears the field first, types, reads back; into taps the field first; append keeps what was there; enter after; a field that did not take it is a failure', async () => {
+  const f = fake();
+  f.state.field = '旧的';
+  await f.run('phone_look', {});
+  const r = await f.run('phone_type', { text: '鲸鱼娘 😀', into: 4, enter: true });
+  assert.deepEqual(f.calls.slice(0, 2), [['tap', 480, 2250], ['type', '鲸鱼娘 😀', { clear: true, submit: true }]]);
+  assert.equal(lines(r)[0], '微信（com.tencent.mm） 在 [4] 输入框「旧的」(480,2250) ←光标 里打了「鲸鱼娘 😀」，输入框里现在是「鲸鱼娘 😀」，按了回车');
+  assert.ok(lines(r).includes('[4] 输入框「鲸鱼娘 😀」(480,2250) ←光标'));
+  f.state.field = '鲸鱼娘 😀'; f.tick(); // the field holds other words than when it was shown
+  await f.run('phone_look', {}); f.state.field = '鲸鱼娘'; f.tick();
+  assert.equal((await f.run('phone_tap', { target: 4 })).error, undefined, 'a field is the same field whatever is typed in it now');
+  f.state.field = '鲸鱼娘 😀'; f.tick();
+  await f.run('phone_type', { text: '!', append: true });
+  assert.deepEqual(f.calls.at(-1), ['type', '!', { clear: false, submit: false }]);
+  assert.equal(f.state.field, '鲸鱼娘 😀!');
+  f.state.deaf = true;
+  const no = await f.run('phone_type', { text: 'x' });
+  assert.equal(no.error, true);
+  assert.match(lines(no)[0], /没打进去：输入框里现在是「」。用 into 指定要打字的框再打。$/);
+});
+
+test('phone tools: swipe goes by the content (down: what is below — the finger moves up), until a text shows (bounded, stops at the end), and drags from on to to', async () => {
+  const pages = { p0: [{ words: '第一页', x: 540, y: 600 }], p1: [{ words: '第二页', x: 540, y: 600 }], p2: [{ words: '目标', x: 540, y: 600 }] };
+  const order = ['p0', 'p1', 'p2'];
+  const f = fake({ screens: pages, at: 'p0', on: { swipe: () => order[Math.min(order.length - 1, order.indexOf(f.state.at) + 1)] } });
+  const r = await f.run('phone_swipe', { direction: 'down' });
+  const [, x1, y1, x2, y2] = f.calls.at(-1);
+  assert.ok(x1 === x2 && y1 > y2, 'finger moves up');
+  assert.equal(y1 - y2, 1200, 'half the screen by default');
+  assert.equal(lines(r)[0], '微信（com.tencent.mm） 往下翻了一下');
+  f.state.at = 'p0';
+  await f.run('phone_look', {});
+  const u = await f.run('phone_swipe', { direction: 'down', until: '目标', distance: 'long' });
+  assert.equal(lines(u)[0], '微信（com.tencent.mm） 往下翻了 2 次，看到了「目标」');
+  // not there: stops when the screen no longer moves
+  const end = await f.run('phone_swipe', { direction: 'down', until: '没有的' });
+  assert.equal(end.error, true);
+  assert.match(lines(end)[0], /往下翻到头了（翻了 1 次屏幕不再变），没有「没有的」。$/);
+  // a list that never ends: bounded
+  const inf = fake({ screens: { a: [{ words: 'a', x: 1, y: 500 }], b: [{ words: 'b', x: 1, y: 500 }] }, at: 'a', on: { swipe: () => (inf.state.at === 'a' ? 'b' : 'a') } });
+  assert.match(lines(await inf.run('phone_swipe', { direction: 'up', until: 'z' }))[0], new RegExp(`往上翻了 ${UNTIL_MAX} 次，还没看到「z」`));
+  assert.equal(inf.calls.filter((c) => c[0] === 'swipe').length, UNTIL_MAX);
+  const [, , uy1, , uy2] = inf.calls.at(-1);
+  assert.ok(uy1 < uy2, 'up: the finger moves down');
+  // a drag
+  const d = fake();
+  await d.run('phone_look', {});
+  assert.equal(lines(await d.run('phone_swipe', { on: 3, to: [300, 1500] }))[0], '微信（com.tencent.mm） 从 [3] 字「在吗」(300,600) 拖到 (300,1500)');
+  assert.deepEqual(d.calls.at(-1), ['drag', 300, 600, 300, 1500]);
+  assert.match(lines(await d.run('phone_swipe', { to: 3 }))[0], /拖动要用 on/);
+});
+
+test('phone tools: keys; opening an app by name (or package, or a known label), fresh stops it first; a name not found lists the installed apps; a link', async () => {
+  const f = fake();
+  assert.equal(lines(await f.run('phone_key', { key: 'back' }))[0], '微信（com.tencent.mm） 按了返回键');
+  assert.deepEqual(f.calls.at(-1), ['key', 'BACK']);
+  await f.run('phone_key', { key: 'delete' });
+  assert.deepEqual(f.calls.at(-1), ['key', 'BACKSPACE']);
+  assert.match(lines(await f.run('phone_key', { key: 'power' }))[0], /key 填 back/);
+  assert.equal(lines(await f.run('phone_open', { app: '小红书', fresh: true }))[0], '微信（com.tencent.mm） 先关掉再打开 小红书（com.xingin.xhs）');
+  assert.deepEqual(f.calls.slice(-2), [['stop', 'com.xingin.xhs'], ['launch', 'com.xingin.xhs']]);
+  await f.run('phone_open', { app: 'com.tencent.mm' });
+  assert.deepEqual(f.calls.at(-1), ['launch', 'com.tencent.mm']);
+  const none = await f.run('phone_open', { app: '抖音' });
+  assert.equal(none.error, true);
+  assert.match(lines(none)[0], /手机上没有叫「抖音」的 App。装着的有：微信（com\.tencent\.mm）、小红书（com\.xingin\.xhs）、支付宝（com\.eg\.android\.AlipayGphone）。/);
+  assert.deepEqual(findApp([{ pkg: 'a.b', name: '微信' }, { pkg: 'c.d', name: '微信读书' }], '微信').app.pkg, 'a.b');
+  assert.equal(findApp([{ pkg: 'com.xingin.xhs', name: 'rednote' }], '小红书').app.pkg, 'com.xingin.xhs', 'a label the plugin knows');
+  assert.equal(findApp([{ pkg: 'a', name: '微信读书' }, { pkg: 'b', name: '微信输入法' }], '微信').many.length, 2);
+  await f.run('phone_open', { link: 'https://example.com/x' });
+  assert.deepEqual(f.calls.at(-1), ['openLink', 'https://example.com/x']);
+});
+
+test('phone tools: wait for words to appear or go, bounded; plain seconds; look with a picture or a part enlarged', async () => {
+  const f = fake({ screens: { loading: [{ words: '加载中', x: 540, y: 1200 }], done: [{ words: '完成', x: 540, y: 1200 }] }, at: 'loading' });
+  const r0 = await f.run('phone_wait', { appear: '完成', seconds: 5 });
+  assert.equal(r0.error, true);
+  assert.match(lines(r0)[0], /等了 5 秒，没等到「完成」出现。$/);
+  f.state.at = 'done';
+  assert.match(lines(await f.run('phone_wait', { gone: '加载中' }))[0], /等到了「加载中」消失（0 秒）$/);
+  assert.match(lines(await f.run('phone_wait', { seconds: 2 }))[0], /等了 2 秒$/);
+  // a picture of the whole screen; a part of it enlarged, around the element
+  const look = fake();
+  const p = await look.run('phone_look', { image: true });
+  assert.equal(p.image.mediaType, 'image/jpeg');
+  assert.match(p.text, /整屏的截图在下面/);
+  const z = await look.run('phone_look', { zoom: 5 });
+  assert.equal(z.image.mediaType, 'image/png');
+  assert.deepEqual(look.calls.at(-1), ['zoom', { x: 800, y: 2070, w: 360, h: 360 }]);
+  assert.match(z.text, /放大了 \[5\] 按钮「发送」\(980,2250\) 周围（2 倍）/);
+});
+
+test('phone tools: what each call lands on — the app in front and the element the target resolves to, the app or link opened; leaving and looking name no app', async () => {
+  const f = fake();
+  await f.run('phone_look', {});
+  assert.equal(await f.tools.lands('phone_tap', { target: 5 }), '在 微信（com.tencent.mm） 里点 [5] 按钮「发送」(980,2250)');
+  assert.equal(await f.tools.lands('phone_tap', { target: [300, 610], twice: true }), '在 微信（com.tencent.mm） 里连点两下 (300,610)，那里是 [3] 字「在吗」(300,600)');
+  assert.equal(await f.tools.lands('phone_tap', { target: '张四' }), '在 微信（com.tencent.mm） 里点 "张四"（屏幕上没有）');
+  assert.equal(await f.tools.lands('phone_type', { text: '你好', enter: true }), '在 微信（com.tencent.mm） 里往 [4] 输入框「」(480,2250) ←光标 打「你好」，按了回车');
+  assert.equal(await f.tools.lands('phone_swipe', { direction: 'down' }), '在 微信（com.tencent.mm） 里往下翻');
+  assert.equal(await f.tools.lands('phone_key', { key: 'enter' }), '在 微信（com.tencent.mm） 里按回车');
+  assert.equal(await f.tools.lands('phone_key', { key: 'home' }), '按 Home 键回桌面');
+  assert.equal(await f.tools.lands('phone_open', { app: '支付宝' }), '打开 支付宝（com.eg.android.AlipayGphone）');
+  assert.equal(await f.tools.lands('phone_open', { app: '抖音' }), '打开「抖音」（手机上没找到这个 App）');
+  assert.equal(await f.tools.lands('phone_open', { link: 'alipays://platformapi/startapp' }), '打开链接 alipays://platformapi/startapp');
+  assert.equal(await f.tools.lands('phone_look', {}), '看屏幕');
+  assert.equal(await f.tools.lands('phone_wait', { appear: 'x' }), '等屏幕变化');
+  // the action right after uses the read its line was made from: what was judged is what is pressed
+  const reads = f.reads();
+  await f.tools.lands('phone_tap', { target: 5 });
+  await f.run('phone_tap', { target: 5 });
+  assert.equal(f.reads() - reads, 1 + 2, 'one read for the line (reused by the tap), two to see the screen settle');
+  f.state.off = '手机关着（他关的）';
+  assert.equal(await f.tools.lands('phone_tap', { target: 5 }), '手机用不了：手机关着（他关的）');
+  assert.deepEqual(await f.run('phone_tap', { target: 5 }), { error: true, text: '手机关着（他关的）' });
+});
+
+test('lands registry and the money tripwire: a tap by number on 确认支付 and a deep link through phone_open are refused; an ordinary tap goes on; a tool with no line is judged on its name and input', async () => {
+  const pay = [{ words: '订单详情', x: 540, y: 300 }, { words: '确认支付', x: 540, y: 2100, w: 900, h: 140, type: B }];
+  const f = fake({ screens: { pay }, at: 'pay', app: { pkg: 'com.shop', name: '某商城' } });
+  const offs = PHONE_TOOLS.map((n) => registerLands(n, (input) => f.tools.lands(n, input)));
+  try {
+    assert.ok(PHONE_TOOLS.every(hasLands));
+    await f.run('phone_look', {});
+    const judge = async (tool, input) => moneyGate({ tool, input, lands: (await lands(tool, input)) ?? '' });
+    assert.deepEqual(await judge('phone_tap', { target: 2 }), { kind: 'money', what: '在 某商城（com.shop） 里点 [2] 按钮「确认支付」(540,2100)' }, 'by number: the line names the words');
+    assert.equal((await judge('phone_open', { link: 'alipays://platformapi/startapp?appId=20000056' })).kind, 'money');
+    assert.equal((await judge('phone_open', { app: '支付宝' })).what, '打开 支付宝（com.eg.android.AlipayGphone）', 'a name becomes the package the list knows');
+    assert.equal(await judge('phone_tap', { target: 1 }), null, 'an ordinary tap');
+    assert.equal(await judge('phone_key', { key: 'back' }), null);
+    f.state.app = { pkg: 'com.eg.android.AlipayGphone', name: '支付宝' };
+    assert.equal((await judge('phone_swipe', { direction: 'down' })).kind, 'money', 'inside a money app');
+    assert.equal(await judge('phone_key', { key: 'home' }), null, 'leaving is let');
+    assert.equal(await judge('phone_look', {}), null, 'looking is let');
+  } finally { for (const off of offs) off(); }
+  assert.equal(hasLands('phone_tap'), false);
+  assert.equal(await lands('phone_tap', {}), null);
+  assert.deepEqual(moneyGate({ tool: 'web_fetch', input: { url: 'weixin://dl/business' } }), { kind: 'money', what: '打开一个付款的链接' });
+  assert.deepEqual(moneyGate({ tool: 'x', input: { a: ['提交订单'] } }), { kind: 'money', what: '「提交订单」' });
+  assert.equal(moneyGate({ tool: 'web_search', input: { query: '天气' } }), null);
+});
+
+test('phone tools: seven, each with a short Chinese description and its own parameters; none takes a device', () => {
+  const defs = toolDefs();
+  assert.deepEqual(defs.map((d) => d.name), PHONE_TOOLS);
+  for (const d of defs) {
+    assert.ok(d.description.length > 20 && d.description.length < 260, `${d.name}: ${d.description.length}`);
+    assert.match(d.description, /[一-鿿]/);
+    assert.ok(!('device' in d.parameters.properties));
+    assert.doesNotMatch(d.description, /\{\w+\}/, `${d.name}: every placeholder filled`);
+  }
+});

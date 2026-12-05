@@ -5,30 +5,30 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHowto, fileOf, batchLaunch, batchFailures, errorType, isRefusal, placeName } from '../src/dot/howto.js';
+import { createHowto, fileOf, errorType, isRefusal, placeName } from '../src/dot/howto.js';
 import { deny } from '../src/refusals.js';
 
 const P = 'mcp__dot-phone__';
 const dirOf = () => mkdtempSync(join(tmpdir(), 'howto-'));
 
-test('howto: steps per place (a batch counts its steps), real errors kept (refusals and batch failures sorted); a thing\'s end logs each place with the book\'s outcome, time and cost', () => {
+test('howto: steps per place, real errors kept (refusals sorted out); a thing\'s end logs each place with the book\'s outcome, time and cost', () => {
   const dir = dirOf();
   let t = Date.now();
   const h = createHowto({ dir, minSteps: 4, now: () => t });
   h.step('s1', 'phone', `${P}mobile_list_elements_on_screen`, {});
   h.step('s1', '小黑盒', `${P}mobile_launch_app`, { packageName: 'com.max.xiaoheihe' });
   h.step('s1', '小黑盒', `${P}mobile_click_on_screen_at_coordinates`, { x: 421, y: 428 }, { isError: true, error: 'Error: approval rejected by the user' });
-  h.step('s1', '小黑盒', `${P}mobile_batch_commands`, { steps: [{ name: 'mobile_click_on_screen_at_coordinates' }, { name: 'mobile_type_keys' }] }, { error: 'Step 1 (click) ok\nStep 2 (mobile_type_keys) failed: element not found' });
+  h.step('s1', '小黑盒', `${P}mobile_type_keys`, { text: 'x' }, { isError: true, error: 'element not found' });
   h.step('s1', '小黑盒', `${P}mobile_click_on_screen_at_coordinates`, { x: 1, y: 1 }, { isError: true, error: 'Error: 这一步要先问过他：装一个 App。' });
   t += 60000;
   const learn = h.end('s1', { thing: 't1', task: '去小黑盒搜 https://x.y 浮游世界', outcome: 'done', ms: 60000, tokens: 50000 });
-  assert.deepEqual(learn.map((r) => [r.app, r.steps, r.errors, r.outcome]), [['小黑盒', 5, ['element not found'], 'done']], 'refusals and gates are not mistakes in the app');
+  assert.deepEqual(learn.map((r) => [r.app, r.steps, r.errors, r.outcome]), [['小黑盒', 4, ['element not found'], 'done']], 'refusals and gates are not mistakes in the app');
   assert.equal(learn[0].task, '去小黑盒搜 （链接） 浮游世界');
-  assert.equal(learn[0].tokens, Math.round(50000 * 0.83));
-  assert.match(learn[0].calls[2], /^batch_commands\(click_on_screen_at_coordinates\+type_keys\) ✗ element not found/);
+  assert.equal(learn[0].tokens, Math.round(50000 * 0.8));
+  assert.match(learn[0].calls[2], /^type_keys\(x\) ✗ element not found/);
   assert.match(learn[0].calls[3], /⊘$/);
   const log = readFileSync(join(dir, '_log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  assert.deepEqual(log.map(({ thing, app, steps, outcome, ms, tokens, share }) => [thing, app, steps, outcome, ms, tokens, share]), [['t1', 'phone', 1, 'done', 60000, 50000, 0.17], ['t1', '小黑盒', 5, 'done', 60000, 50000, 0.83]]);
+  assert.deepEqual(log.map(({ thing, app, steps, outcome, ms, tokens, share }) => [thing, app, steps, outcome, ms, tokens, share]), [['t1', 'phone', 1, 'done', 60000, 50000, 0.2], ['t1', '小黑盒', 4, 'done', 60000, 50000, 0.8]]);
   assert.deepEqual(h.apps(), ['phone', '小黑盒'], 'the phone itself is a place');
   assert.deepEqual(h.end('s1'), [], 'a session with nothing open: nothing');
   // the same place again within the cooldown: logged, not reflected on; a run that broke off is worth it once the cooldown is over
@@ -39,8 +39,6 @@ test('howto: steps per place (a batch counts its steps), real errors kept (refus
   assert.equal(h.end('s3', { outcome: 'timeout' }).length, 1, 'broke off');
   assert.equal(fileOf('a/b c'), 'a_b_c.md');
   assert.equal(placeName('phone'), '这台手机（桌面、设置、通知栏、输入法、系统弹窗）');
-  assert.equal(batchLaunch({ steps: [{ name: 'mobile_launch_app', arguments: { packageName: 'com.x' } }] }), 'com.x');
-  assert.deepEqual(batchFailures('Step 3 (mobile_click) failed: nope\nStep 4 (x) ok'), ['nope']);
   assert.equal(errorType('Error: no element "这是一大段从屏幕上抄下来的帖子正文内容呢" at https://a.b/c\nmore'), 'Error: no element "…" at （链接）');
   assert.ok(isRefusal('dsh-interlude: 她自己的时间里，在 小黑盒 打字') && isRefusal('这一步要他本人来：验证码') && !isRefusal('element not found'));
 });

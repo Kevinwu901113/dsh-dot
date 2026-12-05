@@ -31,7 +31,7 @@ dot 是一个在自己手机上过日子的角色：有自己的手机、账号�
 | 地方 | 是什么 | 读什么 | 写什么 | 预设和工具 |
 |---|---|---|---|---|
 | 拿主意 | 她的对话：插件为她开的那一个（`dot/sessions.js`） | 人设卡的 `decide` 部分（`interlude:canon` 段）、`dot.rules`、记忆（`dot:memory`）、手机 / 电脑 / QQ 在她这边的那段（`phone.hers`、`dot.computer.hers`、`qq.channel`）、跟着每次到达的短消息（`dot:now` 带事情簿那几行、`dot:recall`、`dot:facts`、`dot:said`、`dot:pushes`、`dot:woke`、`dot:say`）、进来的东西 | 交代手（`hands`）、要说的意思和要带的内容（`say` 的 `about` / `points`）、他的同意（`his_ok`）、记忆（`memory`）、`later`、`~/dot/her/` 下的文件。她在对话里写的字没有人读 | `dot` 预设（`cordis.patch.yml` `preset-dot`：读写文件、定时、目标、压缩）；`dot.lean` 时只留 `HER_TOOLS`（`src/tool-prefixes.js`） |
-| 动手 | 一件事一个会话（`dot/hands.js`），没有人设、记忆、QQ | 要做的事、手艺簿里那个地方的笔记、`dot.hands.system`、那个地方的操作说明（`phone.device` 等） | 设备上的操作；`done` / `ask_her` / `wait_for` | 四个预设 `dot-hands-phone` / `-computer` / `-host` / `-web`（`HANDS_PRESETS`）；设备工具由 compat 按 `hands:<地方>` 给 |
+| 动手 | 一件事一个会话（`dot/hands.js`），没有人设、记忆、QQ | 要做的事、手艺簿里那个地方的笔记、`dot.hands.system`、那个地方的操作说明（手机的在它的工具说明里） | 设备上的操作；`done` / `ask_her` / `wait_for` | 四个预设 `dot-hands-phone` / `-computer` / `-host` / `-web`（`HANDS_PRESETS`）；设备工具由 compat 按 `hands:<地方>` 给 |
 | 说 | 一次单独的调用（`dot/say.js`），系统提示词只有人设卡的 `say` 部分 | 最近的原话、事情簿给的事实、她 `about` 里那句意思、她的要点（`points`，和事情簿的句子同走「照着说」）、她的表情包、以前怎么回的 | 发出去的话，经一个出口（`dot/outlet.js`） | 不带工具；`dot.sayEffort`（off）、`dot.sayMaxTokens`（600） |
 
 ## 什么叫醒她，从哪进来
@@ -122,7 +122,7 @@ dot 是一个在自己手机上过日子的角色：有自己的手机、账号�
 
 ## 设备
 
-- **手机**（`src/phone/`，`docs/phone.md`）：插件下载、建 AVD、开机、接管的 Android 模拟器，`mcp__dot-phone__*`（mobile-mcp）。另有 `phone_type`（输入法打字并核对）、`phone_zoom`（放大一块屏幕）。通知靠 logcat 事件加 `dumpsys` 快照。她最后一步之后 `phoneHomeAfterMs`（3 分钟）回桌面。账号本 `~/.dsh/dsh-dot-accounts.json`。
+- **手机**（`src/phone/`，`docs/phone.md`）：插件下载、建 AVD、开机、接管的 Android 模拟器，七个工具 `phone_*`（`src/phone/tools.js`，底下是 mobile-mcp 带的 mobilecli 和 adb；打字走输入法并核对）。通知靠 logcat 事件加 `dumpsys` 快照。她最后一步之后 `phoneHomeAfterMs`（3 分钟）回桌面。账号本 `~/.dsh/dsh-dot-accounts.json`。
 - **电脑**（`src/computer/`，`docs/computer.md`，可选）：microsandbox 微型虚拟机（Intel Mac 用 Docker），网关带密钥，实时桌面挂在 dsh 自己的 web server 上。只共享 `computer.mounts`（`autoShare` 默认关）。电脑组件开着时 dsh 的 subprocess provider 换成进虚拟机的那个。
 - **QQ**（`src/qq/`，`docs/qq.md`）：电脑里的 NapCat 或 SnowLuma（OneBot 11），和手机同号；只认她的号，`qq.owner` 是他。消息直接叫醒她，她的话经它发出。需要电脑。
 - **和 qq-bridge 共处**（`src/compat/qq-bridge.js`，`docs/qq-bridge.md`）：每个会话归谁（`dot` / `dot-lean` / `hands:<地方>` / `qqb-sandbox` / `qqb-owner` / `other`），按归属藏工具；它的目录不共享进虚拟机；它的机器人号不回。
@@ -174,9 +174,10 @@ dot 是一个在自己手机上过日子的角色：有自己的手机、账号�
 | `src/persona/parts.js` | 卡切成几份、谁读哪份 |
 | `src/memory/memory.js` | 记忆组件：原话库、整理、每天一次、交接、`memory` / `recall` 工具、`dotMemory` 服务 |
 | `src/memory/recall.js`、`facts.js`、`store.js`、`when.js` | 召回、事实条、笔记和对象卡的数据规则、日子换算 |
-| `src/phone/phone.js` | 手机组件：安装、开机、接管、MCP、通知、`/phone`、`dshPhone` 服务 |
+| `src/phone/phone.js` | 手机组件：安装、开机、接管、通知、`/phone`、`dshPhone` 服务；七个工具的后端 |
+| `src/phone/tools.js` | 七个手机工具：屏幕文本、按号 / 字 / 坐标找元素、每个动作带回新屏幕、「落在哪」 |
 | `src/phone/apps.js` | `KNOWN_APPS`：她可能装的社交 App |
-| `src/phone/notifications.js`、`typing.js`、`accounts.js`、`live-view.js`、`mcp-entry.cjs` | 通知事件、输入法打字、账号本、实时画面、mobile-mcp 的入口 |
+| `src/phone/notifications.js`、`typing.js`、`accounts.js`、`live-view.js` | 通知事件、输入法打字、账号本、实时画面 |
 | `src/computer/vm.js` | 电脑组件：虚拟机生命周期、共享、`/computer`、`dshComputer` 服务 |
 | `src/computer/backends/` | microsandbox、Docker 两个后端，代理 |
 | `src/computer/gate.js` | 进虚拟机的工具的风险判定和审批、shell 卡住重发、工具审计 |
@@ -202,8 +203,8 @@ dot 是一个在自己手机上过日子的角色：有自己的手机、账号�
 | 钩子 / 服务 | 谁用，做什么 |
 |---|---|
 | `session/event` | `dot/turns.js`（一轮的开始结束、卡住）；`price.js` `noteRoute`（会话用哪个模型）；`dot/hands-wiring.js`（手的会话的进展）；`interlude/core.js`（他最后一句话、自己的时间的轮）；`memory/memory.js`（原话库、每轮结束量 token、交接） |
-| `tools/pre-execute` | `hands-wiring` `laneGate`（prepend，一个地方一把锁）、`preExecute`（四档闸门、不是这个地方的工具、她能写的地方、绕圈）；`phone.js`（装卸 App、像密码的字要审批，手机关着就拒）；`qq.js`（`qq_send` 的 `sendPolicy`、SnowLuma 工具的 `qqToolGate`）；`interlude`（自己的时间超预算就拒、社交 App 里打字要问）；`computer/gate.js`（进虚拟机的工具判风险，要审批） |
-| `tools/post-execute` | `hands-wiring` `onPostExecute`（手艺簿记步、同一个错和同一个屏幕的提醒）；`phone.js`（动作之后带上现在的屏幕文字） |
+| `tools/pre-execute` | `hands-wiring` `laneGate`（prepend，一个地方一把锁）、`preExecute`（四档闸门、不是这个地方的工具、她能写的地方、绕圈）；`qq.js`（`qq_send` 的 `sendPolicy`、SnowLuma 工具的 `qqToolGate`）；`interlude`（自己的时间超预算就拒、社交 App 里打字要问）；`computer/gate.js`（进虚拟机的工具判风险，要审批） |
+| `tools/post-execute` | `hands-wiring` `onPostExecute`（手艺簿记步、同一个错和同一个屏幕的提醒） |
 | `tools/execute` | `computer/gate.js`（虚拟机 shell 卡住时只看的调用换新 shell 重发一次，记用时） |
 | `tools/result` | `computer/gate.js`（每次 bash 和虚拟机工具调用进审计） |
 | `llm/stream` | `llm-gate.js`（全局：限速、结局分型、账号 held）；`dot/replay.js`（`replayKeep` > 0 时存她对话的请求） |
