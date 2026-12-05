@@ -158,6 +158,6 @@
 
 ## 14. 12-05：按接口文档归位（A–D）
 
-规格是两份文档，原样放在仓库里：[INTERFACES.md](INTERFACES.md)（核心与部件之间的五个口：进、出、常驻、拦、时机）和 [MEMORY-PROTOCOL.md](MEMORY-PROTOCOL.md)（核心与记忆之间的六个调用）。这一轮做 INTERFACES §8 的 A–D，E–H 没做。
+规格是两份文档：[INTERFACES.md](INTERFACES.md)（新主干直接做的事）和 [MEMORY-PROTOCOL.md](MEMORY-PROTOCOL.md)（核心与记忆之间的六个调用）。这一轮做了 INTERFACES v1 §8 的 A–D，E–H 没做。当天先把一切能力都做成「部件」、核心经五个口和它们打交道，随后收回（INTERFACES v2）：只有记忆留在接口后面，其余是主干直接写的代码。
 
-代码的样子：`src/trunk/index.js` 是核心——开、续她的会话，`deliver(event)` 是送事进会话的唯一入口，把各部件的块拼成系统提示，把各部件的工具挂上，先跑核心的范围规则（她的文件只在部件给的 `paths` 里）再按顺序跑各部件的 `check`，在固定时刻调 `observe` / `moment`。核心不认识任何部件的内部。`src/trunk/text.js` 是信封：她读到的每一行排版都在这里。`src/trunk/parts/` 一个部件一个文件：`channel`（QQ）、`hands`（手）、`clock`（定时与主动）、`ask`（问老师）、`memory`（记忆）、`persona`（人设卡）、`note`（行为说明）。部件的顺序就是她系统提示里块的顺序、也是拦的顺序，写在 `index.js` 最后。
+代码的样子：`src/trunk/index.js` 是主干——开、续她的会话，`deliver(event)` 是送事进会话的唯一入口，拼她的系统提示，挂她的工具，按固定顺序拦她的和她手的调用，改写宿主送进来的消息，在固定的几处调记忆盒子。`src/trunk/text.js` 是信封：她读到的每一行排版都在这里。`channel.js`（QQ）、`hands.js`（手）、`clock.js`（定时与主动）、`ask.js`（问老师）、`files.js`（她的文件夹）是普通的函数，由 `index.js` 直接调。记忆是 `src/memory-box/`。

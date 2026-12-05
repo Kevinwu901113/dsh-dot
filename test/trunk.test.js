@@ -13,9 +13,9 @@ import { apply as applyInterlude } from '../src/interlude/core.js';
 import { apply as applyQq } from '../src/qq/qq.js';
 import { newTrunk } from '../src/settings.js';
 import { applyTrunk, TRUNK_PRESET, TRUNK_SECTION, PROBE_FILE } from '../src/trunk/index.js';
-import { NOT_HERS } from '../src/trunk/parts/hands.js';
+import { NOT_HERS } from '../src/trunk/hands.js';
 import { classify as compatClassify } from '../src/compat/qq-bridge.js';
-import { createChannel, placeKey } from '../src/trunk/parts/channel.js';
+import { createChannel, placeKey } from '../src/trunk/channel.js';
 import { envelope, gapMs, messageText, sendProblem, MESSAGE_SOURCE } from '../src/trunk/text.js';
 
 const HIM = '987654321';
@@ -191,10 +191,9 @@ test('trunk memory (L0): a write or an edit that would take the file past its li
   h.stop();
 });
 
-test('trunk blocks: each built-in block of ours is within its limit (800 for the note, 300 for each part\'s), counted in characters', async () => {
-  const { blocksOf } = await import('../src/trunk/index.js');
-  const { notePart } = await import('../src/trunk/parts/note.js'), { handsBlocks } = await import('../src/trunk/parts/hands.js'), { clockBlocks } = await import('../src/trunk/parts/clock.js'), { askBlocks } = await import('../src/trunk/parts/ask.js');
-  const ours = [...blocksOf([notePart(), { blocks: handsBlocks }, { blocks: clockBlocks }, { blocks: askBlocks }]), ...handsBlocks('hand:phone')];
+test('trunk blocks: each built-in block of ours is within its limit (800 for the note, 300 for each usage and the hand\'s note), counted in characters', async () => {
+  const { herBlocks } = await import('../src/trunk/index.js'), { handNote } = await import('../src/trunk/hands.js');
+  const ours = [...herBlocks({ home: mkdtempSync(join(tmpdir(), 'home-')), ask: true }).filter((b) => b.owner === 'us'), handNote()];
   assert.deepEqual(ours.map((b) => [b.name, b.owner, b.limit]), [['note', 'us', 800], ['hands', 'us', 300], ['clock', 'us', 300], ['ask', 'us', 300], ['hand', 'us', 300]]);
   for (const b of ours) assert.ok([...b.text].length <= b.limit, `${b.name}: ${[...b.text].length} > ${b.limit}`);
 });
@@ -639,7 +638,7 @@ test('trunk probe: hand\'s schema in her request, whether tool:hand got past her
 });
 
 test('trunk chance: when the next may come — quiet from both, a gap of everyMin ±30%, inside the hours, perDay a local day', async () => {
-  const { nextChance, CHANCE_DEFAULTS: s } = await import('../src/trunk/parts/clock.js');
+  const { nextChance, CHANCE_DEFAULTS: s } = await import('../src/trunk/clock.js');
   const at = (hm, d = 5) => new Date(2026, 11, d, ...hm.split(':').map(Number)).getTime(), m = 60_000;
   const base = { jit: 0.5, day: '2026-12-5', n: 1 };
   assert.equal(nextChance(s, { ...base, at: at('09:00'), him: at('10:00') }, at('10:30')), at('11:30'), 'quiet 90 min after he spoke');
@@ -654,21 +653,21 @@ test('trunk chance: when the next may come — quiet from both, a gap of everyMi
 test('trunk chance: a message from no one goes in the way QQ messages do, with the facts only; send without `to` then goes to him; his word restarts the quiet; counted, audited, kept; /dot trunk chance sends one at once', async () => {
   const h = host();
   let clock = new Date(2026, 11, 5, 10, 0).getTime();
-  const t = bootNew(h, { now: () => clock, tickMs: 1e9 }), clockPart = t.parts.find((p) => p.name === 'clock');
+  const t = bootNew(h, { now: () => clock, tickMs: 1e9 });
   const m = 60_000;
   h.qq.emit(msg({ text: '在吗' }));
   await new Promise((r) => setTimeout(r, 40));
   const a = her(h);
   await a.ctx.tools.registered[0].execute({ bubbles: ['在'] });
   clock += 80 * m;
-  assert.equal(await clockPart.chance(), '', 'not quiet long enough');
+  assert.equal(await t.chance(), '', 'not quiet long enough');
   clock += 80 * m; // 12:40: quiet 160 min, past the first gap (at most 156 min after the start)
   a.status = 'running';
-  assert.equal(await clockPart.chance(), '', 'not while she is in a turn');
+  assert.equal(await t.chance(), '', 'not while she is in a turn');
   a.status = 'idle'; h.qq.connected = false;
-  assert.equal(await clockPart.chance(), '', 'not while QQ is not connected');
+  assert.equal(await t.chance(), '', 'not while QQ is not connected');
   h.qq.connected = true;
-  assert.match(await clockPart.chance(), /今天第 1 次/);
+  assert.match(await t.chance(), /今天第 1 次/);
   const c = a.followed.at(-1).content[0].text;
   assert.match(c, /^\[12-05 12:40\] 系统（这不是谁发来的消息）\n有一阵没人说话了。他上次说话：12-05 10:00，2 小时 40 分钟前。你上次跟他说话：12-05 10:00，2 小时 40 分钟前。手上没有在办的事。\n/);
   assert.doesNotMatch(c, /聊聊|关心/);
@@ -680,7 +679,7 @@ test('trunk chance: a message from no one goes in the way QQ messages do, with t
   clock += 100 * m; h.qq.emit(msg({ text: '刚开完会' }));
   await new Promise((r) => setTimeout(r, 40));
   clock += 80 * m;
-  assert.equal(await clockPart.chance(), '');
+  assert.equal(await t.chance(), '');
   // a restart keeps the count and the last chance
   const st = JSON.parse(readFileSync(join(h.dsh, 'dsh-dot-trunk.json'), 'utf8')).chance;
   assert.equal(st.n, 1); assert.equal(st.at, new Date(2026, 11, 5, 12, 40).getTime());
@@ -689,7 +688,7 @@ test('trunk chance: a message from no one goes in the way QQ messages do, with t
   assert.match((await h.cmd().handler({ rawInput: 'trunk chance' })).text, /送了（今天第 2 次）/);
   assert.match((await h.cmd().handler({ rawInput: 'trunk chance' })).text, /今天第 3 次/);
   clock += 300 * m;
-  assert.equal(await clockPart.chance(), '', 'three today');
+  assert.equal(await t.chance(), '', 'three today');
   assert.match(t.status(), /下一次最早 12-06 09:\d\d/);
   h.stop();
 });
@@ -697,7 +696,7 @@ test('trunk chance: a message from no one goes in the way QQ messages do, with t
 test('trunk chance: dot.chance.off — none, and none by hand either', async () => {
   const h = host();
   const t = applyTrunk(h.ctx, { home: h.home, herEffort: '', chance: { off: true } }, { logger: h.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, now: () => Date.now() + 864e5, tickMs: 1e9 } });
-  assert.match(await t.parts.find((p) => p.name === 'clock').chance(true), /关着/);
+  assert.match(await t.chance(true), /关着/);
   assert.match(t.status(), /主动机会：关着/);
   h.stop();
 });
@@ -766,12 +765,15 @@ test('trunk pre-step: what the host puts into her conversation goes in the envel
   h.stop();
 });
 
-test('trunk observe and recall: parts hear what went in, what she said, what she handed over; a message gets what a part recalled, within its time and length, marked as old', async () => {
+test('trunk observe, recall and moments: her memory hears what went in, what she said, what she handed over, when her conversation is opened and a hand comes and goes; a message gets what it recalled, within its time and length, marked as old; its errors are audited and not in her way', async () => {
   const h = host();
-  const heard = [];
+  const heard = [], moments = [];
   let answer = async () => null;
-  const fake = () => [{ name: 'fake', observe: (e) => { heard.push(e); }, recall: (e) => answer(e) }, { name: 'broken', observe: () => { throw new Error('no'); }, recall: () => { throw new Error('no'); } }];
-  const t = applyTrunk(h.ctx, { home: h.home, herEffort: '', recall: { timeoutMs: 50, maxChars: 8 } }, { logger: h.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, tickMs: 1e9, parts: fake } });
+  const box = () => ({
+    blocks: () => [], tools: () => ({}), check: () => null, moment: (name, info) => { moments.push([name, info]); },
+    observe: (e) => { heard.push(e); if (e.kind === 'said') throw new Error('no'); }, recall: (e) => answer(e),
+  });
+  const t = applyTrunk(h.ctx, { home: h.home, herEffort: '', recall: { timeoutMs: 50, maxChars: 8 } }, { logger: h.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, tickMs: 1e9, createMemory: box } });
   answer = async (e) => ({ text: `他说过：${e.text.slice(4)}很久以前` });
   h.qq.emit(msg({ text: '粉店' }));
   await new Promise((r) => setTimeout(r, 40));
@@ -781,7 +783,11 @@ test('trunk observe and recall: parts hear what went in, what she said, what she
   await a.ctx.tools.registered[0].execute({ bubbles: ['那家关了'] });
   a.ctx.tools.guards[0]({ name: 'hand', input: { agent_preset: 'dot-hands-web', prompt: '查粉店还开不开' } });
   assert.deepEqual(heard.slice(1).map((e) => [e.kind, e.place, e.text]), [['said', `user:${HIM}`, '那家关了'], ['task', 'hand:web', '查粉店还开不开']]);
-  assert.ok(h.audit.some((e) => e.event === 'trunk-part-error' && e.part === 'broken' && e.method === 'observe'));
+  assert.ok(h.audit.some((e) => e.event === 'trunk-part-error' && e.part === 'memory' && e.method === 'observe'), 'its error audited; the send went all the same');
+  const kid = asChild(child('c1', 'web'));
+  await h.emit('agent/created', { agent: kid }); await h.emit('agent/disposed', { agent: kid });
+  await h.emit('session/event', { id: 's1' }, { type: 'compaction/end', data: {} });
+  assert.deepEqual(moments, [['opened', { how: 'start' }], ['hand', { id: 'c1', place: 'web', live: true }], ['hand', { id: 'c1', place: 'web', live: false }], ['opened', { how: 'compact' }]]);
   // too slow, or nothing: the message alone; a system thing is not asked
   answer = () => new Promise((r) => setTimeout(() => r({ text: '迟了' }), 200));
   h.qq.emit(msg({ text: '慢' }));
@@ -790,6 +796,10 @@ test('trunk observe and recall: parts hear what went in, what she said, what she
   answer = async () => { throw new Error('x'); };
   await t.deliver({ kind: 'system', text: '有一阵没人说话了。' });
   assert.doesNotMatch(a.followed.at(-1).content[0].text, /记忆里翻到的/);
+  h.qq.emit(msg({ text: '再来' }));
+  await new Promise((r) => setTimeout(r, 40));
+  assert.match(a.followed.at(-1).content[0].text, /\[他\]：再来$/, 'a recall that throws: the message alone');
+  assert.ok(h.audit.some((e) => e.event === 'trunk-part-error' && e.part === 'memory' && e.method === 'recall'));
   h.stop();
 });
 

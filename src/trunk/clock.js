@@ -1,11 +1,11 @@
-// dsh-dot/trunk/parts/clock: time — her reminders (the host's schedule tools, kept to her one conversation) and a chance:
+// dsh-dot/trunk/clock: time — her reminders (the host's schedule tools, kept to her one conversation) and a chance:
 // after a quiet while, now and then, one message into her conversation that says this is a time she could find him —
 // the facts only: the time, how long since he and she last spoke, whether a hand is busy. Whether she does, and what
 // she says, is hers. Settings: dot.chance; what is kept: dsh-dot-trunk.json "chance".
-import { prompt, table } from '../../prompts.js';
-import { oneLine } from '../../cut.js';
-import { PLACE_NAME, stampOf } from '../text.js';
-import { textOf } from '../probe.js';
+import { prompt, table } from '../prompts.js';
+import { oneLine } from '../cut.js';
+import { stampOf } from './text.js';
+import { textOf } from './probe.js';
 
 /** The host's schedule tools in her preset: a reminder she sets comes back into her conversation as a message. */
 export const SCHEDULE_TOOLS = ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'];
@@ -59,47 +59,37 @@ export function scheduleEvent(m) {
 }
 
 /** How she sets a reminder, with this machine's time zone. */
-export const clockBlocks = (who = 'her') => (who === 'her' ? [{ name: 'clock', owner: 'us', limit: 300, text: prompt('dot.trunk.clock.usage', { tz: Intl.DateTimeFormat().resolvedOptions().timeZone }) }] : []);
+export const clockUsage = () => ({ name: 'clock', owner: 'us', limit: 300, text: prompt('dot.trunk.clock.usage', { tz: Intl.DateTimeFormat().resolvedOptions().timeZone }) });
 
-/** The clock part. `tickMs`: how often a chance is looked for (tests pass a large one). */
-export function clockPart(core, { tickMs = 60_000 } = {}) {
-  const { ctx, store, now, audit } = core;
-  const s = chanceSettings(core.cfg.chance);
+/** A reminder goes to her conversation only: another target opens a session in her folder that is not her. '' when it may go. */
+export const scheduleRefusal = (tool, input) => (!SCHEDULE_TOOLS.includes(tool) || input.target === undefined || input.target === 'this_session' ? '' : prompt('dot.trunk.refused.schedule', { target: input.target }));
+
+/** The chance, by dot.chance (`settings`), kept in `store` ("chance"); `busy()`: the places a hand is busy at, by name. */
+export function createChance({ settings, store, now, qq, busy, inTurn, deliver, audit }) {
+  const s = chanceSettings(settings);
   const st = () => store.get('chance') ?? {};
   const note = (patch) => store.set('chance', { ...st(), ...patch });
   if (st().jit == null) note({ at: now(), jit: Math.random() }); // a first start waits a gap, like a restart
   async function chance(forced = false) {
-    const t = now(), c = st(), q = ctx.get('dshQq');
-    const busy = [...core.hands()].filter(([id]) => ctx.get('agents')?.get?.(id)?.status === 'running').map(([, p]) => PLACE_NAME[p] ?? p);
+    const t = now(), c = st(), q = qq();
+    const hands = busy();
     if (!q?.owner) return 'QQ 里没设他的号码（/qq owner），不知道他是谁';
     if (s.off) return 'dot.chance.off 是 true：关着';
-    if (!forced && (t < nextChance(s, c, t) || busy.length || core.her()?.status === 'running' || !q.connected)) return '';
+    if (!forced && (t < nextChance(s, c, t) || hands.length || inTurn() || !q.connected)) return '';
     const n = (c.day === dayOf(t) ? c.n ?? 0 : 0) + 1;
     note({ at: t, day: dayOf(t), n, jit: Math.random() });
-    await core.deliver({ at: t, kind: 'system', text: chanceText({ now: t, him: c.him, her: c.her, hands: busy }), replyTo: 'owner' });
-    audit('trunk-chance', { forced, n, him: c.him ?? null, her: c.her ?? null, hands: busy });
+    await deliver({ at: t, kind: 'system', text: chanceText({ now: t, him: c.him, her: c.her, hands }), replyTo: 'owner' });
+    audit('trunk-chance', { forced, n, him: c.him ?? null, her: c.her ?? null, hands });
     return `送了（今天第 ${n} 次）`;
   }
-  const tick = setInterval(() => chance().catch((err) => core.logger.warn(`trunk: chance: ${err.message}`)), tickMs);
-  tick.unref?.();
-  ctx.effect(() => () => clearInterval(tick), 'dsh-dot/trunk: chances');
   return {
-    name: 'clock', chance,
-    blocks: clockBlocks,
-    tools: () => ({ host: SCHEDULE_TOOLS }),
-    inbound: { schedule: scheduleEvent },
-    // A reminder goes to this conversation only: another target opens a session in her folder that is not her.
-    check({ who, tool, input }) {
-      if (who !== 'her' || !SCHEDULE_TOOLS.includes(tool) || input.target === undefined || input.target === 'this_session') return null;
-      return { refuse: prompt('dot.trunk.refused.schedule', { target: input.target }) };
-    },
-    // He spoke (anywhere), or she spoke to him in his private chat: the quiet starts again.
-    observe(e) {
-      const owner = ctx.get('dshQq')?.owner;
+    chance,
+    /** He spoke (anywhere), or she spoke to him in his private chat: the quiet starts again. */
+    heard(e) {
+      const owner = qq()?.owner;
       if (e.kind === 'message' && e.from === 'owner') note({ him: now() });
       if (e.kind === 'said' && owner && e.place === `user:${owner}`) note({ her: now() });
     },
-    command: async (arg) => (arg === 'trunk chance' ? `主动机会：${await chance(true)}` : undefined),
     status: () => {
       const c = st(), next = nextChance(s, c, now()), today = c.day === dayOf(now()) ? c.n ?? 0 : 0;
       return `主动机会：${s.off ? '关着（dot.chance.off）' : `下一次最早 ${Number.isFinite(next) ? stampOf(next) : '没有'}（还要手上没事、她不在一轮里、QQ 连着）`} · 今天 ${today}/${s.perDay} 次 · /dot trunk chance 立刻送一次`;

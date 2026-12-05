@@ -1,5 +1,5 @@
 // dsh-dot/trunk/text: the new trunk's envelope — every word of layout she reads around what comes in, and what she is
-// told a send did. No state and no host here: the core (index.js) and the parts call these.
+// told a send did. No state and no host here: index.js and the files beside it call these.
 //
 // One thing that comes in (docs/INTERFACES.md §1) is one message: a first line with the time and where it is from, then
 // the thing. For QQ: one line a message, and what starts a line is the code's — the time, then [他] (his number, as the
@@ -30,7 +30,7 @@ export function quoteLine(q) {
 }
 
 const SYSTEM = '系统（这不是谁发来的消息）';
-/** What follows the time on the first line: the place, or that no one sent it. `label` (the part's own words) wins. */
+/** What follows the time on the first line: the place, or that no one sent it. `label` (the caller's own words) wins. */
 function labelOf(e) {
   if (e.label) return e.label;
   if (e.kind !== 'message') return SYSTEM;
@@ -40,7 +40,7 @@ function labelOf(e) {
 /** One thing as she reads it: `[time] where`, then its text. */
 export const envelope = (e) => `[${stampOf(Number.isFinite(e.at) ? e.at : Date.now())}] ${labelOf(e)}\n${e.text ?? ''}`;
 
-/** What a part's recall found, put under the message it was for (MEMORY-PROTOCOL.md C7). */
+/** What her memory recalled, put under the message it was for (MEMORY-PROTOCOL.md C7). */
 export const withRecall = (text, found) => (found ? `${text}\n（记忆里翻到的，旧的，不一定准）\n${found}` : text);
 
 /** A batch's first line after the time: 私聊, or 群 <number> <its name, bracket-free>. */

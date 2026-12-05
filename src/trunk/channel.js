@@ -1,12 +1,12 @@
-// dsh-dot/trunk/parts/channel: QQ, in and out. In: messages from one place are held until that place has been quiet
+// dsh-dot/trunk/channel: QQ, in and out. In: messages from one place are held until that place has been quiet
 // quietMs (every message restarts it), never longer than maxMs after the first, then go to her as one `message` (the
-// core's deliver). Out: her `send` — one to three bubbles, one QQ message each, paced like typing; when the place she
+// trunk's deliver). Out: her `send` — one to three bubbles, one QQ message each, paced like typing; when the place she
 // is sending to says something meanwhile, what is not sent yet is not sent, and she is told so.
 // Nothing she writes outside send goes anywhere: this file is the only thing in the trunk that calls qq.send.
-import { prompt } from '../../prompts.js';
-import { oneLine } from '../../cut.js';
-import { gapMs, linesOf, placeOf, sendProblem, sentText, whereOf, markOf } from '../text.js';
-import { textOf } from '../probe.js';
+import { prompt } from '../prompts.js';
+import { oneLine } from '../cut.js';
+import { gapMs, linesOf, placeOf, sendProblem, sentText, whereOf, markOf } from './text.js';
+import { textOf } from './probe.js';
 
 /** "owner" / a bare number / "user:<n>" / "group:<n>" → the place key a message from there would have. */
 export function placeKey(to, owner) {
@@ -18,7 +18,7 @@ export function placeKey(to, owner) {
 
 /**
  * @param o.qq        () → the dshQq service (or undefined)
- * @param o.deliver   async (event) — a batch, as one `message`, goes into her conversation (the core's one way in)
+ * @param o.deliver   async (event) — a batch, as one `message`, goes into her conversation (the trunk's one way in)
  * @param o.replyTo   () → where a send without `to` goes ('' before anything came in)
  * @param o.store     () → the attachment store (pictures she can see), or undefined
  * @param o.quietMs / o.maxMs  the batch's clocks
@@ -136,27 +136,15 @@ export function createChannel({ qq, deliver, replyTo, store = () => undefined, q
 /** His words typed into dsh itself (host kind `user`): a message of his, not from QQ, to his private chat. */
 export const typedEvent = (m) => ({ kind: 'message', place: 'dsh', from: 'owner', label: prompt('dot.trunk.typed').trim(), text: `${markOf({ owner: true })}：${oneLine(textOf(m?.content))}`, replyTo: 'owner' });
 
-/** The QQ part: `send`, QQ's messages in through the core's deliver, and his words typed into dsh (`inbound.user`). */
-export function channelPart(core, { quietMs, maxMs, sleep } = {}) {
-  const { ctx } = core, qq = () => ctx.get('dshQq');
-  const ch = createChannel({ qq, deliver: core.deliver, replyTo: core.replyTo, store: () => ctx.get('attachments'), quietMs, maxMs, ...(sleep ? { sleep } : {}), audit: core.audit, logger: core.logger });
-  const sendTool = {
-    name: 'send',
-    description: prompt('dot.trunk.send-tool'),
-    parameters: { type: 'object', properties: { to: { type: 'string' }, bubbles: { type: 'array', items: { type: 'string' } }, images: { type: 'array', items: { type: 'string' } }, sticker: { type: 'string' } }, additionalProperties: false },
-    output: { schema: { type: 'object', properties: { status: { type: 'string' } }, required: ['status'], additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: sentText(v) }] },
-    execute: async (args) => {
-      const r = await ch.send(args);
-      if (r.sent) core.tell({ at: core.now(), kind: 'said', place: placeKey(r.to, qq()?.owner), text: r.said.join('\n') });
-      return r;
-    },
-  };
-  ctx.inject(['dshQq'], (c) => c.effect(() => c.dshQq.onMessage?.(ch.heard) ?? (() => {}), 'dsh-dot/trunk: qq messages'));
-  ctx.effect(() => () => ch.stop(), 'dsh-dot/trunk: batches waiting');
-  return {
-    name: 'channel', send: ch.send,
-    tools: () => ({ tools: [sendTool] }),
-    inbound: { user: typedEvent },
-    status: () => { const q = qq(); return `QQ：${q?.connected ? `连着，主人 ${q.owner || '没设'}` : '没连上'} · 来处：${core.replyTo() || '还没有'} · 等着送进去的：${JSON.stringify(ch.pending())}`; },
-  };
-}
+/** Her `send` (the channel's), whose sends that said something are passed to `said` (the result). */
+export const sendTool = (ch, said) => ({
+  name: 'send',
+  description: prompt('dot.trunk.send-tool'),
+  parameters: { type: 'object', properties: { to: { type: 'string' }, bubbles: { type: 'array', items: { type: 'string' } }, images: { type: 'array', items: { type: 'string' } }, sticker: { type: 'string' } }, additionalProperties: false },
+  output: { schema: { type: 'object', properties: { status: { type: 'string' } }, required: ['status'], additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: sentText(v) }] },
+  execute: async (args) => {
+    const r = await ch.send(args);
+    if (r.sent) said(r);
+    return r;
+  },
+});
