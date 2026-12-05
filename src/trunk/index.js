@@ -28,7 +28,8 @@ import { effortFor } from '../llm-gate.js';
 import { buildText } from '../build.js';
 import { head } from '../cut.js';
 import { askSettings, createAsk } from '../dot/ask.js';
-import { classify, classifyComputer, classifyHost } from '../dot/gates.js';
+import { classifyComputer } from '../dot/gates.js';
+import { phoneGate } from './gate.js';
 import { handsPlaceOf, PHONE_TOOL_PREFIX, PHONE_TYPE_TOOL, VM_TOOL_PREFIX } from '../tool-prefixes.js';
 import { deny } from '../refusals.js';
 import { MEMORY_FILE, MESSAGE_SOURCE, sentText, systemText } from './text.js';
@@ -263,38 +264,37 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     if (place) {
       hands.set(agent.id, place); starting.delete(place);
       probe.note('hands.created', { n: hands.size, agentPreset: h.agentPreset ?? null, origin: h.origin ?? null, parentSession: h.parentSession ?? null, cwd: h.cwd ?? null });
+      // What a hand starts with: whose device this is and the three things not to do. The rest it is told in the task.
+      try { agent.ctx?.systemPrompt?.section?.({ name: 'dot-trunk:hand', order: 5, interpolate: false, text: () => prompt('dot.trunk.hand.note') }); } catch { /* the hand goes without the note */ }
       audit('trunk-hand-started', { session: agent.id, place });
     } else if (hers(agent)) setup(agent);
   });
   ctx.on('agent/disposed', ({ agent } = {}) => { if (current?.agent === agent) current = null; hands.delete(agent?.id); });
-  // The gates on her hands' calls (dot/gates.js, as the old trunk judged them), first of the hooks: a step that needs him
-  // or is not done at all is refused with why, and nothing else is kept — the hand stops and says so in its last words.
+  // What code holds in front of her hands, first of the hooks. On her phone: money, and nothing else (trunk/gate.js) — the
+  // rest is hers to learn. On her computer: still the old trunk's judgement (dot/gates.js), until it is redrawn the same way.
   ctx.on('tools/pre-execute', async (exec, next) => {
     const place = handOf(exec?.agent?.session?.header);
     if (!place) return next();
     const name = String(exec.name ?? ''), input = exec.input ?? exec.args ?? exec.arguments ?? {};
-    let g = null;
+    let g = null, why = '';
     gated.calls++;
-    if (place === 'host') { exec.dotGated = true; g = classifyHost({ tool: name, input }); }
-    else if (name.startsWith(PHONE_TOOL_PREFIX) || name === PHONE_TYPE_TOOL) {
+    if (name.startsWith(PHONE_TOOL_PREFIX) || name === PHONE_TYPE_TOOL) {
       const ph = ctx.get('dshPhone');
-      let fg = null, seen = ph?.lastScreen ?? null;
-      try { fg = String((await ph?.foreground?.()) ?? '') || null; } catch { /* not known: the gates ask */ }
+      let fg = '', seen = ph?.lastScreen ?? null;
+      try { fg = String((await ph?.foreground?.()) ?? ''); } catch { /* not known: only the words under the press are left to go by */ }
       if (/click|tap|press|batch/.test(name) && (!seen || Date.now() - (seen.at ?? 0) > 5000)) { try { await ph?.screenItems?.(); seen = ph?.lastScreen ?? null; } catch { seen = null; } }
-      g = classify({ tool: name, input, screen: seen, fg });
+      g = phoneGate({ tool: name, input, fg, items: seen?.items ?? [] });
+      if (g) why = prompt(g.kind === 'money' ? 'dot.trunk.gate.money' : 'dot.trunk.gate.redo', { what: g.what });
     } else if (name === 'bash' || name.startsWith(VM_TOOL_PREFIX)) {
       const pc = ctx.get('dshComputer'), acts = Boolean(pc?.gate?.acts?.(name));
       exec.dotGated = true; // computer/gate.js leaves these calls to the gates here
       g = classifyComputer({ tool: name, input, risk: pc?.gate?.riskOf?.(exec) ?? null, acts, page: acts ? (await pc?.page?.()) ?? null : null });
+      if (g) why = prompt({ refuse: 'dot.gates.refuse', forbid: 'dot.trunk.gate.forbid', him: 'dot.trunk.gate.him' }[g.tier] ?? 'dot.trunk.gate.ask', { what: g.what });
     }
-    // Typing a phone number is hers to do (his word, 12-05): a number is how an account is opened, and the code it brings
-    // still comes to him. The old trunk asked him each time; here nothing can hear his yes, so asking was the same as never.
-    if (g?.kind === 'phone-number') g = null;
-    const why = g && prompt({ refuse: 'dot.gates.refuse', forbid: 'dot.trunk.gate.forbid', him: 'dot.trunk.gate.him' }[g.tier] ?? 'dot.trunk.gate.ask', { what: g.what });
-    if (g) { gated.refused++; gated.last = { tool: name, place, tier: g.tier, why }; }
+    if (g) { gated.refused++; gated.last = { tool: name, place, kind: g.kind, why }; }
     probe.note('hands.gate', { ...gated });
     if (!g) return next();
-    audit('trunk-gate', { session: exec.agent.session.id, place, tool: name, tier: g.tier, kind: g.kind, what: g.what });
+    audit('trunk-gate', { session: exec.agent.session.id, place, tool: name, kind: g.kind, what: g.what });
     return deny(why);
   }, { prepend: true });
   ctx.on('tools/change', () => current?.hide());
