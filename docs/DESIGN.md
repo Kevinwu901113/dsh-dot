@@ -1359,3 +1359,8 @@ Kevin："感觉现在很难给他长任务。他很容易直接结束然后就�
 没加机制、记着的：`schedule_list` / `schedule_edit` 是整台宿主的任务，她能改、删他在别处定的（只在行为说明里说了那些是他的）；到点那条说「from the user」，她可能当成他发的；rrule 对 deepseek-flash 可能难写（错了工具会返回 `invalid_rule`，看她会不会改对）；她和他用同一个 schedule 服务，`newSessionIntervalSeconds` 之类的设置也共用。
 
 **行为说明**（`dot.trunk.behavior`）在「不用应声、不用汇报」那段后面加了一句：有时会进来一条第一行写着「系统」的消息，说一阵没人说话了；那不是谁发来的，是告诉她现在是她自己的时候，可以去找他，可以做自己的事，也可以什么都不做。没写「应该主动关心他」。
+
+### 12-05：按接口文档归位（INTERFACES.md §8 的 A–D）
+
+新主干照《接口文档 v1》《记忆接口协议 v1》（`docs/INTERFACES.md`、`docs/MEMORY-PROTOCOL.md`）重排：核心（`src/trunk/index.js`）只管会话、唯一入口 `deliver`、拼块、挂工具、跑拦、发时机；能力都在 `src/trunk/parts/` 的部件里；信封排版集中在 `src/trunk/text.js`。主动机会和定时的目标检查收进 `parts/clock.js`（行为照旧，不并进定时）；主动那条现在是一件普通的 `system` 事，带 `replyTo`，不再改核心里的来处。
+

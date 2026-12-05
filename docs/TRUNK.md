@@ -155,3 +155,9 @@
 安静一阵后偶尔往她会话里送一条系统消息：现在几点、他和她上次说话、手在不在办事，只有事实；找不找、说什么、什么都不做，她定。和 QQ 消息同一个入口，来处记成他的私聊，所以 `send` 不写 `to` 就发给他。设置 `dot.chance`（`quietMin` 90、`everyMin` 120 ±30%、`perDay` 3、`hours` [9, 23]、`off`），只在新主干下有。`/dot trunk chance` 手动送一次。细节见 DESIGN.md「12-04：换主干」的「第 4 步」。
 
 她自己定的提醒用宿主的 `dsh-tool-schedule`：`target: this_session` 到点往她这条会话里送一条消息（宿主固定的英文 `[SCHEDULE REMINDER]`，不改 `origin`），重启后还在；guard 只拦另开会话的 `target`。
+
+## 14. 12-05：按接口文档归位（A–D）
+
+规格是两份文档，原样放在仓库里：[INTERFACES.md](INTERFACES.md)（核心与部件之间的五个口：进、出、常驻、拦、时机）和 [MEMORY-PROTOCOL.md](MEMORY-PROTOCOL.md)（核心与记忆之间的六个调用）。这一轮做 INTERFACES §8 的 A–D，E–H 没做。
+
+代码的样子：`src/trunk/index.js` 是核心——开、续她的会话，`deliver(event)` 是送事进会话的唯一入口，把各部件的块拼成系统提示，把各部件的工具挂上，先跑核心的范围规则（她的文件只在部件给的 `paths` 里）再按顺序跑各部件的 `check`，在固定时刻调 `observe` / `moment`。核心不认识任何部件的内部。`src/trunk/text.js` 是信封：她读到的每一行排版都在这里。`src/trunk/parts/` 一个部件一个文件：`channel`（QQ）、`hands`（手）、`clock`（定时与主动）、`ask`（问老师）、`memory`（记忆）、`persona`（人设卡）、`note`（行为说明）。部件的顺序就是她系统提示里块的顺序、也是拦的顺序，写在 `index.js` 最后。

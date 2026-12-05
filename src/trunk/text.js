@@ -1,23 +1,22 @@
-// dsh-dot/trunk/text: the new trunk's words — what reaches her as one message, what she is told a send did, and her
-// whole system prompt. No state and no host here: the channel (channel.js) and the wiring (index.js) call these.
+// dsh-dot/trunk/text: the new trunk's envelope — every word of layout she reads around what comes in, and what she is
+// told a send did. No state and no host here: the core (index.js) and the parts call these.
 //
-// A message she gets is one batch from one place: a first line with the time and the place, then one line a QQ
-// message. What starts a line is the code's: the time, then [他] (his number, as the QQ settings say) or [<number>]
-// (someone else, checked by QQ), and only after that what people chose or wrote — a name, made bracket-free and one
-// line (cut.js), the words on one line. A line he quoted comes under his line, marked by the code, with the quoted
-// words as QQ has them; when they cannot be had, that is said.
+// One thing that comes in (docs/INTERFACES.md §1) is one message: a first line with the time and where it is from, then
+// the thing. For QQ: one line a message, and what starts a line is the code's — the time, then [他] (his number, as the
+// QQ settings say) or [<number>] (someone else, checked by QQ), and only after that what people chose or wrote — a name,
+// made bracket-free and one line (cut.js), the words on one line. A line he quoted comes under his line, marked by the
+// code, with the quoted words as QQ has them; when they cannot be had, that is said.
 import { head, nameText, oneLine, tagged } from '../cut.js';
 import { prompt } from '../prompts.js';
-import { readCard } from '../persona/card.js';
 
-/** Source of a batch of QQ messages put into her conversation (the one way in). */
+/** Source of what the trunk itself puts into her conversation (the one way in). */
 export const MESSAGE_SOURCE = Object.freeze({ kind: 'dsh-dot', form: 'trunk-message' });
-/** Her memory file, in her own folder (<home>/her): read into her system prompt, written by her with the host's file tools. */
-export const MEMORY_FILE = '记忆.md';
 
 const two = (n) => String(n).padStart(2, '0');
 /** "12-04 17:17", local time. */
 export const stampOf = (ms) => { const d = new Date(ms); return `${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };
+/** Her hands' places as she calls them. */
+export const PLACE_NAME = Object.freeze({ phone: '手机', computer: '你的电脑', web: '查资料', host: '他这台电脑' });
 /** Where a QQ message came from, the way qq.send names it: "user:<n>" (a private chat) or "group:<n>". */
 export const placeOf = (m) => (m.kind === 'group' ? `group:${m.groupId}` : `user:${m.userId}`);
 
@@ -30,15 +29,22 @@ export function quoteLine(q) {
   return `  ↳ 引用 ${q.mark}：${head(oneLine(q.text) || '（没有文字）', 200)}`;
 }
 
-/**
- * One batch from one place as the text she reads. `quotes`: message id → { mark, text } | { error } for the lines
- * that quoted something (fetched by the channel); a quote not looked up reads as not had.
- */
-export function messageText(items, quotes = new Map()) {
-  const first = items[0] ?? {};
-  const at = Date.parse(first.at ?? '');
-  const where = first.kind === 'group' ? ['群', first.groupId, nameText(first.groupName ?? '')].filter(Boolean).join(' ') : '私聊';
-  const lines = [`[${stampOf(Number.isFinite(at) ? at : Date.now())}] ${where}`];
+const SYSTEM = '系统（这不是谁发来的消息）';
+/** What follows the time on the first line: the place, or that no one sent it. `label` (a group's name with it) wins. */
+function labelOf(e) {
+  if (e.label) return e.label;
+  if (e.kind !== 'message') return SYSTEM;
+  const p = String(e.place ?? '');
+  return p.startsWith('group:') ? `群 ${p.slice(6)}` : '私聊';
+}
+/** One thing as she reads it: `[time] where`, then its text. */
+export const envelope = (e) => `[${stampOf(Number.isFinite(e.at) ? e.at : Date.now())}] ${labelOf(e)}\n${e.text ?? ''}`;
+
+/** A batch's first line after the time: 私聊, or 群 <number> <its name, bracket-free>. */
+export const whereOf = (first) => (first.kind === 'group' ? ['群', first.groupId, nameText(first.groupName ?? '')].filter(Boolean).join(' ') : '私聊');
+/** The lines of one batch from one place: one a QQ message, the quoted line under the one that quoted it. */
+export function linesOf(items, quotes = new Map()) {
+  const lines = [];
   for (const m of items) {
     // QQ writes a quote as "[回复]" in the words (qq.js segmentsToText): the quoted words come on their own line instead.
     const words = m.replyTo ? String(m.text ?? '').replace(/\[回复\]\s*/g, '') : String(m.text ?? '');
@@ -46,6 +52,11 @@ export function messageText(items, quotes = new Map()) {
     if (m.replyTo) lines.push(quoteLine(quotes.get(String(m.replyTo))));
   }
   return lines.join('\n');
+}
+/** One batch from one place as the text she reads (`quotes`: message id → { mark, text } | { error }). */
+export function messageText(items, quotes = new Map()) {
+  const first = items[0] ?? {}, at = Date.parse(first.at ?? '');
+  return envelope({ at: Number.isFinite(at) ? at : Date.now(), kind: 'message', label: whereOf(first), text: linesOf(items, quotes) });
 }
 
 /**
@@ -88,19 +99,4 @@ export function sentText(v) {
   if (v?.cancelled) out.push(prompt('dot.trunk.sent.cancelled', { n: v.cancelled, unsent: quote(v.unsent ?? []) }));
   if (v?.failed) out.push(prompt('dot.trunk.sent.failed', { why: v.failed }));
   return out.join('\n');
-}
-
-/**
- * Her whole system prompt, in a fixed order: how this works (dot.trunk.behavior), her card as it is on disk
- * (<home>/persona.md, read the way the persona component reads it), and her memory file as she last left it.
- * The card and the memory are put in as they are — never through the prompt filler, whose {placeholders} they
- * might happen to contain.
- */
-export function systemText({ home, memoryFile, memory, ask = false }) {
-  const mem = String(memory ?? '').trim();
-  return [
-    prompt('dot.trunk.behavior', { memoryFile, ask: ask ? '和用 ask 问外面的模型' : '', tz: Intl.DateTimeFormat().resolvedOptions().timeZone }).trim(),
-    readCard(home),
-    `${prompt('dot.trunk.memory', { path: memoryFile }).trim()}\n${mem || '（还是空的）'}`,
-  ].filter(Boolean).join('\n\n');
 }

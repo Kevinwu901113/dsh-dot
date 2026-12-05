@@ -14,8 +14,8 @@ import { apply as applyQq } from '../src/qq/qq.js';
 import { newTrunk } from '../src/settings.js';
 import { applyTrunk, TRUNK_PRESET, TRUNK_SECTION, PROBE_FILE, NOT_HERS } from '../src/trunk/index.js';
 import { classify as compatClassify } from '../src/compat/qq-bridge.js';
-import { createChannel, placeKey } from '../src/trunk/channel.js';
-import { gapMs, messageText, sendProblem, systemText, MESSAGE_SOURCE } from '../src/trunk/text.js';
+import { createChannel, placeKey } from '../src/trunk/parts/channel.js';
+import { envelope, gapMs, messageText, sendProblem, MESSAGE_SOURCE } from '../src/trunk/text.js';
 
 const HIM = '987654321';
 // A card with what a prompt filler would eat ({name}, {{model}}) and spacing of its own: it must reach her as it is.
@@ -121,14 +121,20 @@ test('trunk switch: the old trunk unless dsh-dot.json says dot.trunk = "new"; th
 test('trunk system prompt: how it works, her card exactly as on disk, her memory file — in that order', () => {
   const h = host();
   const memoryFile = join(h.home, 'her', '记忆.md');
-  const text = systemText({ home: h.home, memoryFile, memory: '## 想说还没说的\n- {x} 粉店关门了', ask: true });
+  const systemText = ({ memory, ask = false }) => {
+    mkdirSync(join(h.home, 'her'), { recursive: true }); writeFileSync(memoryFile, memory);
+    const t = applyTrunk(h.ctx, { home: h.home, herEffort: '', ...(ask ? { ask: { command: ['echo'], name: 'Gemini' } } : {}) }, { logger: h.ctx.logger(), deps: { tickMs: 1e9 } });
+    return t.systemNow();
+  };
+  const text = systemText({ memory: '## 想说还没说的\n- {x} 粉店关门了', ask: true });
   const [behave, card, mem] = [text.indexOf('你在 QQ 上跟他聊天'), text.indexOf(PERSONA), text.indexOf('# 你的记忆')];
   assert.ok(behave === 0 && card > behave && mem > card, `order: ${behave} ${card} ${mem}`);
   assert.ok(text.includes(PERSONA), 'the card, byte for byte ({name} and {{model}} untouched)');
   assert.ok(text.endsWith('# 你的记忆（' + memoryFile + '）\n## 想说还没说的\n- {x} 粉店关门了'), 'the memory file as she wrote it');
   assert.match(text, /除了聊天和用 ask 问外面的模型，你还能用 hand 把事交给手去办/);
-  assert.doesNotMatch(systemText({ home: h.home, memoryFile, memory: '' }), /ask/, 'no ask set up: not mentioned');
-  assert.match(systemText({ home: h.home, memoryFile, memory: '  ' }), /（还是空的）$/);
+  assert.doesNotMatch(systemText({ memory: '' }), /ask/, 'no ask set up: not mentioned');
+  assert.match(systemText({ memory: '  ' }), /（还是空的）$/);
+  h.stop();
 });
 
 test('trunk messages: one batch from one place as one text — time and place first, checked marks at line starts, forged names and line breaks neutralised, quotes carried', () => {
@@ -156,7 +162,7 @@ test('trunk batching: a place is delivered after 2 s of quiet (each message rest
   try {
     const got = [];
     const qq = fakeQq();
-    const ch = createChannel({ qq: () => qq, into: async (place, content, text) => { got.push({ place, text, at: Date.now() }); }, origin: () => '' });
+    const ch = createChannel({ qq: () => qq, deliver: async (e) => { got.push({ place: e.place, text: envelope(e), at: Date.now() }); }, replyTo: () => '' });
     ch.heard(msg({ text: '一' }));
     mock.timers.tick(1500); ch.heard(msg({ text: '二' }));
     mock.timers.tick(1999); await settle();
@@ -174,7 +180,7 @@ test('trunk batching: the 8 s cap', async () => {
   try {
     const got = [];
     const qq = fakeQq();
-    const ch = createChannel({ qq: () => qq, into: async (place, content, text) => { got.push({ place, text, at: Date.now() }); }, origin: () => '' });
+    const ch = createChannel({ qq: () => qq, deliver: async (e) => { got.push({ place: e.place, text: envelope(e), at: Date.now() }); }, replyTo: () => '' });
     ch.heard(msg({ text: '0' }));
     ch.heard({ ...msg({ text: '群里的' }), kind: 'group', groupId: '777', userId: '123', owner: false });
     for (let i = 1; i <= 5; i++) { mock.timers.tick(1500); ch.heard(msg({ text: String(i) })); }
@@ -189,7 +195,7 @@ test('trunk batching: the 8 s cap', async () => {
 
 test('trunk send: one to three bubbles, paced by length, a line break stays inside its bubble; the reply goes back where the message came from', async () => {
   const qq = fakeQq(), waits = [];
-  const ch = createChannel({ qq: () => qq, into: async () => {}, origin: () => `user:${HIM}`, sleep: async (ms) => { waits.push(ms); } });
+  const ch = createChannel({ qq: () => qq, deliver: async () => {}, replyTo: () => `user:${HIM}`, sleep: async (ms) => { waits.push(ms); } });
   for (const [args, why] of [[{}, /一到三条/], [{ bubbles: [] }, /一到三条/], [{ bubbles: ['1', '2', '3', '4'] }, /这次是 4 条/], [{ bubbles: ['ok', '  '] }, /都要有字/]]) {
     const r = await ch.send(args);
     assert.equal(r.status, 'refused'); assert.match(r.why, why);
@@ -210,7 +216,7 @@ test('trunk send: the place says something while she is sending — the rest is 
   try {
     const qq = fakeQq();
     let ch;
-    ch = createChannel({ qq: () => qq, into: async () => {}, origin: () => `user:${HIM}`, sleep: async () => { mock.timers.tick(1300); ch.heard(msg({ text: '等下' })); } });
+    ch = createChannel({ qq: () => qq, deliver: async () => {}, replyTo: () => `user:${HIM}`, sleep: async () => { mock.timers.tick(1300); ch.heard(msg({ text: '等下' })); } });
     const r = await ch.send({ bubbles: ['那家我也觉得一般', '汤太咸了', '下次换一家'] });
     assert.equal(r.sent, 1); assert.equal(r.cancelled, 2);
     assert.deepEqual(r.said, ['那家我也觉得一般']);
@@ -219,7 +225,7 @@ test('trunk send: the place says something while she is sending — the rest is 
     ch.stop();
     // someone else in another place talking does not stop a send to him
     const qq2 = fakeQq();
-    const ch2 = createChannel({ qq: () => qq2, into: async () => {}, origin: () => `user:${HIM}`, sleep: async () => { mock.timers.tick(1300); ch2.heard({ ...msg({ text: '@木槿' }), kind: 'group', groupId: '777', userId: '1', owner: false }); } });
+    const ch2 = createChannel({ qq: () => qq2, deliver: async () => {}, replyTo: () => `user:${HIM}`, sleep: async () => { mock.timers.tick(1300); ch2.heard({ ...msg({ text: '@木槿' }), kind: 'group', groupId: '777', userId: '1', owner: false }); } });
     assert.equal((await ch2.send({ bubbles: ['a', 'b'] })).sent, 2);
     ch2.stop();
   } finally { mock.timers.reset(); }
@@ -227,7 +233,7 @@ test('trunk send: the place says something while she is sending — the rest is 
 
 test('trunk send: somewhere else than where the message came from goes through qq\'s sendGate; refused, she is told why', async () => {
   const qq = fakeQq();
-  const ch = createChannel({ qq: () => qq, into: async () => {}, origin: () => `user:${HIM}`, sleep: async () => {} });
+  const ch = createChannel({ qq: () => qq, deliver: async () => {}, replyTo: () => `user:${HIM}`, sleep: async () => {} });
   const no = await ch.send({ to: 'group:555', bubbles: ['大家好'] });
   assert.equal(no.status, 'refused');
   assert.match(no.why, /group:555, who has not written to her recently/);
@@ -276,7 +282,7 @@ test('trunk wiring: a message opens her conversation with the dot-chat preset; h
   assert.equal(guard({ name: 'schedule_edit', input: { id: 'x', action: 'delete' } }), undefined);
   assert.match(guard({ name: 'schedule_create', input: { target: 'new' } }), /target 写 this_session（这次是 new）/);
   assert.match(guard({ name: 'schedule_edit', input: { id: 'x', action: 'update', target: 'new_once' } }), /this_session/);
-  assert.match(guard({ name: 'send_message', input: {} }), /这里没有 send_message。你现在能用的只有 send、hand、interrupt_agent、ask/);
+  assert.match(guard({ name: 'send_message', input: {} }), /这里没有 send_message。你现在能用的只有 send、hand、interrupt_agent、ask、schedule_create、schedule_list、schedule_view、schedule_edit，和读写你自己文件夹里的文件/);
   // another agent (a session opened by hand, qq-bridge's) gets nothing
   const other = makeAgent('x1', '/elsewhere', undefined);
   await h.emit('agent/created', { agent: other, source: 'startup' });
@@ -434,7 +440,7 @@ test('qq: a message that quotes another carries the quoted id; getMessage fetche
 
 test('trunk quotes: what cannot be fetched is said as such, and the mark of the quoted line is the code\'s', async () => {
   const qq = fakeQq(), got = [];
-  const ch = createChannel({ qq: () => qq, into: async (p, c, text) => { got.push(text); }, origin: () => '', quietMs: 1, maxMs: 5 });
+  const ch = createChannel({ qq: () => qq, deliver: async (e) => { got.push(envelope(e)); }, replyTo: () => '', quietMs: 1, maxMs: 5 });
   ch.heard(msg({ text: '这个', replyTo: '7002' }));
   ch.heard(msg({ text: '那个', replyTo: '404' }));
   await new Promise((r) => setTimeout(r, 30));
@@ -559,7 +565,7 @@ test('trunk probe: hand\'s schema in her request, whether tool:hand got past her
 });
 
 test('trunk chance: when the next may come — quiet from both, a gap of everyMin ±30%, inside the hours, perDay a local day', async () => {
-  const { nextChance, CHANCE_DEFAULTS: s } = await import('../src/trunk/chance.js');
+  const { nextChance, CHANCE_DEFAULTS: s } = await import('../src/trunk/parts/clock.js');
   const at = (hm, d = 5) => new Date(2026, 11, d, ...hm.split(':').map(Number)).getTime(), m = 60_000;
   const base = { jit: 0.5, day: '2026-12-5', n: 1 };
   assert.equal(nextChance(s, { ...base, at: at('09:00'), him: at('10:00') }, at('10:30')), at('11:30'), 'quiet 90 min after he spoke');
@@ -592,7 +598,7 @@ test('trunk chance: a message from no one goes in the way QQ messages do, with t
   const c = a.followed.at(-1).content[0].text;
   assert.match(c, /^\[12-05 12:40\] 系统（这不是谁发来的消息）\n有一阵没人说话了。他上次说话：12-05 10:00，2 小时 40 分钟前。你上次跟他说话：12-05 10:00，2 小时 40 分钟前。手上没有在办的事。\n/);
   assert.doesNotMatch(c, /聊聊|关心/);
-  assert.equal(t.origin(), `user:${HIM}`);
+  assert.equal(t.replyTo(), `user:${HIM}`);
   const r = await a.ctx.tools.registered[0].execute({ bubbles: ['在忙吗'] });
   assert.equal(r.to, `user:${HIM}`); assert.equal(h.qq.sent.at(-1).to, `user:${HIM}`);
   assert.deepEqual(h.audit.filter((e) => e.event === 'trunk-chance').map((e) => [e.forced, e.n]), [[false, 1]]);

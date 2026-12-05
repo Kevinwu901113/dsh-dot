@@ -1,9 +1,10 @@
-// dsh-dot/trunk/channel: QQ in and out for the new trunk. In: messages from one place are held until that place has
-// been quiet quietMs (every message restarts it), never longer than maxMs after the first, then go to her as one
-// message (text.js messageText). Out: send() — one to three bubbles, one QQ message each, paced like typing; when
-// the place she is sending to says something meanwhile, what is not sent yet is not sent, and she is told so.
+// dsh-dot/trunk/parts/channel: QQ, in and out. In: messages from one place are held until that place has been quiet
+// quietMs (every message restarts it), never longer than maxMs after the first, then go to her as one `message` (the
+// core's deliver). Out: her `send` — one to three bubbles, one QQ message each, paced like typing; when the place she
+// is sending to says something meanwhile, what is not sent yet is not sent, and she is told so.
 // Nothing she writes outside send goes anywhere: this file is the only thing in the trunk that calls qq.send.
-import { gapMs, markOf, messageText, placeOf, sendProblem, withImages } from './text.js';
+import { prompt } from '../../prompts.js';
+import { gapMs, linesOf, placeOf, sendProblem, sentText, whereOf, markOf } from '../text.js';
 
 /** "owner" / a bare number / "user:<n>" / "group:<n>" → the place key a message from there would have. */
 export function placeKey(to, owner) {
@@ -15,14 +16,14 @@ export function placeKey(to, owner) {
 
 /**
  * @param o.qq        () → the dshQq service (or undefined)
- * @param o.into      async (place, content, text) — a batch, as message content, goes into her conversation
- * @param o.origin    () → the place of the last batch she was given ('' before any)
+ * @param o.deliver   async (event) — a batch, as one `message`, goes into her conversation (the core's one way in)
+ * @param o.replyTo   () → where a send without `to` goes ('' before anything came in)
  * @param o.store     () → the attachment store (pictures she can see), or undefined
  * @param o.quietMs / o.maxMs  the batch's clocks
  * @param o.sleep     (ms) → Promise (tests pass a fake)
  * → { heard(msg), send(args), pending(), stop() }
  */
-export function createChannel({ qq, into, origin, store = () => undefined, quietMs = 2000, maxMs = 8000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), audit = () => {}, logger = {} }) {
+export function createChannel({ qq, deliver, replyTo, store = () => undefined, quietMs = 2000, maxMs = 8000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), audit = () => {}, logger = {} }) {
   const batches = new Map(); // place → { items, first, timer }
   const heardAt = new Map(); // place → when a message from it last came (a send to it stops for that)
   let chain = Promise.resolve();
@@ -44,7 +45,7 @@ export function createChannel({ qq, into, origin, store = () => undefined, quiet
     const b = batches.get(place);
     if (!b) return;
     batches.delete(place); clearTimeout(b.timer);
-    chain = chain.then(() => deliver(place, b.items)).catch((err) => { logger.warn?.(`trunk: a batch from ${place} did not go in: ${err.message}`); audit('trunk-batch-dropped', { place, count: b.items.length, why: String(err.message).slice(0, 200) }); });
+    chain = chain.then(() => go(place, b.items)).catch((err) => { logger.warn?.(`trunk: a batch from ${place} did not go in: ${err.message}`); audit('trunk-batch-dropped', { place, count: b.items.length, why: String(err.message).slice(0, 200) }); });
   }
 
   async function quoteOf(id) {
@@ -57,15 +58,21 @@ export function createChannel({ qq, into, origin, store = () => undefined, quiet
     } catch (err) { return { error: err.message }; }
   }
 
-  async function deliver(place, items) {
+  async function go(place, items) {
     const quotes = new Map();
     for (const id of new Set(items.map((m) => m.replyTo).filter(Boolean).map(String))) quotes.set(id, await quoteOf(id));
-    const text = messageText(items, quotes);
-    const images = items.flatMap((m) => m.images ?? []);
-    const s = store(), limits = s?.imageLimits ?? {};
-    const content = images.length && s ? withImages(text, images, { max: Math.min(qq()?.imageSeeMax ?? 4, limits.maxImagesPerMessage || Infinity), maxBytes: limits.maxMessageImageBytes || Infinity }) : [{ type: 'text', text }];
-    await into(place, content, text);
-    audit('trunk-message', { place, count: items.length, quotes: quotes.size, images: content.filter((c) => c.type === 'image').length });
+    const text = linesOf(items, quotes), first = items[0] ?? {}, at = Date.parse(first.at ?? '');
+    // The pictures she can see: as many as QQ and the attachment store allow, whose words are in the text.
+    const s = store(), limits = s?.imageLimits ?? {}, max = Math.min(qq()?.imageSeeMax ?? 4, limits.maxImagesPerMessage || Infinity), maxBytes = limits.maxMessageImageBytes || Infinity;
+    const images = [];
+    let bytes = 0;
+    for (const im of s ? items.flatMap((m) => m.images ?? []) : []) {
+      const b = Number(im?.ref?.bytes) || 0;
+      if (!im?.ref || !im.text || images.length >= max || bytes + b > maxBytes || !text.includes(im.text)) continue;
+      images.push(im); bytes += b;
+    }
+    await deliver({ at: Number.isFinite(at) ? at : Date.now(), kind: 'message', place, label: whereOf(first), from: items.some((m) => m.owner) ? 'owner' : String(first.userId ?? ''), text, images, replyTo: place });
+    audit('trunk-message', { place, count: items.length, quotes: quotes.size, images: images.length });
   }
 
   /**
@@ -78,7 +85,7 @@ export function createChannel({ qq, into, origin, store = () => undefined, quiet
     if (problem) return refused(problem);
     const q = qq();
     if (!q?.connected) return refused('QQ 没连上');
-    const from = origin();
+    const from = placeKey(replyTo(), q.owner) || replyTo();
     const to = String(args.to ?? '').trim() || from;
     if (!to) return refused('还没有人给你发过消息，不知道发去哪：写上 to');
     const key = placeKey(to, q.owner);
@@ -101,7 +108,7 @@ export function createChannel({ qq, into, origin, store = () => undefined, quiet
       }
       try {
         // Lines of one bubble go to qq.send joined by U+2028, which it sends as one message with its line breaks.
-        const r = await q.send(to, part.text ? part.text.replaceAll('\n', ' ') : '', part.pictures ?? []);
+        const r = await q.send(to, part.text ? part.text.replaceAll('\n', '\u2028') : '', part.pictures ?? []);
         if (part.text && (r?.sent ?? 0) > 0) said.push(part.text);
       } catch (err) {
         if (!i) return refused(err.message);
@@ -119,5 +126,29 @@ export function createChannel({ qq, into, origin, store = () => undefined, quiet
     /** Places with messages waiting for their clock, and how many each. */
     pending: () => Object.fromEntries([...batches].map(([k, b]) => [k, b.items.length])),
     stop: () => { for (const b of batches.values()) clearTimeout(b.timer); batches.clear(); },
+  };
+}
+
+/** The QQ part: `send`, and QQ's messages in through the core's deliver. */
+export function channelPart(core, { quietMs, maxMs, sleep } = {}) {
+  const { ctx } = core, qq = () => ctx.get('dshQq');
+  const ch = createChannel({ qq, deliver: core.deliver, replyTo: core.replyTo, store: () => ctx.get('attachments'), quietMs, maxMs, ...(sleep ? { sleep } : {}), audit: core.audit, logger: core.logger });
+  const sendTool = {
+    name: 'send',
+    description: prompt('dot.trunk.send-tool'),
+    parameters: { type: 'object', properties: { to: { type: 'string' }, bubbles: { type: 'array', items: { type: 'string' } }, images: { type: 'array', items: { type: 'string' } }, sticker: { type: 'string' } }, additionalProperties: false },
+    output: { schema: { type: 'object', properties: { status: { type: 'string' } }, required: ['status'], additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: sentText(v) }] },
+    execute: async (args) => {
+      const r = await ch.send(args);
+      if (r.sent) core.tell({ at: core.now(), kind: 'said', place: placeKey(r.to, qq()?.owner), text: r.said.join('\n') });
+      return r;
+    },
+  };
+  ctx.inject(['dshQq'], (c) => c.effect(() => c.dshQq.onMessage?.(ch.heard) ?? (() => {}), 'dsh-dot/trunk: qq messages'));
+  ctx.effect(() => () => ch.stop(), 'dsh-dot/trunk: batches waiting');
+  return {
+    name: 'channel', send: ch.send,
+    tools: () => ({ tools: [sendTool] }),
+    status: () => { const q = qq(); return `QQ：${q?.connected ? `连着，主人 ${q.owner || '没设'}` : '没连上'} · 来处：${core.replyTo() || '还没有'} · 等着送进去的：${JSON.stringify(ch.pending())}`; },
   };
 }
