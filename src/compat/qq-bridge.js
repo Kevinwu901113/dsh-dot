@@ -136,7 +136,7 @@ export function readBridge(root, env = process.env) {
 
 /**
  * Whose session is this. `hers(id, cwd)` is dot's own test (ctx.dshDot.hers) when the dot
- * component is on. Returns 'dot' | 'qqb-sandbox' | 'qqb-owner' | 'other'.
+ * component is on. Returns 'hand' (the new trunk's) | 'hands[:<place>]' (the old trunk's) | 'dot' | 'qqb-sandbox' | 'qqb-owner' | 'other'.
  *   qqb-owner:   qq-bridge in closed-agent mode, the id is a private chat (`qqb-p-`) — the owner's
  *                full-tool session (only the owner gets a session in that mode).
  *   qqb-sandbox: any other qq-bridge session: a group, a whitelisted private chat on a qq-chat
@@ -144,6 +144,7 @@ export function readBridge(root, env = process.env) {
  */
 export function classify({ id = '', cwd = '', preset, header } = {}, bridge, hers) {
   const m = BRIDGE_ID_RE.exec(String(id));
+  if (!m && hers?.hand?.(id, cwd, header)) return 'hand';
   if (!m && hers?.hands?.(id, cwd, header)) { const device = String(hers.handsDevice?.(id, cwd, preset, header) ?? ''); return ['phone', 'computer', 'web', 'host'].includes(device) ? `hands:${device}` : 'hands'; }
   if (!m && hers?.(id, cwd)) return 'dot';
   if (m) {
@@ -186,6 +187,9 @@ export function hiddenFor(owner, names, { ownerDevices = true, hideBridgeTools =
     // Her conversation, lean: only what is hers (HER_TOOLS) and her QQ's own actions — whatever else is registered, now or later.
     if (owner === 'dot-lean') { if (!HER_TOOLS.includes(n) && !DOT_TOOL_PREFIXES.some((p) => n.startsWith(p))) out.push(n); continue; }
     if (owner === 'dot') { if ((hideBridgeTools && isBridgeTool(n)) || isDeviceTool(n) || n === 'bash' || n === HANDS_ASK_TOOL || n === HANDS_DONE_TOOL || n === HANDS_WAIT_TOOL || n === 'qq_send') out.push(n); continue; }
+    // A hand of the new trunk (a subagent of her conversation): every tool package installed — her devices and what its
+    // preset carries — and nothing that is hers alone (memory, QQ, handing off) or the bridge's.
+    if (owner === 'hand') { if (isDotTool(n) || isBridgeTool(n)) out.push(n); continue; }
     // Her hands: her devices and her accounts, nothing else of hers (no memory, no QQ, no handing off) and no bridge tools.
     // Her hands: her devices, her accounts, asking her, and the few host tools that are doing (HANDS_HOST_TOOLS) —
     // nothing else, whatever is registered now or later (no memory, no QQ, no subagents, no schedules, no bridge tools).
@@ -231,9 +235,10 @@ export function apply(ctx, config = {}) {
   const cfg = { ...defaults, ...config, ...sectionOf('compat', (m) => logger.warn(m)) };
   // Hers in either trunk: the old one's dshDot, or the new one's dshDotTrunk (src/trunk/), whichever is running.
   const hers = (id, cwd) => { try { return Boolean(ctx.get('dshDot')?.hers?.(id, cwd) || ctx.get('dshDotTrunk')?.hers?.(id, cwd)); } catch { return false; } };
-  // Her hands: the old trunk's by its own records; the new trunk's are the host's subagents of her conversation (the session header).
-  hers.hands = (id, cwd, header) => { try { return Boolean(ctx.get('dshDot')?.isHands?.(id, cwd) || ctx.get('dshDotTrunk')?.isHands?.(id, cwd, header)); } catch { return false; } };
-  hers.handsDevice = (id, cwd, preset, header) => { try { return ctx.get('dshDot')?.handsDevice?.(id, cwd, preset) || (ctx.get('dshDotTrunk')?.handsDevice?.(id, cwd, preset, header) ?? ''); } catch { return ''; } };
+  // A hand of the new trunk: a subagent of her conversation (the session header). The old trunk's hands, by its own records, at a place.
+  hers.hand = (id, cwd, header) => { try { return Boolean(ctx.get('dshDotTrunk')?.isHand?.(id, cwd, header)); } catch { return false; } };
+  hers.hands = (id, cwd) => { try { return Boolean(ctx.get('dshDot')?.isHands?.(id, cwd)); } catch { return false; } };
+  hers.handsDevice = (id, cwd, preset) => { try { return ctx.get('dshDot')?.handsDevice?.(id, cwd, preset) ?? ''; } catch { return ''; } };
 
   let cached = null, cachedAt = 0, root = '', announced = false;
   const bridge = () => {
@@ -251,7 +256,7 @@ export function apply(ctx, config = {}) {
     return cached;
   };
   const owner = (id, cwd, preset, header) => classify({ id, cwd, preset, header }, bridge(), hers);
-  const byCwd = Object.assign((i, c) => hers('', c), { hands: (i, c) => hers.hands('', c), handsDevice: (i, c) => hers.handsDevice('', c, '') });
+  const byCwd = Object.assign((i, c) => hers('', c), { hand: (i, c) => hers.hand('', c), hands: (i, c) => hers.hands('', c), handsDevice: (i, c) => hers.handsDevice('', c, '') });
   const ownerOfCwd = (cwd) => classify({ cwd }, bridge(), byCwd);
 
   /** Whose session is the one a system-prompt `text: (c) => …` is being built for. */

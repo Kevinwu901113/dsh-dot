@@ -323,12 +323,15 @@ export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => s
     },
   };
 
-  /** What a call would land on, as one line of facts (src/lands.js). Reads the screen fresh when the call points at something. */
+  /**
+   * What a call would land on, as one line of facts (src/lands.js): where — the app in front, the element it resolves
+   * to, the app or link being opened — never what is typed. Looking and waiting land nowhere (null). Reads the screen
+   * fresh when the call points at something.
+   */
   async function lands(tool, a = {}) {
+    if (tool === 'phone_look' || tool === 'phone_wait') return null;
     const why = ready();
     if (why) return said('lands.off', { why });
-    if (tool === 'phone_look') return said('lands.look');
-    if (tool === 'phone_wait') return said('lands.wait');
     if (tool === 'phone_key' && ['back', 'home', 'recent'].includes(String(a.key))) return said(`lands.key.${a.key}`);
     if (tool === 'phone_open' && has(a.link)) return said('lands.link', { link: String(a.link) });
     if (tool === 'phone_open') {
@@ -342,7 +345,7 @@ export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => s
     if (tool === 'phone_tap') { const s = hold(a.hold); what = said(s ? 'lands.hold' : a.twice ? 'lands.twice' : 'lands.tap', { what: at(a.target), s }); }
     else if (tool === 'phone_type') {
       const focused = r.view?.all.find((i) => i.focused);
-      what = said('lands.type', { field: has(a.into) ? at(a.into) : focused ? itemLine(focused) : said('lands.focused'), text: String(a.text ?? ''), enter: a.enter ? said('typed.enter') : '' });
+      what = said('lands.type', { field: has(a.into) ? at(a.into) : focused ? itemLine(focused) : said('lands.focused'), enter: a.enter ? said('typed.enter') : '' });
     } else if (tool === 'phone_swipe') what = has(a.to) ? said('lands.drag', { from: has(a.on) ? at(a.on) : '?', to: at(a.to) }) : said('lands.swipe', { where: said(`dir.${a.direction}`) });
     else if (tool === 'phone_key') what = said(`lands.key.${a.key}`);
     return what === null ? null : said('lands.in', { app, what });

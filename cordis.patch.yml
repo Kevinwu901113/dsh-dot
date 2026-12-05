@@ -18,7 +18,7 @@
 #   memory    — what she remembers (his and her words and recall, notes on him and her, people, diary). DSH_DOT_MEMORY=off.
 #   compat    — living next to qq-bridge: per-session tool visibility, where its commands run, its bot
 #               accounts kept out of her QQ. DSH_DOT_COMPAT=off turns it off.
-#   web       — what the host's web_search / web_fetch calls land on, for the gate on her hands (the tools stay the host's).
+#   web       — that the host's web_search / web_fetch land nowhere, for the valve on her hands (the tools stay the host's).
 #   interlude — her persona (the Canon / persona.md, HDSI presets by share code) as a prompt section,
 #               and 自己的时间: time of her own in her conversation, once after his quiet or the start
 #               of her day (and when she left herself a later).
@@ -99,8 +99,8 @@
     # her whole system prompt as one complete section and suppresses the runtime context — and no goals, schedules,
     # todo, ask-user or shell. send and ask are the plugin's, registered on her agent alone.
     # Her hands are the host's own subagents (dsh-tool-subagent on the host's `spawn` provider, as Claude Code's): `hand`
-    # starts one in the background with one of the four places' presets below (dot-hands-web when she names none) and
-    # its result comes back to her as the host's notice; `interrupt_agent` stops one. The control package also brings
+    # starts one in the background with the one hands preset below (the default and the only one allowed, so she names
+    # none) and its result comes back to her as the host's notice; `interrupt_agent` stops one. The control package also brings
     # send_message, wait_agent and list_agents: the plugin hides and refuses those for her (src/trunk/index.js).
     - id: preset-dot-chat
       name: '@deepseek-ai/dsh-agent-preset'
@@ -124,8 +124,8 @@
             config:
               provider: spawn
               toolName: hand
-              agentPreset: dot-hands-web
-              allowedAgentPresets: [dot-hands-phone, dot-hands-computer, dot-hands-web]
+              agentPreset: dot-hands
+              allowedAgentPresets: [dot-hands]
           - id: tool-schedule
             name: '@deepseek-ai/dsh-tool-schedule'
           - id: compaction
@@ -145,57 +145,23 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
-    # Her hands' own presets, one a place (tool-prefixes.js HANDS_PRESETS): the rows of `standard` that doing there takes,
-    # and nothing to plan, delegate, ask or present with. A session's preset decides which host tools its requests list,
-    # and nothing takes them out afterwards — so a thing on the web or on her phone is made with a preset that has no
-    # shell and no files (11-24: one preset for every place, and a thing given to look something up had a shell).
-    # Every step of a thing resends the tool list, and the hands are most of what she spends.
-    - id: preset-dot-hands-phone
+    # Her hands' one preset: every tool package installed, and nothing to plan, delegate, ask or present with. Her
+    # devices' tools (phone_*, browser_*) are this plugin's and come to every hand of hers (compat hides them from other
+    # sessions); the host's rows here are the shell (it runs in her computer), its jobs, reading files and pictures
+    # (write and edit not registered: what they change goes through the shell) and looking things up. Adding or removing
+    # a device is a change of these rows (or of the plugin's components), never of the trunk.
+    - id: preset-dot-hands
       name: '@deepseek-ai/dsh-agent-preset'
       config:
-        id: dot-hands-phone
-        name: dot-hands-phone
-        description: dot 的手（手机）：查资料；手机的工具由 dsh-dot 给
+        id: dot-hands
+        name: dot-hands
+        description: dot 的手：她的手机、她的电脑（命令行、浏览器、读文件）、查资料
         order: 91
         plugins:
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: You are an agent operating a phone, powered by the {{model}} model.
-          - id: time-context
-            name: '@deepseek-ai/dsh-time-context'
-          - id: tool-web
-            name: '@deepseek-ai/dsh-tool-web'
-            config:
-              fetch: true
-              searchTimeoutMs: 60000
-          - id: compaction
-            name: cordis:group
-            group: true
-            isolate:
-              compaction: true
-              toolResultPruner: true
-            config:
-              - id: compaction-basic
-                name: '@deepseek-ai/dsh-compaction-basic'
-              - id: tool-result-pruner
-                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
-                config:
-                  thresholdChars: 8192
-                  headChars: 4096
-                  tailChars: 1024
-    - id: preset-dot-hands-computer
-      name: '@deepseek-ai/dsh-agent-preset'
-      config:
-        id: dot-hands-computer
-        name: dot-hands-computer
-        description: dot 的手（她的电脑）：命令行、读文件、查资料
-        order: 92
-        plugins:
-          - id: persona
-            name: '@deepseek-ai/dsh-persona'
-            config:
-              prefix: You are an agent operating a computer, powered by the {{model}} model.
+              prefix: You are an agent operating her phone and her computer, powered by the {{model}} model.
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
           - id: tool-bash
@@ -208,90 +174,10 @@
             name: '@deepseek-ai/dsh-tool-fs'
             config:
               applyPatch: false
-              # her hands read files; what they change goes through the shell, where the gates see it
               write: false
               edit: false
           - id: tool-jobs
             name: '@deepseek-ai/dsh-tool-jobs'
-          - id: tool-web
-            name: '@deepseek-ai/dsh-tool-web'
-            config:
-              fetch: true
-              searchTimeoutMs: 60000
-          - id: compaction
-            name: cordis:group
-            group: true
-            isolate:
-              compaction: true
-              toolResultPruner: true
-            config:
-              - id: compaction-basic
-                name: '@deepseek-ai/dsh-compaction-basic'
-              - id: tool-result-pruner
-                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
-                config:
-                  thresholdChars: 8192
-                  headChars: 4096
-                  tailChars: 1024
-    - id: preset-dot-hands-host
-      name: '@deepseek-ai/dsh-agent-preset'
-      config:
-        id: dot-hands-host
-        name: dot-hands-host
-        description: dot 的手（他这台电脑本机）：命令行、读文件、查资料
-        order: 93
-        plugins:
-          - id: persona
-            name: '@deepseek-ai/dsh-persona'
-            config:
-              prefix: You are an agent working on this machine with a shell, powered by the {{model}} model.
-          - id: time-context
-            name: '@deepseek-ai/dsh-time-context'
-          - id: tool-bash
-            name: '@deepseek-ai/dsh-tool-bash'
-            disabled: !!js process.platform === 'win32'
-          - id: tool-pwsh
-            name: '@deepseek-ai/dsh-tool-pwsh'
-            disabled: !!js process.platform !== 'win32'
-          - id: tool-fs
-            name: '@deepseek-ai/dsh-tool-fs'
-            config:
-              applyPatch: false
-              # her hands read files; what they change goes through the shell, where the gates see it
-              write: false
-              edit: false
-          - id: tool-jobs
-            name: '@deepseek-ai/dsh-tool-jobs'
-          # not the web: what they read on this machine must not leave by a lookup of theirs (that is the web place's)
-          - id: compaction
-            name: cordis:group
-            group: true
-            isolate:
-              compaction: true
-              toolResultPruner: true
-            config:
-              - id: compaction-basic
-                name: '@deepseek-ai/dsh-compaction-basic'
-              - id: tool-result-pruner
-                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
-                config:
-                  thresholdChars: 8192
-                  headChars: 4096
-                  tailChars: 1024
-    - id: preset-dot-hands-web
-      name: '@deepseek-ai/dsh-agent-preset'
-      config:
-        id: dot-hands-web
-        name: dot-hands-web
-        description: dot 的手（查资料）：只有查资料
-        order: 94
-        plugins:
-          - id: persona
-            name: '@deepseek-ai/dsh-persona'
-            config:
-              prefix: You are an agent looking things up on the web, powered by the {{model}} model.
-          - id: time-context
-            name: '@deepseek-ai/dsh-time-context'
           - id: tool-web
             name: '@deepseek-ai/dsh-tool-web'
             config:
@@ -342,7 +228,7 @@
         mode: !!js "process.env.DSH_COMPUTER_GATE ?? 'risky'"
     # 3. Her browser is three tools of the computer component (browser_open, browser_look, browser_act), driven over the
     #    VM's DevTools endpoint behind the gateway key; nothing of the image's own MCP server is mounted (docs/computer.md).
-    # 3b. Looking things up stays the host's (dsh-tool-web in the hands presets); this says what its calls land on.
+    # 3b. Looking things up stays the host's (dsh-tool-web in the hands preset); this says its calls land nowhere.
     - id: dot-web
       name: 'dsh-dot-life/web'
     # 4. Desktop/Web UI: right-Sidebar "Computer" tab (live view) and a header toggle.

@@ -10,13 +10,14 @@
 //   prompt   — her whole system prompt, one `complete` section on her agent with the host's runtime context suppressed:
 //              how this works; how hands, reminders and ask are used; his card; her memory. Where the host does not do
 //              either, the old way takes over — the assembly's sections replaced in `system-prompt/assemble` — audited.
-//   refusals — before a call of hers runs (her agent's guard): not hers; `hand` to a place that is busy (hands.js); a
-//              reminder for another session (clock.js); a path outside her folder (files.js); then her memory's check.
-//              Her hands' calls (the host's subagents of her conversation): the gates in tools/pre-execute (hands.js).
+//   refusals — before a call of hers runs (her agent's guard): not hers; a reminder for another session (clock.js); a
+//              path outside her folder (files.js); then her memory's check. Before every call of hers and of her hands
+//              (the host's subagents of her conversation), in tools/pre-execute: the one valve, money (gate.js); for a
+//              hand's, her memory's check after it.
 // Her memory is the one thing behind an interface (docs/MEMORY-PROTOCOL.md): a box, called at the points marked "her
 // memory" below; what goes wrong in it is audited and never in her way.
 // Also here: /dot (status, the probe — probe.js — and a chance by hand), and the dshDotTrunk service compat asks.
-// Nothing of the old trunk (src/dot/*, interlude, memory) is loaded with this one but dot/ask.js and dot/gates.js;
+// Nothing of the old trunk (src/dot/*, interlude, memory) is loaded with this one but dot/ask.js;
 // what the two share is the floor under both: the QQ service, cut.js, the prompt files, settings, fsstore, the model gate.
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -29,13 +30,13 @@ import { configure as configurePrompts, prompt } from '../prompts.js';
 import { effortFor } from '../llm-gate.js';
 import { buildText } from '../build.js';
 import { head } from '../cut.js';
-import { handsPlaceOf } from '../tool-prefixes.js';
 import { deny } from '../refusals.js';
 import { readCard } from '../persona/card.js';
-import { envelope, MESSAGE_SOURCE, PLACE_NAME, withImages, withRecall } from './text.js';
+import { envelope, MESSAGE_SOURCE, withImages, withRecall } from './text.js';
 import { createProbe, textOf } from './probe.js';
 import { createChannel, placeKey, sendTool, typedEvent } from './channel.js';
-import { createHands, handNote, handsUsage, settledEvent, HAND_TOOL, NOT_HERS, STOP_TOOL } from './hands.js';
+import { handNote, handsUsage, settledEvent, HAND_TOOL, NOT_HERS, STOP_TOOL } from './hands.js';
+import { createValve } from './gate.js';
 import { clockUsage, createChance, scheduleEvent, scheduleRefusal, SCHEDULE_TOOLS } from './clock.js';
 import { askTool, askUsage } from './ask.js';
 import { pathRefusal, FILE_TOOLS } from './files.js';
@@ -123,10 +124,10 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   /** Something happened (went in, was said, was handed over): the chance's quiet, and her memory. Not waited for. */
   const observed = (e) => { chance.heard(e); box('observe', e); };
 
-  // Her hands now: child session id → place, from the session header the host writes (origin, parentSession, preset).
-  const hands = new Map(), handsEver = new Map();
-  const handOf = (h) => (sessionId && h?.origin === 'subagent' && h.parentSession === sessionId ? handsPlaceOf(h.agentPreset) || '?' : '');
-  const handing = createHands({ ctx, audit, note: probe.note, live: () => hands.values() });
+  // Her hands now (child session ids): a hand is a subagent of her conversation, by the session header the host writes.
+  const hands = new Set();
+  const isHand = (h) => Boolean(sessionId && h?.origin === 'subagent' && h.parentSession === sessionId);
+  const valve = createValve({ audit, note: probe.note });
 
   // ── her conversation ──
   let making = 0;
@@ -207,8 +208,8 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const channel = createChannel({ qq, deliver, replyTo: () => replyTo, store: () => ctx.get('attachments'), quietMs: deps.quietMs ?? QUIET_MS, maxMs: deps.maxMs ?? MAX_MS, ...(deps.sleep ? { sleep: deps.sleep } : {}), audit, logger });
   ctx.inject(['dshQq'], (c) => c.effect(() => c.dshQq.onMessage?.(channel.heard) ?? (() => {}), 'dsh-dot/trunk: qq messages'));
   ctx.effect(() => () => channel.stop(), 'dsh-dot/trunk: batches waiting');
-  const busyPlaces = () => [...hands].filter(([id]) => ctx.get('agents')?.get?.(id)?.status === 'running').map(([, p]) => PLACE_NAME[p] ?? p);
-  const chance = createChance({ settings: cfg.chance, store, now, qq, busy: busyPlaces, inTurn: () => current?.agent?.status === 'running', deliver, audit });
+  const busyHands = () => [...hands].filter((id) => ctx.get('agents')?.get?.(id)?.status === 'running').length;
+  const chance = createChance({ settings: cfg.chance, store, now, qq, busy: busyHands, inTurn: () => current?.agent?.status === 'running', deliver, audit });
   const tick = setInterval(() => chance.chance().catch((err) => logger.warn(`trunk: chance: ${err.message}`)), deps.tickMs ?? 60_000);
   tick.unref?.();
   ctx.effect(() => () => clearInterval(tick), 'dsh-dot/trunk: chances');
@@ -224,12 +225,9 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const refusal = (exec) => {
     const tool = String(exec?.name ?? ''), input = argsOf(exec);
     if (!allowed.has(tool)) return prompt('dot.trunk.refused.tool', { tool, tools: [...allowed].join('、') });
-    if (tool === HAND_TOOL) {
-      const h = handing.hand(input);
-      if (h.refuse) return h.refuse;
-      observed({ at: now(), kind: 'task', place: `hand:${h.place}`, text: String(input.prompt ?? '') });
-    }
-    return scheduleRefusal(tool, input) || pathRefusal(herDir, tool, input) || memoryCheck({ who: 'her', tool, input }); // her memory: last
+    const why = scheduleRefusal(tool, input) || pathRefusal(herDir, tool, input) || memoryCheck({ who: 'her', tool, input }); // her memory: last
+    if (!why && tool === HAND_TOOL) observed({ at: now(), kind: 'task', place: 'hand', text: String(input.prompt ?? '') });
+    return why;
   };
   const globalNames = () => { try { return (ctx.get('tools')?.schemas?.() ?? []).map((s) => s.name); } catch { return []; } };
   // Her system prompt. A block of ours past its limit is not cut: it is audited once (the built-in ones are held to theirs by a test).
@@ -304,30 +302,27 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   }
 
   ctx.on('agent/created', ({ agent } = {}) => {
-    const h = agent?.session?.header, place = handOf(h);
-    if (place) {
-      hands.set(agent.id, place); handsEver.set(agent.id, place);
-      if (handsEver.size > 200) handsEver.delete(handsEver.keys().next().value);
+    const h = agent?.session?.header;
+    if (isHand(h)) {
+      hands.add(agent.id);
       probe.note('hands.created', { n: hands.size, agentPreset: h.agentPreset ?? null, origin: h.origin ?? null, parentSession: h.parentSession ?? null, cwd: h.cwd ?? null });
       // What a hand starts with: its note, and what her memory has for it.
-      const who = `hand:${place}`;
-      try { agent.ctx?.systemPrompt?.section?.({ name: 'dot-trunk:hand', order: 5, interpolate: false, text: () => systemFrom(ordered([handNote(), ...(box('blocks', who) ?? [])])) }); } catch { /* the hand goes without */ }
-      handing.arrived(place);
-      box('moment', 'hand', { id: agent.id, place, live: true }); // her memory: a hand came
-      audit('trunk-hand-started', { session: agent.id, place });
+      try { agent.ctx?.systemPrompt?.section?.({ name: 'dot-trunk:hand', order: 5, interpolate: false, text: () => systemFrom(ordered([handNote(), ...(box('blocks', 'hand') ?? [])])) }); } catch { /* the hand goes without */ }
+      box('moment', 'hand', { id: agent.id, live: true }); // her memory: a hand came
+      audit('trunk-hand-started', { session: agent.id });
     } else if (hers(agent)) setup(agent, making > 0 ? 'start' : 'resume');
   });
   ctx.on('agent/disposed', ({ agent } = {}) => {
     if (current?.agent === agent) current = null;
-    const place = hands.get(agent?.id);
-    if (place) { hands.delete(agent.id); box('moment', 'hand', { id: agent.id, place, live: false }); } // her memory: a hand went
+    if (hands.delete(agent?.id)) box('moment', 'hand', { id: agent.id, live: false }); // her memory: a hand went
   });
-  // Her hands' calls, first of the hooks: the gates, then her memory's check, with who = hand:<place>.
+  // Every call of hers and of her hands, first of the hooks: the valve; for a hand's, then her memory's check (who = hand).
   ctx.on('tools/pre-execute', async (exec, next) => {
-    const place = handOf(exec?.agent?.session?.header);
-    if (!place) return next();
+    const s = exec?.agent?.session, hand = isHand(s?.header);
+    if (!hand && !(sessionId && s?.id === sessionId)) return next();
     const tool = String(exec.name ?? ''), input = argsOf(exec);
-    const why = (await handing.gate(place, tool, input, exec)) || memoryCheck({ who: `hand:${place}`, tool, input, exec });
+    exec.dotGated = true; // computer/gate.js leaves these calls to the valve
+    const why = (await valve(tool, input, s?.id)) || (hand ? memoryCheck({ who: 'hand', tool, input, exec }) : '');
     return why ? deny(why) : next();
   }, { prepend: true });
   ctx.on('tools/change', () => current?.hide());
@@ -335,7 +330,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   // hers changed (schedule), a hand's end (subagent-settled), his words typed into dsh (user).
   const fromHost = {
     schedule: scheduleEvent,
-    'subagent-settled': (m) => settledEvent(m, handsEver.get(String(m?.source?.senderSessionId ?? '')) ?? ''),
+    'subagent-settled': settledEvent,
     user: typedEvent,
   };
   // At the step it goes in, it goes in the envelope too. The message keeps its id, role and source; only its content
@@ -384,9 +379,8 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
 
   ctx.provide?.('dshDotTrunk', {
     home, session: () => sessionId, hers: (id, cwd) => Boolean(id) && (id === sessionId || (making > 0 && cwd === herDir)),
-    // compat (per-session tools): a subagent of her conversation is her hands, at the place its preset names.
-    isHands: (id, cwd, header) => hands.has(id) || Boolean(handOf(header)),
-    handsDevice: (id, cwd, preset, header) => hands.get(id) ?? handsPlaceOf(preset ?? header?.agentPreset),
+    // compat (per-session tools): a subagent of her conversation is a hand of hers.
+    isHand: (id, cwd, header) => hands.has(id) || isHand(header),
   });
 
   // ── /dot ──

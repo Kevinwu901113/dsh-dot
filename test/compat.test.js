@@ -255,6 +255,10 @@ test('hiddenFor: her hands are offered the tools of the device the thing is on: 
   assert.deepEqual(seen('hands:host'), ['ask_her', 'done', 'bash', 'job_output', 'job_kill', 'read', 'read_image']);
   // the place not known (a session not made with one of the places' presets): no device, no shell, no accounts — fail closed
   assert.deepEqual(seen('hands'), ['ask_her', 'done']);
+  // a hand of the new trunk: every tool installed but what is hers alone and the bridge's
+  assert.deepEqual(seen('hand'), all.filter((n) => !['memory', 'hands', 'say', 'account', 'ask_her', 'done'].includes(n) && !n.startsWith('mcp__dot-qq__') && !n.startsWith('mcp__qq-bridge')));
+  assert.ok(['bash', 'read', 'web_search', ...PHONE_TOOLS, ...COMPUTER_TOOLS].every((n) => seen('hand').includes(n)));
+  assert.equal(classify({ id: 'h9', cwd: '/x', preset: 'dot-hands' }, null, Object.assign(() => false, { hand: () => true, hands: () => true })), 'hand', 'the new trunk\'s hand before the old trunk\'s hands');
   // which place: what the session was made with (dsh keeps the preset on the session), asked of dot
   const hers = Object.assign(() => false, { hands: () => true, handsDevice: (id, cwd, preset) => ({ 'dot-hands-phone': 'phone', 'dot-hands-web': 'web' })[preset] ?? '' });
   assert.equal(classify({ id: 'h1', cwd: '/x', preset: 'dot-hands-phone' }, null, hers), 'hands:phone');
@@ -270,31 +274,14 @@ test('hiddenFor: her hands are offered the tools of the device the thing is on: 
   assert.equal(sp.routeFor('/h'), 'vm');
 });
 
-test('her hands\' presets, one a place: the host tools a session lists come with its preset, so only the computer and this machine have a shell and files', () => {
-  // 11-24 (things t30, t61): every thing was made with one preset that had the shell, files and jobs; restrict cannot
-  // take a preset's own tools out, so a thing given to look something up listed bash/write/edit/read/job_* and ran curl.
+test('her hands\' one preset: every tool package installed — the shell, its jobs, reading files and pictures, the web; write and edit not registered; no place presets', () => {
   const yml = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8');
-  const rowsOf = (preset) => {
-    const at = yml.indexOf(`        id: ${preset}\n`);
-    assert.ok(at > 0, `${preset} is declared`);
-    const next = yml.indexOf('\n    - id: ', at);
-    return [...yml.slice(at, next < 0 ? undefined : next).matchAll(/^ {10}- id: ([\w-]+)$/gm)].map((m) => m[1]);
-  };
-  const shell = ['tool-bash', 'tool-pwsh', 'tool-fs', 'tool-jobs'];
-  for (const place of ['phone', 'web']) {
-    const rows = rowsOf(HANDS_PRESETS[place]);
-    assert.ok(rows.includes('tool-web'), `${place}: looking things up`);
-    assert.deepEqual(rows.filter((r) => shell.includes(r)), [], `${place}: no shell, no files, no jobs`);
-  }
-  for (const place of ['computer', 'host']) assert.deepEqual(rowsOf(HANDS_PRESETS[place]).filter((r) => shell.includes(r)), shell, `${place}: the shell and files`);
-  // Their files are read, not written: write and edit are not registered at all (tool-fs config), so they are not in
-  // the tool list to be refused when called.
-  for (const place of ['computer', 'host']) {
-    const at = yml.indexOf(`        id: ${HANDS_PRESETS[place]}\n`), next = yml.indexOf('\n    - id: ', at);
-    assert.match(yml.slice(at, next < 0 ? undefined : next), /name: '@deepseek-ai\/dsh-tool-fs'\n {12}config:\n {14}applyPatch: false\n[^\n]*\n {14}write: false\n {14}edit: false\n/, `${place}: files are read only`);
-  }
-  assert.doesNotMatch(yml, /id: dot-hands\n/, 'no preset for every place at once');
-  assert.equal(handsPlaceOf('dot-hands-web'), 'web');
+  const at = yml.indexOf('        id: dot-hands\n');
+  assert.ok(at > 0, 'dot-hands is declared');
+  const block = yml.slice(at, yml.indexOf('\n- insert:', at));
+  assert.deepEqual([...block.matchAll(/^ {10}- id: ([\w-]+)$/gm)].map((m) => m[1]), ['persona', 'time-context', 'tool-bash', 'tool-pwsh', 'tool-fs', 'tool-jobs', 'tool-web', 'compaction']);
+  assert.match(block, /name: '@deepseek-ai\/dsh-tool-fs'\n {12}config:\n {14}applyPatch: false\n {14}write: false\n {14}edit: false\n/, 'files are read only');
+  for (const p of Object.values(HANDS_PRESETS)) assert.equal(yml.includes(`id: ${p}\n`), false, `${p}: the old trunk's, no longer declared`);
+  assert.equal(handsPlaceOf('dot-hands-web'), 'web', 'the old trunk still reads its names');
   assert.equal(handsPlaceOf('dot-hands'), '');
-  assert.equal(handsPlaceOf(undefined), '');
 });

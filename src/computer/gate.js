@@ -1,10 +1,10 @@
-// dsh-computer/gate: risk gate in front of the shell and the browser of the VM, for sessions that are not her hands'
-// (her hands' calls are judged by dsh-dot's own gates: trunk/hands.js). Risky calls become `ask`, so dsh routes them
+// dsh-computer/gate: risk gate in front of the shell and the browser of the VM, for sessions that are neither hers nor
+// her hands' (theirs meet only the new trunk's valve, trunk/gate.js; the old trunk's, its own gates). Risky calls become `ask`, so dsh routes them
 // through `ctx.approval` to whatever answerer is connected (web UI, an IM plugin, …). The reason carries the live-view
 // link, so the person can watch or take over first.
 //
 // A shell command is judged as text, with the protected locations in the VM (keys, browser profile, credentials) watched
-// in all of it. A browser call is judged by money (trunk/gate.js) on what the browser tool says it lands on
+// in all of it. A browser call is judged by money (trunk/gate.js money) on what the browser tool says it lands on
 // (src/lands.js: the page's host and title, the element an action resolves to); mode `browser` asks for every action.
 //
 // The shell is gated by territory: the VM is her computer, so using it (scripts, `python -c`, cron,
@@ -18,7 +18,7 @@ import { isComputerTool } from '../tool-prefixes.js';
 import { clip } from './audit.js';
 import { sectionOf } from '../settings.js';
 import { lands } from '../lands.js';
-import { moneyGate } from '../trunk/gate.js';
+import { money } from '../trunk/gate.js';
 
 export const name = 'dot-gate';
 export const inject = ['tools', 'dshComputer'];
@@ -238,11 +238,11 @@ export function apply(ctx, config = {}) {
     if (cfg.mode === 'browser' && exec.name !== 'browser_look') return `dsh-computer: browser action ${exec.name}`;
     let line = '';
     try { line = (await lands(exec.name, input)) ?? ''; } catch (err) { audit({ kind: 'lands-error', tool: exec.name, error: String(err?.message ?? err).slice(0, 200) }); }
-    const g = moneyGate({ tool: exec.name, input, lands: line });
+    const g = money({ input, line });
     return g ? `dsh-computer: the browser would touch money (${g.what})` : null;
   };
-  // dsh-dot's gates (trunk/hands.js, dot/gates.js) judge the calls of her hands themselves, with what this file finds
-  // about the shell: for those calls nothing is asked here.
+  // Her calls and her hands' are not asked about here: the new trunk's valve marks them (dotGated), the old trunk's
+  // gates judge them with what this file finds about the shell (riskOf, handsOf).
   vm.gate = { riskOf };
   ctx.effect?.(() => () => { if (vm.gate?.riskOf === riskOf) delete vm.gate; }, 'dsh-dot/gate: shared');
   ctx.on('tools/pre-execute', async (exec, next) => {

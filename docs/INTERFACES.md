@@ -9,12 +9,12 @@
 | `src/trunk/index.js` | 主干：开、续她的会话；唯一的入口 `deliver`；挂她的工具；拼系统提示；拦；改写宿主送进来的消息；主动机会的计时；`/dot`；`dshDotTrunk` 服务 |
 | `src/trunk/text.js` | 信封：她读到的每一行排版 |
 | `src/trunk/channel.js` | QQ：合批进来，`send` 出去 |
-| `src/trunk/hands.js` | 手：一处一件、手的开场说明、手的闸、手结束的通知 |
+| `src/trunk/hands.js` | 手：她怎么交事、手的开场说明、手结束的通知 |
 | `src/trunk/clock.js` | 时间：提醒的用法与目标检查、提醒的改写、主动机会 |
 | `src/trunk/ask.js` | 问老师（`dot.ask` 设了才有） |
 | `src/trunk/files.js` | 她的文件夹：读写改的路径范围 |
-| `src/trunk/gate.js` | 手的那一条闸：钱；不认识任何工具，只看工具名、输入和「落在哪」 |
-| `src/lands.js` | 「落在哪」的登记处：工具包按工具名登记一个函数，说这一次调用会碰到什么（一行字） |
+| `src/trunk/gate.js` | 阀门：她和手的每一次调用之前，只有一条规矩，不花钱；不认识任何工具、设备、地方，只看输入和「落在哪」 |
+| `src/lands.js` | 「落在哪」的登记处：工具包按工具名登记一个函数，说这一次调用落在哪里（一行字；只看、只等的给空） |
 | `src/trunk/probe.js` | 探针：宿主实际做了什么 |
 | `src/memory-box/` | 记忆盒子（协议的另一边） |
 
@@ -75,7 +75,7 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 |---|---|---|
 | `schedule`（到点） | `[SCHEDULE REMINDER]…`、`[SCHEDULE REMINDER BATCH]…` | `reminder`：她当时写的话；同时到点的多条合成一条；读不出来的照原文给，并说明 |
 | `schedule`（任务被改） | `[SCHEDULE CHANGE]…` | `system`：哪条提醒、改了还是删了；读不出来的照原文给 |
-| `subagent-settled` | `Background subagent … finished…Its closing message:…` | `result`：哪个地方的手、怎么结束的、结束语；认不出的照原文给 |
+| `subagent-settled` | `Background subagent … finished…Its closing message:…` | `result`：手怎么结束的、结束语；认不出的照原文给 |
 | `user`（他在宿主界面里直接打字） | 无信封的原文 | `message`：`from` 为 `owner`，第一行写明是他在电脑上直接打的字，`replyTo` 是他的私聊 |
 | `runtime-context`、`compact-checkpoint` | — | 原样放过 |
 | `dsh-dot`（我们自己 `deliver` 的） | — | 已是信封，放过；记下它的 `replyTo` |
@@ -88,7 +88,7 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 | 工具 | 谁的 | 说明文字 |
 |---|---|---|
 | `send` | 主干（`channel.js`） | 我们的中文 |
-| `hand`、`interrupt_agent` | 宿主的子代理工具 | 宿主的英文 |
+| `hand`、`interrupt_agent` | 宿主的子代理工具（`hand` 的预设只有一个 `dot-hands`，是默认也是唯一允许的，她不用填） | 宿主的英文 |
 | `schedule_create`、`schedule_list`、`schedule_view`、`schedule_edit` | 宿主的定时工具 | 宿主的英文 |
 | `ask` | 主干（`ask.js`），`dot.ask` 设了才有 | 我们的中文 |
 | `read`、`write`、`edit` | 宿主的文件工具 | 宿主的英文 |
@@ -119,31 +119,45 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 
 记忆的块只在她的会话打开、恢复、压缩之后由盒子重读（协议 C4）；宿主对中途变化的系统提示是追加一份，不是替换。
 
-手（她会话的子代理）的会话开头有一段 `dot-trunk:hand`：手的说明（`dot.trunk.hand.note`，us，300 字），加上记忆对这只手给的块（`blocks('hand:<地方>')`，自带的盒子不给）。手拿不到她的工具和她的系统提示。
+手就是她会话的子代理（会话头 `origin: subagent`，`parentSession` 是她的会话），没有地方、没有设备、同时几只都行。预设 `dot-hands` 带着装了的每个工具包：宿主的命令行（跑在她的电脑里）、任务、读文件和图（不注册 `write` / `edit`）、查资料；她的手机（`phone_*`）和电脑浏览器（`browser_*`）是插件的全局工具，兼容层只对手和她以外的会话藏起来。加减一个设备只改这个预设的行（或插件的组件），不动主干。手的会话开头有一段 `dot-trunk:hand`：手的说明（`dot.trunk.hand.note`，us，300 字），加上记忆对手给的块（`blocks('hand')`，自带的盒子不给）。手拿不到她的工具和她的系统提示。
 
 ## 4. 拦
 
-### 4.1 她的调用（她会话上的 guard）
+### 4.1 阀门（她和手的每一次调用，`tools/pre-execute`，排在最前）
 
-按这个顺序，第一条否决就否决，理由是给她看的中文：
+只有一条规矩：不花钱。阀门（`gate.js`）不认识任何工具名、设备、地方，只读两样：调用的输入，和工具包在 `src/lands.js` 给这个工具登记的函数说的一行「落在哪」（没登记就是空）。
+
+- 输入里的任何字串、或那一行里，有一段是付款链接（`MONEY_URL`，按 scheme）：拒。
+- 钱的 App / 网站（`MONEY_APPS`）只比那一行里像包名、域名的带点标识（`com.eg.android.AlipayGphone`、`pay.example.com`，文件名不算）；付款按钮上的字（`MONEY_WORDS`）只比那一行。都不比输入。
+
+所以模型自己写的东西（打的字、搜的词、要读的网址）从不拿去比 App 和字，只比落在哪。各工具包的那一行：
+
+| 工具 | 那一行（例） |
+|---|---|
+| `phone_tap` / `phone_type` / `phone_swipe` / `phone_key`（回车、删除） | `在 支付宝（com.eg.android.AlipayGphone） 里点 [7] 按钮「确认支付」(540,2100)`；打字只说往哪个框打，不带字 |
+| `phone_key` 返回 / Home / 最近任务 | `按返回键`（不写前台 App） |
+| `phone_open` | `打开 支付宝（com.eg.android.AlipayGphone）`、`打开链接 alipays://…` |
+| `browser_act`（除了 wait） | `在 pay.example.com「收银台」 点 [e9] 按钮「立即支付」`；打字只说往哪个框打 |
+| `browser_open` | `打开 https://www.binance.com/`；换标签页、刷新带页面；后退、前进不带页面 |
+| `bash` | `运行命令（在 /home/gem）：ls` |
+| `phone_look`、`phone_wait`、`browser_look`、`browser_act` wait、`web_search`、`web_fetch`、`read`、`read_image`、`job_output`、`job_list` | 空（只看、只等，不落在哪里） |
+
+工具没登记的，只看输入里的链接，每个工具名记一次审计（`trunk-gate-unlanded`）。「落在哪」的函数或阀门自己出错：记审计（`trunk-gate-error`），放行（暂定，等他定）。拒绝的话是 `dot.trunk.gate.money`，`what` 是那一行（没有时是「打开一个付款的链接」）；拒了记审计（`trunk-gate`），探针里记次数（`valve`）。拒绝时这一步不做，理由给她或手。阀门放行的调用打上 `dotGated`，电脑的闸（`src/computer/gate.js`）就不再问。
+
+### 4.2 她的调用（她会话上的 guard）
+
+不是行为上的闸，按这个顺序，第一条否决就否决，理由是给她看的中文：
 
 1. 不是她的工具（§2 的名单之外，包括藏起来的）：`dot.trunk.refused.tool`，列出她能用的。
-2. `hand` 交给的地方已经有手在办（或 30 秒内刚放过一件、它的会话还没出现）：`dot.trunk.hand.busy`。放行时告诉记忆一件 `task`。
-3. 提醒的 `target` 不是本会话（`this_session`）：`dot.trunk.refused.schedule`。
-4. `read`、`write`、`edit` 的 `file_path` 不在她的文件夹里（按真实位置，链接出去也算出去）：`dot.trunk.refused.path`。
-5. 记忆的 `check`（自带的盒子：记忆文件写过上限时拒，带用量）。出错按放行，记审计（`trunk-check-error`）。
+2. 提醒的 `target` 不是本会话（`this_session`）：`dot.trunk.refused.schedule`。
+3. `read`、`write`、`edit` 的 `file_path` 不在她的文件夹里（按真实位置，链接出去也算出去）：`dot.trunk.refused.path`。
+4. 记忆的 `check`（自带的盒子：记忆文件写过上限时拒，带用量）。出错按放行，记审计（`trunk-check-error`）。
 
-`send` 自己的检查（气泡数、去处、QQ 连没连上、QQ 的发送闸）在 `send` 的结果里告诉她，不是 guard。
+都放行的 `hand` 告诉记忆一件 `task`（`place: 'hand'`）。再交一件时手还在办，主干不拦。`send` 自己的检查（气泡数、去处、QQ 连没连上、QQ 的发送闸）在 `send` 的结果里告诉她，不是 guard。
 
-### 4.2 手的调用（`tools/pre-execute`，排在最前）
+### 4.3 手的调用
 
-只管她会话的子代理（会话头 `origin: subagent`，`parentSession` 是她的会话），`who` 为 `hand:<地方>`：
-
-1. 手机上，和登记过「落在哪」的工具（手机的七个、浏览器的三个、查资料的两个）：只拦钱。`gate.js` 拿工具名、输入，和工具包在 `src/lands.js` 登记的函数给出的一行字（手机：前台 App 名和包名、号 / 字 / 坐标解析到的元素、要开的 App 或链接；看屏幕、等、返回、回桌面不写前台 App。浏览器：页面的域名和标题、ref / 字解析到的元素的类型和字、要打开的网址。查资料：搜的词、要读的网址），去比钱的三张表（App、链接的 scheme、按钮上的字）。App 表只比像包名、域名的带点标识（`com.eg.android.AlipayGphone`、`pay.example.com`，文件名不算），不比打的字、搜的词；另两张照旧。号、ref 和字由工具包自己对着新读的屏幕 / 页面解析，所以按号点和按坐标点一样看得见。工具没登记的，只看名字和输入，每个工具名记一次审计（`trunk-gate-unlanded`）。拒绝的话是 `dot.trunk.gate.money`，`what` 就是那一行字。
-2. `bash`：仍是旧主干的四档判断（`dot/gates.js`），「问他」档改为否决带原因。它也登记了「落在哪」（命令和所在文件夹），这一段还没用。
-3. 记忆的 `check`。
-
-否决时这一步不做，理由给手。手的闸否决的记审计（`trunk-gate`），探针里记次数。
+阀门之后只有记忆的 `check`（`who: 'hand'`，多带 `exec`）。没有别的：旧的电脑四档判断、手机的安装 / 敏感输入审批都不在新主干的路上。
 
 ## 5. 主动机会
 
@@ -154,7 +168,7 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 - `/dot` 或 `/dot status`：会话、预设、工具、系统提示各块字数、QQ 与等着送进去的、主动机会、记忆盒子的 `status()`、降级、探针文件。
 - `/dot trunk probe`：写并显示探针（`<dsh home>/dsh-dot-trunk-probe.json`）。
 - `/dot trunk chance`：见 §5。
-- `dshDotTrunk` 服务（兼容层用）：`home`、`session()`、`hers(id, cwd)`、`isHands(id, cwd, header)`、`handsDevice(id, cwd, preset, header)`。
+- `dshDotTrunk` 服务（兼容层用）：`home`、`session()`、`hers(id, cwd)`、`isHand(id, cwd, header)`。兼容层把手归为 `hand`：藏起她自己的工具和 qq-bridge 的，别的都给。
 
 ## 7. 主干在哪几处调记忆
 
@@ -163,13 +177,13 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 | 调用 | 何时 |
 |---|---|
 | `blocks('her')` | 拼她的系统提示时（每次请求取一次；盒子自己决定何时重读）；`/dot status` |
-| `blocks('hand:<地方>')` | 拼手的开场段时 |
+| `blocks('hand')` | 拼手的开场段时 |
 | `tools()` | 启动时一次：它给的工具挂到她会话上 |
-| `check({ who, tool, input })` | 她的调用在前四条检查都放行之后；手的调用在手的闸放行之后（多带 `exec`） |
+| `check({ who, tool, input })` | `who` 是 `her` 或 `hand`。她的调用在 guard 前三条都放行之后；手的调用在阀门放行之后（多带 `exec`） |
 | `observe(event)` | 一件事经 `deliver` 进了会话；宿主的消息改写进会话；她 `send` 发出了话（`said`）；她的 `hand` 被放行（`task`）。不等 |
 | `recall(event)` | 一条 `message` 进会话之前（`deliver`，以及他在宿主界面打的字）。等 `dot.recall.timeoutMs`（默认 400 毫秒），过时当空；结果截到 `dot.recall.maxChars`（默认 1200 字），附在消息末尾，前面一行「（记忆里翻到的，旧的，不一定准）」 |
 | `moment('opened', { how })` | 她的会话可用：`start`（刚开）、`resume`（续上），以及宿主的 `compaction/end` 之后（`compact`） |
-| `moment('hand', { id, place, live })` | 她的一只手来了（`live: true`）、走了（`false`） |
+| `moment('hand', { id, live })` | 她的一只手来了（`live: true`）、走了（`false`） |
 | `status()` | `/dot status` 里的一行 |
 
 盒子出的错都不挡她：审计 `trunk-part-error`（`part: memory`、哪个调用），当作没有返回；`check` 出错记 `trunk-check-error`，按放行；`status()` 出错少一行。
@@ -196,6 +210,7 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 
 - 记忆的 `quiet`、`beforeCompact`、`closing` 时刻（协议 C15）：主干还不发。
 - 主动机会并进宿主的定时任务。
-- 电脑上的闸按「只拦钱和不可挽回的」重画；手读文件的范围（她的文件夹和附件库）。
+- 手读文件的范围：手的 `read` / `read_image` 走宿主进程的文件系统，能读到他 Mac 上 dsh 能读的任何文件（见 12-05 阶段三的报告）；收到她的虚拟机和附件库还没做。
+- 阀门和「落在哪」出错时放行，还是拒：等他定。
 - 她的会话搜索（宿主的五个工具）开不开、给哪几个。
 - 群聊：信封已支持，真机没测过。

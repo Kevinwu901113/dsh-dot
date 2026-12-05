@@ -1,8 +1,8 @@
 // dsh-dot/lands: what a call would land on, said by the tool package that knows. A package registers, per tool name,
-// a function (input) → Promise<one line of plain text | null>: the facts of what this call would touch (on her phone:
-// the app in front, the element a tap or typing resolves to, the app or link being opened). Whoever holds a call back
-// before it runs (trunk/hands.js, and the one valve that is to come) reads that line next to the tool's name and input
-// and knows no tool of its own. A tool with no function here is judged on its name and input alone.
+// a function (input) → Promise<one line of plain text | null>: where this call lands (on her phone: the app in front,
+// the element a tap or typing resolves to, the app or link being opened; for the shell, its command) and never what the
+// model writes there; null for a call that only reads or waits. The valve (trunk/gate.js) reads that line next to the
+// call's input and knows no tool of its own. A tool with no function here is judged on its input alone.
 
 const said = new Map(); // tool name → (input) => Promise<string | null>
 

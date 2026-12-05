@@ -53,11 +53,9 @@ export const DOT_TOOL_PREFIXES = [QQ_TOOL_PREFIX];
 /** The agent preset her conversations are made with when lean (declared in cordis.patch.yml: preset-dot). */
 export const HER_PRESET = 'dot';
 /**
- * The agent presets her hands' sessions are made with, one a place (cordis.patch.yml: preset-dot-hands-*). The host's
- * own tools of a session come with its preset and nothing takes them out afterwards (compat's restrict reaches only
- * what a session inherits), so a place's preset carries only what is done there: the web, and for her computer and
- * this machine also the shell, its jobs and reading files. The preset is also how a session's place is known — dsh
- * keeps it on the session (header.agentPreset) from the moment it is made.
+ * The old trunk's (src/dot/*, frozen until it is deleted) presets for its hands, one a place. They are no longer declared
+ * in cordis.patch.yml (the new trunk has one, dot-hands, and knows no place): a host refuses them, and the old trunk then
+ * makes no session for its hands (dot/hands-wiring.js, audited hands-preset-refused). Kept only for the old trunk and its tests.
  */
 export const HANDS_PRESETS = Object.freeze({ phone: 'dot-hands-phone', computer: 'dot-hands-computer', host: 'dot-hands-host', web: 'dot-hands-web' });
 /** The place a hands preset is for ('' for any other preset, or none). */

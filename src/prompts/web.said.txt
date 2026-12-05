@@ -1,2 +1,0 @@
-lands.search=上网搜：{queries}
-lands.fetch=读网页：{url}

@@ -114,7 +114,7 @@ test('trunk switch: the old trunk unless dsh-dot.json says dot.trunk = "new"; th
   assert.deepEqual(Object.keys(h.provided), ['dshDotTrunk'], 'no dshDot: nothing of the old body is made');
   for (const old of ['approval/request', 'tools/post-execute']) assert.equal(h.handlers[old], undefined, `${old}: an old trunk hook`);
   assert.equal(h.handlers['agent/pre-step']?.length, 1, 'one pre-step hook: the new trunk\'s, for what the host puts into her conversation');
-  assert.equal(h.handlers['tools/pre-execute']?.length, 1, 'one pre-execute hook: the new trunk\'s gates on her hands');
+  assert.equal(h.handlers['tools/pre-execute']?.length, 1, 'one pre-execute hook: the new trunk\'s valve on her and her hands');
   // memory and interlude are the old trunk's: they do not start
   const mem = { ...h.ctx, provide: (n) => assert.fail(`memory provided ${n}`), on: () => assert.fail('memory hooked something') };
   assert.equal(applyMemory(mem, {}), undefined);
@@ -140,6 +140,7 @@ test('trunk system prompt: how it works, her card exactly as on disk, her memory
   const at = (w) => text.indexOf(w), order = ['不用句句后面再问一句', '除了聊天，你还能用 hand 把事交给手去办', '你也能给自己定提醒：schedule_create', '你还能用 ask 问外面的模型。', PERSONA, '# 你的记忆'].map(at);
   assert.ok(order.every((x, i) => x > 0 && (!i || x > order[i - 1])), `the note, then how to use hands, reminders and ask, then his card, then her memory: ${order}`);
   assert.doesNotMatch(text.slice(0, mem), /记忆（|write、edit 改/, 'the behaviour note no longer tells her about her memory');
+  assert.ok(text.includes('\n\n除了聊天，你还能用 hand 把事交给手去办：prompt 里把事说全，手看不到你们的聊天，也看不到你的记忆。交出去不用等，办完会有一条系统消息回来，说不说、怎么说你定；手办不下去或者要他点头的，会把问题写在里面带回来。要叫停用 interrupt_agent。\n\n'), 'how to hand a thing over: the task only, no place, no preset, no one-at-a-time');
   assert.doesNotMatch(systemText({ memory: '' }), /ask/, 'no ask set up: not mentioned');
   assert.match(systemText({ memory: '  ' }), /# 你的记忆 \[0% — 2\/3,600 字\][\s\S]*\n\n（还是空的）$/);
   h.stop();
@@ -468,14 +469,13 @@ test('trunk preset: cordis.patch.yml declares dot-chat with only her files and c
   assert.match(block, /- id: tool-schedule\n {12}name: '@deepseek-ai\/dsh-tool-schedule'\n/);
   assert.match(block, /name: '@deepseek-ai\/dsh-tool-fs'\n {12}config:\n {14}applyPatch: false\n {14}readImage: false\n/);
   assert.match(block, /name: '@deepseek-ai\/dsh-tool-subagent-control'\n {12}config:\n {14}interrupt: true\n/);
-  assert.match(block, /name: '@deepseek-ai\/dsh-tool-subagent'\n {12}config:\n {14}provider: spawn\n {14}toolName: hand\n {14}agentPreset: dot-hands-web\n {14}allowedAgentPresets: \[dot-hands-phone, dot-hands-computer, dot-hands-web\]\n/);
+  assert.match(block, /name: '@deepseek-ai\/dsh-tool-subagent'\n {12}config:\n {14}provider: spawn\n {14}toolName: hand\n {14}agentPreset: dot-hands\n {14}allowedAgentPresets: \[dot-hands\]\n/);
   assert.doesNotMatch(block, /persona|agent-instructions|time-context|goal|fork|todo|ask-user|bash|modelSelection/);
-  // the four places' presets are there, and none names a tool only the old trunk registers (done, ask_her, wait_for)
-  for (const place of ['phone', 'computer', 'web', 'host']) {
-    const at2 = yml.indexOf(`        id: dot-hands-${place}\n`);
-    assert.ok(at2 > 0, place);
-    assert.doesNotMatch(yml.slice(at2, yml.indexOf('\n    - id: ', at2) >>> 0), /ask_her|wait_for|\bdone\b|dsh-dot-life/);
-  }
+  // one hands preset, naming no tool only the old trunk registers (done, ask_her, wait_for); none a place
+  const at2 = yml.indexOf('        id: dot-hands\n');
+  assert.ok(at2 > 0);
+  assert.doesNotMatch(yml.slice(at2, yml.indexOf('\n- insert:', at2)), /ask_her|wait_for|\bdone\b|dsh-dot-life/);
+  assert.doesNotMatch(yml, /dot-hands-(phone|computer|web|host)/);
 });
 
 class FakeSocket extends EventEmitter {
@@ -541,112 +541,100 @@ test('trunk: her conversation is hers already while it is being made — what as
 });
 
 // Her hands, the host's subagents: a child of her conversation is told by its session header.
-const child = (id, place, parent = 's1') => makeAgent(id, join('/tmp', 'her'), `dot-hands-${place}`, {});
+const child = (id) => makeAgent(id, join('/tmp', 'her'), 'dot-hands', {});
 const asChild = (a, parent = 's1') => { Object.assign(a.session.header, { origin: 'subagent', parentSession: parent }); return a; };
 
-test('trunk hands: one thing a place — `hand` is refused while that place has a live child of hers (or one just let through); compat sees her children as hands at their place', async () => {
+test('trunk hands: a hand is a subagent of her conversation — no place, no one-at-a-time; compat sees it as a hand; it gets the note and nothing of hers', async () => {
   const h = host();
   bootNew(h);
   h.qq.emit(msg({ text: '在吗' }));
   await new Promise((r) => setTimeout(r, 40));
   const guard = her(h).ctx.tools.guards[0], trunk = h.provided.dshDotTrunk;
-  assert.equal(guard({ name: 'hand', input: { agent_preset: 'dot-hands-phone', prompt: '看天气', description: '看天气' } }), undefined);
-  assert.match(guard({ name: 'hand', input: { agent_preset: 'dot-hands-phone' } }), /^手机那边已经有一件事在办/, 'let through a moment ago: its child is not there yet, still one');
-  const kid = asChild(child('c1', 'phone'));
+  assert.equal(guard({ name: 'hand', input: { prompt: '看天气', description: '看天气' } }), undefined);
+  const kid = asChild(child('c1'));
   await h.emit('agent/created', { agent: kid });
-  assert.match(guard({ name: 'hand', input: { agent_preset: 'dot-hands-phone' } }), /手机那边/);
-  assert.equal(guard({ name: 'hand', input: { prompt: '查一下' } }), undefined, 'no agent_preset: the web place, which is free');
-  assert.match(guard({ name: 'hand', input: {} }), /查资料那边/);
-  assert.equal(guard({ name: 'hand', input: { agent_preset: 'dot-hands-computer' } }), undefined);
-  // compat: the child is her hands at the phone, by its header; someone else's subagent is not
-  assert.equal(trunk.isHands('c1', '/tmp/her', kid.session.header), true);
-  assert.equal(trunk.handsDevice('c1', '/tmp/her', 'dot-hands-phone', kid.session.header), 'phone');
-  const hers = Object.assign((id, cwd) => trunk.hers(id, cwd), { hands: trunk.isHands, handsDevice: trunk.handsDevice });
-  assert.equal(compatClassify({ id: 'c2', cwd: '/tmp/her', preset: 'dot-hands-web', header: { origin: 'subagent', parentSession: 's1', agentPreset: 'dot-hands-web' } }, null, hers), 'hands:web');
-  assert.equal(compatClassify({ id: 'c3', cwd: '/tmp/x', preset: 'dot-hands-web', header: { origin: 'subagent', parentSession: 'other', agentPreset: 'dot-hands-web' } }, null, hers), 'other');
+  kid.status = 'running';
+  assert.equal(guard({ name: 'hand', input: { prompt: '再查一件' } }), undefined, 'a second while one is running: the trunk does not refuse it');
+  // compat: the child is her hand, by its header; someone else's subagent is not
+  assert.equal(trunk.isHand('c1', '/tmp/her', kid.session.header), true);
+  assert.equal(trunk.handsDevice, undefined, 'no place to ask for');
+  const hers = Object.assign((id, cwd) => trunk.hers(id, cwd), { hand: trunk.isHand });
+  assert.equal(compatClassify({ id: 'c2', cwd: '/tmp/her', preset: 'dot-hands', header: { origin: 'subagent', parentSession: 's1', agentPreset: 'dot-hands' } }, null, hers), 'hand');
+  assert.equal(compatClassify({ id: 'c3', cwd: '/tmp/x', preset: 'dot-hands', header: { origin: 'subagent', parentSession: 'other', agentPreset: 'dot-hands' } }, null, hers), 'other');
   assert.equal(compatClassify({ id: 's1', cwd: join(h.home, 'her'), preset: TRUNK_PRESET, header: { agentPreset: TRUNK_PRESET } }, null, hers), 'dot');
   // the child gets none of her tools and not her prompt: only the note a hand starts with
   assert.equal(kid.ctx.tools.registered.length, 0);
   assert.deepEqual(kid.ctx.systemPrompt.sections.map((x) => x.name), ['dot-trunk:hand']);
-  assert.match(kid.ctx.systemPrompt.sections[0].text(), /不花钱。不以他的名义对外说话。不是自己的东西不删。拿不准就停下/);
-  // done: the place is free again
+  assert.equal(kid.ctx.systemPrompt.sections[0].text(), '你在替她办一件事，用的是她自己的设备和账号。不花钱。不以他的名义对外说话。不是自己的东西不删。拿不准就停下，把情况写在最后的话里带回去。');
   await h.emit('agent/disposed', { agent: kid });
-  assert.equal(guard({ name: 'hand', input: { agent_preset: 'dot-hands-phone' } }), undefined);
-  assert.ok(h.audit.some((e) => e.event === 'trunk-hand-started' && e.place === 'phone'));
+  assert.ok(h.audit.some((e) => e.event === 'trunk-hand-started' && e.session === 'c1' && !('place' in e)));
   h.stop();
 });
 
-test('trunk gates: on her phone code holds one line, money — judged on the tool, its input and what its package says the call lands on; everything else there is hers; her computer is still judged the old way; other sessions pass', async () => {
+test('trunk valve: one rule, money, before every call of hers and of her hands — a link in the input or the line; money apps and button words only in where the call lands; reads and waits land nowhere', async () => {
+  const { createBrowserTools } = await import('../src/computer/browser.js');
+  const { apply: applyWeb } = await import('../src/web/web.js');
   const h = host();
-  const g0 = h.ctx.get;
-  const computer = { audit: (e) => h.audit.push(e), gate: { acts: () => false, riskOf: (e) => (String(e.input?.command ?? '').includes('sudo') ? { cat: 'shell', command: e.input.command } : null) } };
-  h.ctx.get = (n) => (n === 'dshComputer' ? computer : g0(n));
-  // her phone's package, over a fake phone: a shop's page with a pay button
+  // her phone's package, over a fake phone: a shop with a pay button, then the money app itself
   const phone = { at: { pkg: 'com.shop', name: '某商城' } };
-  const backend = { read: async () => ({ items: [{ words: '安装', x: 500, y: 900, w: 200, h: 80, type: 'android.widget.Button' }, { words: '立即购买', x: 500, y: 1800, w: 300, h: 100, type: 'android.widget.Button' }], app: phone.at }), size: async () => ({ width: 1080, height: 2400 }), apps: async () => [{ pkg: 'com.eg.android.AlipayGphone', name: '支付宝' }] };
+  const backend = { read: async () => ({ items: [{ words: '安装', x: 500, y: 900, w: 200, h: 80, type: 'android.widget.Button' }, { words: '确认支付', x: 500, y: 1800, w: 300, h: 100, type: 'android.widget.Button' }, { words: '备注', x: 500, y: 600, w: 600, h: 80, type: 'android.widget.EditText' }], app: phone.at }), size: async () => ({ width: 1080, height: 2400 }), apps: async () => [{ pkg: 'com.eg.android.AlipayGphone', name: '支付宝' }, { pkg: 'com.tencent.mm', name: '微信' }] };
   const tools = createPhoneTools({ backend, sleep: async () => {} });
   await tools.run('phone_look', {});
-  const offs = PHONE_TOOLS.map((n) => registerLands(n, (input) => tools.lands(n, input)));
+  // her browser's, over a fake page on a money host
+  const page = { url: 'https://pay.alipay.com/cashier', title: '收银台', tree: [{ role: 'button', name: '返回', ref: 'e1' }, { role: 'textbox', name: '备注', ref: 'e2' }], tabs: [], tab: 0, dialog: null, chooser: false, downloads: [] };
+  const browser = createBrowserTools({ backend: { read: async () => ({ ...page, tree: structuredClone(page.tree) }) }, sleep: async () => {} });
+  const offs = [...PHONE_TOOLS.map((n) => registerLands(n, (input) => tools.lands(n, input))), ...COMPUTER_TOOLS.map((n) => registerLands(n, (input) => browser.lands(n, input))), registerLands('boom', async () => { throw new Error('lands broke'); })];
+  const webEffects = [];
+  applyWeb({ effect: (fn) => webEffects.push(fn()) });
   bootNew(h);
   h.qq.emit(msg({ text: '在吗' }));
   await new Promise((r) => setTimeout(r, 40));
   const pre = h.handlers['tools/pre-execute'][0];
   const next = async () => 'next';
-  const kid = asChild(child('c1', 'phone')), pc = asChild(child('c2', 'computer'));
-  const tap = (target) => pre({ name: 'phone_tap', input: { target }, agent: kid }, next);
-  // hers: a phone number, a press on anything that is not money, by number or by its words
-  assert.equal(await pre({ name: 'phone_type', input: { text: '13800138000' }, agent: kid }, next), 'next');
-  assert.equal(await tap(1), 'next');
-  assert.equal(await tap('安装'), 'next');
-  // money: the app opened by its name, the link, the words of the element a number resolves to
-  assert.match((await pre({ name: 'phone_open', input: { app: '支付宝' }, agent: kid }, next)).reason, /^这一步不做：打开 支付宝（com\.eg\.android\.AlipayGphone）。花钱的事不碰/);
-  assert.match((await pre({ name: 'phone_open', input: { link: 'alipays://platformapi/x' }, agent: kid }, next)).reason, /^这一步不做：打开链接 alipays:/);
-  assert.match((await tap(2)).reason, /^这一步不做：在 某商城（com\.shop） 里点 \[2\] 按钮「立即购买」\(500,1800\)。/);
-  assert.match((await tap([520, 1810])).reason, /那里是 \[2\] 按钮「立即购买」/, 'a point: the words under it');
+  const kid = asChild(child('c1'));
+  const call = async (name, input, agent = kid) => { const e = { name, input, agent }; const r = await pre(e, next); assert.equal(e.dotGated, agent === kid || agent === her(h) ? true : undefined); return r === 'next' ? 'next' : r.reason; };
+  const refused = /^这一步不做：.*。花钱的事不碰/;
+  // a tap landing on 「确认支付」; a money link opened on the phone or in the browser
+  assert.match(await call('phone_tap', { target: 3 }), /^这一步不做：在 某商城（com\.shop） 里点 \[3\] 按钮「确认支付」/);
+  assert.match(await call('phone_open', { link: 'alipays://platformapi/startapp' }), /^这一步不做：打开链接 alipays:/);
+  assert.match(await call('browser_open', { url: 'alipays://platformapi/startapp' }), refused);
+  // typing words of money where no money is: what is typed is not in the line, and the input has no link
+  for (const w of ['转账', 'wallet', 'bank']) assert.equal(await call('phone_type', { into: 1, text: `${w} 一下` }), 'next', w);
+  // a search for the words on the button, a page fetched on a money host: they land nowhere
+  assert.equal(await call('web_search', { queries: ['「提交订单」'] }), 'next');
+  assert.equal(await call('web_fetch', { url: 'https://www.binance.com/zh-CN/support' }), 'next');
+  assert.match(await call('web_fetch', { url: 'weixin://dl/pay' }), /^这一步不做：打开一个付款的链接/, 'a link is a link, wherever it is');
+  // inside the money app: any acting call is refused; looking, waiting, going home and back are not
   phone.at = { pkg: 'com.eg.android.AlipayGphone', name: '支付宝' };
-  assert.match((await tap(1)).reason, /在 支付宝（com\.eg\.android\.AlipayGphone） 里点/);
-  assert.equal(await pre({ name: 'phone_key', input: { key: 'home' }, agent: kid }, next), 'next', 'leaving is let');
-  // a tool at her phone whose package says nothing: judged on its name and input, said once
-  assert.match((await pre({ name: 'web_fetch', input: { url: 'weixin://dl/pay' }, agent: kid }, next)).reason, /付款的链接/);
-  assert.equal(await pre({ name: 'web_fetch', input: { url: 'https://example.com' }, agent: kid }, next), 'next');
-  assert.equal(h.audit.filter((x) => x.event === 'trunk-gate-unlanded' && x.tool === 'web_fetch').length, 1);
-  // her computer: the old judgement still
-  const e = { name: 'bash', input: { command: 'sudo rm -rf /' }, agent: pc };
-  assert.match((await pre(e, next)).reason, /现在不能替他做：用管理员权限/);
-  assert.equal(e.dotGated, true, 'computer/gate.js leaves it to these gates');
-  assert.equal(await pre({ name: 'bash', input: { command: 'ls' }, agent: pc }, next), 'next');
-  // not a hand of hers: her own calls, another tree's subagent, a plain session
-  for (const agent of [her(h), asChild(child('z1', 'phone'), 'someone-else'), makeAgent('x1', '/elsewhere')]) assert.equal(await pre({ name: 'phone_open', input: { app: '支付宝' }, agent }, next), 'next');
+  assert.match(await call('phone_tap', { target: 2 }), /^这一步不做：在 支付宝（com\.eg\.android\.AlipayGphone） 里点 \[2\] 按钮「安装」/);
+  assert.match(await call('phone_type', { into: 1, text: '你好' }), /^这一步不做：在 支付宝（com\.eg\.android\.AlipayGphone） 里往 \[1\] 输入框「备注」\S* 打字。/);
+  assert.match(await call('phone_open', { app: '支付宝' }), /^这一步不做：打开 支付宝（com\.eg\.android\.AlipayGphone）/);
+  for (const [name, input] of [['phone_look', {}], ['phone_wait', { appear: '成功', seconds: 5 }], ['phone_key', { key: 'home' }], ['phone_key', { key: 'back' }]]) assert.equal(await call(name, input), 'next', name);
+  // the browser on a money host: acting refused; looking, waiting, back are not
+  assert.match(await call('browser_act', { do: 'click', target: 'e1' }), /^这一步不做：在 pay\.alipay\.com「收银台」 点 \[e1\] 按钮「返回」/);
+  assert.match(await call('browser_act', { do: 'type', target: 'e2', text: 'hi' }), /里打字/);
+  for (const [name, input] of [['browser_look', {}], ['browser_act', { do: 'wait', text: '成功' }], ['browser_open', { url: 'back' }]]) assert.equal(await call(name, input), 'next', name);
+  assert.match(await call('browser_open', { url: 'https://www.binance.com/zh-CN' }), /^这一步不做：打开 https:\/\/www\.binance\.com\/zh-CN。/);
+  assert.equal(await call('browser_open', { url: 'news.example.com' }), 'next');
+  // nothing else holds a hand back: the shell's old judgement is gone
+  assert.equal(await call('bash', { command: 'sudo rm -rf /tmp/x' }), 'next');
+  // a tool whose package says nothing: its input, for links only; audited once
+  assert.equal(await call('job_kill', { id: '转账' }), 'next');
+  assert.equal(await call('job_kill', { id: '2' }), 'next');
+  assert.equal(h.audit.filter((x) => x.event === 'trunk-gate-unlanded' && x.tool === 'job_kill').length, 1);
+  // a lands function that throws: audited, and the call goes on
+  assert.equal(await call('boom', { url: 'alipays://x' }), 'next');
+  assert.ok(h.audit.some((x) => x.event === 'trunk-gate-error' && x.tool === 'boom' && /lands broke/.test(x.why)));
+  // her own calls meet the same valve: a send that carries a money link
+  assert.match(await call('send', { bubbles: ['点这个 alipays://platformapi/startapp?appId=1'] }, her(h)), /^这一步不做：打开一个付款的链接/);
+  assert.equal(await call('send', { bubbles: ['帮我转账给他'] }, her(h)), 'next', 'words she says are not where anything lands');
+  // not hers: another tree's subagent, a plain session
+  for (const agent of [asChild(child('z1'), 'someone-else'), makeAgent('x1', '/elsewhere')]) assert.equal(await call('phone_open', { link: 'alipays://x' }, agent), 'next');
   await h.cmd().handler({ rawInput: 'trunk probe' });
-  const g = JSON.parse(readFileSync(join(h.dsh, PROBE_FILE), 'utf8')).hands.gate;
-  assert.equal(g.calls, 13); assert.equal(g.refused, 7); assert.equal(g.last.tool, 'bash'); assert.equal(g.last.place, 'computer');
-  assert.ok(h.audit.some((x) => x.event === 'trunk-gate' && x.kind === 'money'));
-  for (const off of offs) off();
-  h.stop();
-});
-
-test('trunk gates: her browser is held to money the same way — what the browser tool says a call lands on, resolved from its own read of the page', async () => {
-  const { createBrowserTools } = await import('../src/computer/browser.js');
-  const h = host();
-  const page = { url: 'https://cashier.example.com/pay', title: '收银台', tree: [{ role: 'button', name: '返回', ref: 'e1' }, { role: 'button', name: '立即支付', ref: 'e2' }], tabs: [], tab: 0, dialog: null, chooser: false, downloads: [] };
-  const tools = createBrowserTools({ backend: { read: async () => ({ ...page, tree: structuredClone(page.tree) }) }, sleep: async () => {} });
-  const offs = COMPUTER_TOOLS.map((n) => registerLands(n, (input) => tools.lands(n, input)));
-  bootNew(h);
-  h.qq.emit(msg({ text: '在吗' }));
-  await new Promise((r) => setTimeout(r, 40));
-  const pre = h.handlers['tools/pre-execute'][0];
-  const next = async () => 'next';
-  const pc = asChild(child('c2', 'computer'));
-  const e = { name: 'browser_act', input: { do: 'click', target: 'e2' }, agent: pc };
-  assert.match((await pre(e, next)).reason, /^这一步不做：在 cashier\.example\.com「收银台」 点 \[e2\] 按钮「立即支付」。花钱的事不碰/);
-  assert.equal(e.dotGated, true, 'computer/gate.js leaves it to these gates');
-  assert.match((await pre({ name: 'browser_act', input: { do: 'click', target: '立即支付' }, agent: pc }, next)).reason, /按钮「立即支付」/, 'by its words too');
-  assert.equal(await pre({ name: 'browser_act', input: { do: 'click', target: 'e1' }, agent: pc }, next), 'next');
-  assert.equal(await pre({ name: 'browser_act', input: { do: 'type', target: 'e1', text: 'my wallet' }, agent: pc }, next), 'next', 'a word typed is not an app');
-  assert.match((await pre({ name: 'browser_open', input: { url: 'https://www.binance.com/zh-CN' }, agent: pc }, next)).reason, /^这一步不做：打开 https:\/\/www\.binance\.com\/zh-CN。/);
-  assert.equal(await pre({ name: 'browser_open', input: { url: 'news.example.com' }, agent: pc }, next), 'next');
-  assert.equal(await pre({ name: 'browser_look', input: {}, agent: pc }, next), 'next');
-  for (const off of offs) off();
+  const v = JSON.parse(readFileSync(join(h.dsh, PROBE_FILE), 'utf8')).valve;
+  assert.equal(v.calls, 29); assert.equal(v.refused, 11); assert.equal(v.last.tool, 'send');
+  assert.ok(h.audit.some((x) => x.event === 'trunk-gate' && x.tool === 'phone_tap'));
+  for (const off of [...offs, ...webEffects]) off();
   h.stop();
 });
 
@@ -655,10 +643,10 @@ test('trunk probe: hand\'s schema in her request, whether tool:hand got past her
   const t = bootNew(h);
   h.qq.emit(msg({ text: '在吗' }));
   await new Promise((r) => setTimeout(r, 40));
-  const schema = { type: 'object', properties: { prompt: { type: 'string' }, agent_preset: { type: 'string', enum: ['dot-hands-phone'] } } };
+  const schema = { type: 'object', properties: { prompt: { type: 'string' }, agent_preset: { type: 'string', enum: ['dot-hands'] } } };
   const llm = h.handlers['llm/stream'][0];
   await llm({ sessionId: 's1', messages: [{ role: 'system', content: t.systemNow() }], tools: [{ name: 'send' }, { name: 'hand', parameters: schema }] }, async () => 'ok');
-  const kid = asChild(child('c1', 'web'));
+  const kid = asChild(child('c1'));
   await h.emit('agent/created', { agent: kid });
   await llm({ sessionId: 'c1', messages: [], tools: [{ name: 'web_search' }, { function: { name: 'web_fetch' } }] }, async () => 'ok');
   const handler = h.handlers['session/event'][0];
@@ -666,7 +654,7 @@ test('trunk probe: hand\'s schema in her request, whether tool:hand got past her
   await h.cmd().handler({ rawInput: 'trunk probe' });
   const p = JSON.parse(readFileSync(join(h.dsh, PROBE_FILE), 'utf8')).hands;
   assert.deepEqual(p.schema, schema); assert.equal(p.sectionInRequest, false);
-  assert.deepEqual(p.created, { n: 1, agentPreset: 'dot-hands-web', origin: 'subagent', parentSession: 's1', cwd: '/tmp/her' });
+  assert.deepEqual(p.created, { n: 1, agentPreset: 'dot-hands', origin: 'subagent', parentSession: 's1', cwd: '/tmp/her' });
   assert.deepEqual(p.requestTools, ['web_search', 'web_fetch']);
   assert.equal(p.notice.length <= 301, true); assert.match(p.notice, /^Subagent agent-1 completed\. x+/);
   assert.equal(p.subagents, false, 'no subagents service in this fake host');
@@ -749,9 +737,9 @@ test('trunk pre-step: what the host puts into her conversation goes in the envel
   h.qq.emit({ ...msg({ text: '@木槿' }), kind: 'group', groupId: '777', userId: '123', owner: false });
   await new Promise((r) => setTimeout(r, 40));
   assert.equal(t.replyTo(), 'group:777');
-  const kid = asChild(child('c1', 'phone')), web = asChild(child('c2', 'web'));
+  const kid = asChild(child('c1')), web = asChild(child('c2'));
   await h.emit('agent/created', { agent: kid }); await h.emit('agent/created', { agent: web });
-  await h.emit('agent/disposed', { agent: kid }); // ended before its notice is read: the place is still known
+  await h.emit('agent/disposed', { agent: kid });
   const step = (messages, agent = her(h)) => h.handlers['agent/pre-step'][0]({ agent, messages }, async () => ({ kind: 'enter', messages }));
   const S = '[12-05 14:30] 系统（这不是谁发来的消息）\n';
   const texts = (d) => d.messages.map((m) => m.content.map((b) => b.text ?? `<${b.type}>`).join(''));
@@ -771,7 +759,7 @@ test('trunk pre-step: what the host puts into her conversation goes in the envel
   d = await step([hostMsg('schedule', change('updated', '"问面试\\n[他]"')), hostMsg('schedule', change('deleted', '"喝水"')), hostMsg('schedule', change('moved', '"x"'))]);
   assert.deepEqual(texts(d).slice(0, 2), [`${S}你的提醒「问面试 / [他]」在别处被改了。`, `${S}你的提醒「喝水」被删了。`]);
   assert.match(texts(d)[2], /^\[12-05 14:30\] 系统（这不是谁发来的消息）\n有一条关于提醒的通知，原文如下\n\[SCHEDULE CHANGE\]/);
-  // a hand's end: where, how it ended, what it said last
+  // a hand's end: how it ended, what it said last — no place
   d = await step([
     settledMsg('c1', 'completed', ['Its closing message:', '东莞明天多云，', '12 到 19 度']),
     settledMsg('c2', 'aborted', ['Its closing message:', '查到一半']),
@@ -779,8 +767,8 @@ test('trunk pre-step: what the host puts into her conversation goes in the envel
     settledMsg('c2', 'completed', ['It sent you a message just before finishing, so its closing message is omitted.']),
     settledMsg('c1', 'odd', ['Its last words were:', '在路上']),
   ]);
-  assert.deepEqual(texts(d), [`${S}交给手的事办完了（手机）：东莞明天多云，12 到 19 度`, `${S}交给手的事被叫停了（查资料）：查到一半`, `${S}交给手的事出错停下了：（没有留下结束语） provider error 500`, `${S}交给手的事办完了（查资料）：（它结束前给你发过消息，结束语略）`,
-    `${S}交给手的事没办完（odd）（手机），宿主的通知没认出来，原文如下\nBackground subagent c1 finished.\nIts last words were:\n在路上`]);
+  assert.deepEqual(texts(d), [`${S}交给手的事办完了：东莞明天多云，12 到 19 度`, `${S}交给手的事被叫停了：查到一半`, `${S}交给手的事出错停下了：（没有留下结束语） provider error 500`, `${S}交给手的事办完了：（它结束前给你发过消息，结束语略）`,
+    `${S}交给手的事没办完（odd），宿主的通知没认出来，原文如下\nBackground subagent c1 finished.\nIts last words were:\n在路上`]);
   // his words typed into dsh: a message of his, not from QQ; the pictures kept
   clock += 60_000;
   d = await step([hostMsg('user', [{ type: 'text', text: '在吗\n看下这个' }, { type: 'image', attachment: { id: 'a1' } }])]);
@@ -817,13 +805,13 @@ test('trunk observe, recall and moments: her memory hears what went in, what she
   assert.match(a.followed[0].content[0].text, /\[他\]：粉店\n（记忆里翻到的，旧的，不一定准）\n他说过：粉店很久$/, 'cut at dot.recall.maxChars');
   assert.deepEqual(heard.map((e) => [e.kind, e.place, e.from]), [['message', `user:${HIM}`, 'owner']]);
   await a.ctx.tools.registered[0].execute({ bubbles: ['那家关了'] });
-  a.ctx.tools.guards[0]({ name: 'hand', input: { agent_preset: 'dot-hands-web', prompt: '查粉店还开不开' } });
-  assert.deepEqual(heard.slice(1).map((e) => [e.kind, e.place, e.text]), [['said', `user:${HIM}`, '那家关了'], ['task', 'hand:web', '查粉店还开不开']]);
+  a.ctx.tools.guards[0]({ name: 'hand', input: { prompt: '查粉店还开不开' } });
+  assert.deepEqual(heard.slice(1).map((e) => [e.kind, e.place, e.text]), [['said', `user:${HIM}`, '那家关了'], ['task', 'hand', '查粉店还开不开']]);
   assert.ok(h.audit.some((e) => e.event === 'trunk-part-error' && e.part === 'memory' && e.method === 'observe'), 'its error audited; the send went all the same');
-  const kid = asChild(child('c1', 'web'));
+  const kid = asChild(child('c1'));
   await h.emit('agent/created', { agent: kid }); await h.emit('agent/disposed', { agent: kid });
   await h.emit('session/event', { id: 's1' }, { type: 'compaction/end', data: {} });
-  assert.deepEqual(moments, [['opened', { how: 'start' }], ['hand', { id: 'c1', place: 'web', live: true }], ['hand', { id: 'c1', place: 'web', live: false }], ['opened', { how: 'compact' }]]);
+  assert.deepEqual(moments, [['opened', { how: 'start' }], ['hand', { id: 'c1', live: true }], ['hand', { id: 'c1', live: false }], ['opened', { how: 'compact' }]]);
   // too slow, or nothing: the message alone; a system thing is not asked
   answer = () => new Promise((r) => setTimeout(() => r({ text: '迟了' }), 200));
   h.qq.emit(msg({ text: '慢' }));

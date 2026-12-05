@@ -341,31 +341,36 @@ export function createBrowserTools({ backend, sleep = (ms) => new Promise((r) =>
     return said('broke', { why: m.split('\n')[0].slice(0, 200) });
   }
 
-  /** What a call would land on, as one line of facts (src/lands.js). Reads the page fresh when the call points at something. */
+  /**
+   * What a call would land on, as one line of facts (src/lands.js): where — the page's host and title, the element an
+   * action resolves to, the address or tab being opened — never what is typed. Looking and waiting land nowhere (null),
+   * nor do back and forward say a page (the one they reach is not known before). Reads the page fresh when the call
+   * points at something.
+   */
   async function lands(tool, a = {}) {
+    if (tool === 'browser_look' || (tool === 'browser_act' && String(a.do ?? '') === 'wait')) return null;
     const why = backend.ready?.() || '';
     if (why) return said('lands.off', { why });
     if (tool === 'browser_open') {
       const raw = String(a.url ?? '').trim();
       if (has(a.tab)) { const r = await read(); const tab = r.tabs[Number(a.tab) - 1]; return said('lands.tab', { n: String(a.tab), where: tab ? whereOf(tab) : said('lands.tab.none') }); }
-      if (['back', 'forward', 'reload'].includes(raw)) return said(`lands.${raw}`, { where: whereOf(await read()) });
+      if (raw === 'back' || raw === 'forward') return said(`lands.${raw}`);
+      if (raw === 'reload') return said('lands.reload', { where: whereOf(await read()) });
       return said('lands.open', { url: normalUrl(raw) || raw });
     }
     const r = await read();
     const where = whereOf(r);
-    if (tool === 'browser_look') return said('lands.look', { where });
     if (tool !== 'browser_act') return null;
     const at = (target) => { const t = resolve(target, r); return t.why ? said('lands.unresolved', { target: String(target ?? ''), why: said(`lands.why.${t.why}`, t.vars) }) : label(t); };
     const d = String(a.do ?? '');
     let what;
     if (d === 'click') what = said('lands.click', { what: at(a.target) });
-    else if (d === 'type') what = said('lands.type', { what: at(a.target), text: String(a.text ?? ''), enter: a.enter ? said('typed.enter') : '' });
+    else if (d === 'type') what = said('lands.type', { what: at(a.target), enter: a.enter ? said('typed.enter') : '' });
     else if (d === 'select') what = said('lands.select', { what: at(a.target), text: String(a.text ?? '') });
     else if (d === 'press') what = r.dialog ? said('lands.dialog', { key: String(a.text ?? ''), message: cut(r.dialog.message, 80) }) : said(has(a.target) ? 'lands.press.on' : 'lands.press', { key: String(a.text ?? ''), what: has(a.target) ? at(a.target) : '' });
     else if (d === 'hover') what = said('lands.hover', { what: at(a.target) });
     else if (d === 'scroll') what = has(a.target) ? said('lands.scroll.to', { what: at(a.target) }) : said('lands.scroll');
     else if (d === 'upload') what = said('lands.upload', { files: pathsOf(a.files).join('、'), what: has(a.target) ? at(a.target) : said('chooser.it') });
-    else if (d === 'wait') what = said('lands.wait');
     else return null;
     return said('lands.in', { where, what });
   }

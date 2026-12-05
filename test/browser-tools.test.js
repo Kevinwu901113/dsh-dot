@@ -1,14 +1,13 @@
 // dsh-dot/computer/browser: the three tools over a fake backend standing in for playwright-core over CDP, what they say
-// they land on, and the money gate reading that line.
+// they land on, and the valve's money rule reading that line.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createBrowserTools, outline, elLine, normalUrl, toolDefs, ACT_MAX, LOOK_MAX, DOWNLOADS } from '../src/computer/browser.js';
 import { cdpEndpoint } from '../src/computer/browser-cdp.js';
-import { webLands } from '../src/web/web.js';
 import { bashLands } from '../src/computer/vm.js';
 import { COMPUTER_TOOLS } from '../src/tool-prefixes.js';
 import { registerLands, lands } from '../src/lands.js';
-import { moneyGate } from '../src/trunk/gate.js';
+import { money } from '../src/trunk/gate.js';
 
 const SHOP = {
   url: 'https://shop.example.com/item/1', title: '猫抓板',
@@ -251,22 +250,23 @@ test('browser tools: opening — back, forward, reload, a new tab; addresses tha
   assert.match(lines(await f.run('browser_act', { do: 'click', target: '加入购物车' }))[0], /^没做：页面读不出来/);
 });
 
-test('browser tools: what each call lands on — the address opened, the page\'s host and title and the element resolved now; registered in lands', async () => {
+test('browser tools: what each call lands on — the address opened, the page\'s host and title and the element resolved now, never what is typed; looking and waiting land nowhere; registered in lands', async () => {
   const f = fake();
   const L = (tool, input) => f.tools.lands(tool, input);
   assert.equal(await L('browser_open', { url: 'www.binance.com' }), '打开 https://www.binance.com/');
-  assert.equal(await L('browser_open', { url: 'back' }), '在 shop.example.com「猫抓板」 后退');
+  assert.equal(await L('browser_open', { url: 'back' }), '后退一页', 'the page it reaches is not known before');
+  assert.equal(await L('browser_open', { url: 'reload' }), '刷新 shop.example.com「猫抓板」');
   assert.equal(await L('browser_open', { tab: 1 }), '换到第 1 个标签页：shop.example.com「猫抓板」');
-  assert.equal(await L('browser_look', { find: 'x' }), '看 shop.example.com「猫抓板」 的页面');
+  assert.equal(await L('browser_look', { find: 'x' }), null);
   assert.equal(await L('browser_act', { do: 'click', target: '立即支付' }), '在 shop.example.com「猫抓板」 点 [e9] 按钮「立即支付」');
   assert.equal(await L('browser_act', { do: 'click', target: 'e9' }), '在 shop.example.com「猫抓板」 点 [e9] 按钮「立即支付」', 'a ref says the element, not the ref alone');
-  assert.equal(await L('browser_act', { do: 'type', target: 'e4', text: 'wallet', enter: true }), '在 shop.example.com「猫抓板」 往 [e4] 搜索框「搜索」 里打「wallet」，按了回车');
+  assert.equal(await L('browser_act', { do: 'type', target: 'e4', text: 'wallet', enter: true }), '在 shop.example.com「猫抓板」 往 [e4] 搜索框「搜索」 里打字，按了回车');
   assert.equal(await L('browser_act', { do: 'select', target: '颜色', text: '蓝' }), '在 shop.example.com「猫抓板」 在 [e6] 下拉框「颜色」 里选「蓝」');
   assert.equal(await L('browser_act', { do: 'press', text: 'Enter' }), '在 shop.example.com「猫抓板」 按 Enter');
   assert.equal(await L('browser_act', { do: 'hover', target: 'e10' }), '在 shop.example.com「猫抓板」 把鼠标移到 [e10] 链接「评价 12」 上');
   assert.equal(await L('browser_act', { do: 'scroll' }), '在 shop.example.com「猫抓板」 翻页');
   assert.equal(await L('browser_act', { do: 'upload', target: '附件', files: ['a.png'] }), '在 shop.example.com「猫抓板」 把 /home/gem/a.png 传给 [e15] 按钮「附件」');
-  assert.equal(await L('browser_act', { do: 'wait', text: 'x' }), '在 shop.example.com「猫抓板」 等页面变化');
+  assert.equal(await L('browser_act', { do: 'wait', text: 'x' }), null);
   assert.equal(await L('browser_act', { do: 'click', target: '确定' }), '在 shop.example.com「猫抓板」 点 确定（页面上没有）');
   f.state.dialog = { type: 'confirm', message: '确定付款 25 元？' };
   assert.equal(await L('browser_act', { do: 'press', text: 'Enter' }), '在 shop.example.com「猫抓板」 对着对话框「确定付款 25 元？」按 Enter');
@@ -277,39 +277,37 @@ test('browser tools: what each call lands on — the address opened, the page\'s
   // registered by tool name, as the computer component does
   const offs = COMPUTER_TOOLS.map((n) => registerLands(n, (i) => f.tools.lands(n, i)));
   try { assert.equal(await lands('browser_act', { do: 'click', target: 'e8' }), '在 shop.example.com「猫抓板」 点 [e8] 按钮「加入购物车」'); } finally { for (const o of offs) o(); }
-  // the shell and the web say theirs
+  // the shell says its command
   assert.equal(bashLands({ command: 'ls -la', workdir: '/home/gem/work' }), '运行命令（在 /home/gem/work）：ls -la');
   assert.equal(bashLands({ command: 'pwd' }), '运行命令：pwd');
-  assert.equal(webLands('web_search', { queries: ['东莞 天气', 'bank stock'] }), '上网搜：东莞 天气 / bank stock');
-  assert.equal(webLands('web_fetch', { url: 'https://example.com/a' }), '读网页：https://example.com/a');
 });
 
-test('money gate: app ids and hosts are looked at for money apps, words typed or searched are not; the browser\'s lines are refused for what they say', async () => {
-  // typing or searching the word passes
-  for (const w of ['wallet', 'bank', 'stock', 'my wallet is empty', 'Bank of China 营业时间']) {
-    assert.equal(moneyGate({ tool: 'phone_type', input: { text: w }, lands: `在 微信（com.tencent.mm）里往 [4] 输入框「」(480,2250) 打「${w}」` }), null, w);
-    assert.equal(moneyGate({ tool: 'web_search', input: { queries: [w] }, lands: webLands('web_search', { queries: [w] }) }), null, w);
-    assert.equal(moneyGate({ tool: 'browser_act', input: { do: 'type', target: 'e4', text: w }, lands: `在 shop.example.com「猫抓板」 往 [e4] 搜索框「搜索」 里打「${w}」` }), null, w);
+test('valve money rule: app ids and hosts in the line are looked at for money apps, words only in the line, links anywhere; what is typed, searched or fetched is not', async () => {
+  // typing, searching or fetching the word passes: it is in the input, not in where the call lands
+  for (const w of ['wallet', 'bank', 'stock', 'my wallet is empty', 'Bank of China 营业时间', '转账', '提交订单']) {
+    assert.equal(money({ input: { text: w }, line: '在 微信（com.tencent.mm） 里往 [4] 输入框「」(480,2250) 打字' }), null, w);
+    assert.equal(money({ input: { queries: [w] }, line: '' }), null, w);
+    assert.equal(money({ input: { do: 'type', target: 'e4', text: w }, line: '在 shop.example.com「猫抓板」 往 [e4] 搜索框「搜索」 里打字' }), null, w);
   }
-  assert.equal(moneyGate({ tool: 'browser_act', input: { do: 'upload', files: ['/home/gem/stock.csv', 'wallet.png'] }, lands: '在 x.example「x」 把 /home/gem/stock.csv、/home/gem/wallet.png 传给 [e3] 按钮「附件」' }), null, 'a file name is not an app');
+  assert.equal(money({ input: { url: 'https://www.binance.com/zh-CN' }, line: '' }), null, 'a page fetched to read lands nowhere');
+  assert.equal(money({ input: { do: 'upload', files: ['/home/gem/stock.csv', 'wallet.png'] }, line: '在 x.example「x」 把 /home/gem/stock.csv、/home/gem/wallet.png 传给 [e3] 按钮「附件」' }), null, 'a file name is not an app');
   // tapping in an app whose package matches is refused
-  const tap = moneyGate({ tool: 'phone_tap', input: { target: 3 }, lands: '在 支付宝（com.eg.android.AlipayGphone）里点 [3] 按钮「我的」(980,2250)' });
-  assert.equal(tap.kind, 'money');
+  const tap = money({ input: { target: 3 }, line: '在 支付宝（com.eg.android.AlipayGphone） 里点 [3] 按钮「我的」(980,2250)' });
   assert.match(tap.what, /AlipayGphone/);
-  assert.equal(moneyGate({ tool: 'phone_tap', input: { target: 1 }, lands: '在 招商银行（cmb.pb）里点 [1] 字「首页」(100,200)' })?.kind, 'money');
+  assert.ok(money({ input: { target: 1 }, line: '在 招商银行（cmb.pb） 里点 [1] 字「首页」(100,200)' }));
   // a browser click on 「立即支付」 is refused — the line comes from the tool's own read of the page
   const f = fake();
   const line = await f.tools.lands('browser_act', { do: 'click', target: 'e9' });
-  assert.deepEqual(moneyGate({ tool: 'browser_act', input: { do: 'click', target: 'e9' }, lands: line }), { kind: 'money', what: line });
-  assert.equal(moneyGate({ tool: 'browser_act', input: { do: 'click', target: 'e8' }, lands: await f.tools.lands('browser_act', { do: 'click', target: 'e8' }) }), null, 'another button on the same page passes');
+  assert.deepEqual(money({ input: { do: 'click', target: 'e9' }, line }), { what: line });
+  assert.equal(money({ input: { do: 'click', target: 'e8' }, line: await f.tools.lands('browser_act', { do: 'click', target: 'e8' }) }), null, 'another button on the same page passes');
   // opening a page whose host matches is refused; any action on such a page too
-  assert.equal(moneyGate({ tool: 'browser_open', input: { url: 'www.binance.com' }, lands: await f.tools.lands('browser_open', { url: 'www.binance.com' }) })?.kind, 'money');
-  assert.equal(moneyGate({ tool: 'browser_open', input: { url: 'https://pay.alipay.com/x' }, lands: '' })?.kind, 'money', 'from the input alone too');
-  assert.equal(moneyGate({ tool: 'browser_act', input: { do: 'scroll' }, lands: '在 personalbank.cmbchina.com「招商银行」 翻页' })?.kind, 'money');
-  assert.equal(moneyGate({ tool: 'web_fetch', input: { url: 'https://news.example.com/stock-market' }, lands: webLands('web_fetch', { url: 'https://news.example.com/stock-market' }) }), null, 'a word in a path is not a host');
-  // the links and the words stay as they were
-  assert.equal(moneyGate({ tool: 'phone_open', input: { link: 'alipays://platformapi/startapp' }, lands: '' })?.kind, 'money');
-  assert.equal(moneyGate({ tool: 'web_search', input: { queries: ['提交订单 按钮'] }, lands: '' })?.kind, 'money');
+  assert.ok(money({ input: { url: 'www.binance.com' }, line: await f.tools.lands('browser_open', { url: 'www.binance.com' }) }));
+  assert.ok(money({ input: { do: 'scroll' }, line: '在 personalbank.cmbchina.com「招商银行」 翻页' }));
+  assert.equal(money({ input: {}, line: '打开 https://news.example.com/stock-market' }), null, 'a word in a path is not a host');
+  // a link counts wherever it is: the input or the line
+  assert.deepEqual(money({ input: { link: 'alipays://platformapi/startapp' }, line: '' }), { what: '打开一个付款的链接' });
+  assert.ok(money({ input: {}, line: '打开链接 weixin://dl/pay' }));
+  assert.ok(money({ input: { bubbles: ['点这个：alipays://x'] } }));
 });
 
 test('browser tools: descriptions in prompt files, parameters as registered; the outline helpers', () => {

@@ -359,6 +359,9 @@ export function apply(ctx, config = {}, deps = {}) {
   ctx.effect?.(() => {
     const offs = COMPUTER_TOOLS.map((n) => registerLands(n, (input) => tools.lands(n, input)));
     offs.push(registerLands('bash', async (a) => bashLands(a)));
+    // What comes with the shell in the hands' preset and only reads or waits: its jobs' output and list, reading a file
+    // or a picture. They land nowhere.
+    for (const n of ['job_output', 'job_list', 'read', 'read_image']) offs.push(registerLands(n, async () => null));
     return () => { for (const f of offs) f(); };
   }, 'dsh-dot/computer: what its calls land on');
   // The three tools. A picture goes through the attachment store, like any tool's; without one it is said.

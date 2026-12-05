@@ -36,10 +36,10 @@ const ago = (ms, now) => {
   const w = table('dot.trunk.chance.ago', { stamp: ms ? stampOf(ms) : '', days: Math.floor(m / 1440), hours: Math.floor(m / 60), minutes: m % 60 });
   return !ms ? w.none : m >= 1440 ? w.days : m >= 60 ? (m % 60 ? w['hours-minutes'] : w.hours) : w.minutes;
 };
-/** What she reads under the system line (dot.trunk.chance). `hands`: the places a hand is busy at. */
-export const chanceText = ({ now, him, her, hands = [] }) => {
-  const h = table('dot.trunk.chance.hands', { hands: hands.join('、') });
-  return prompt('dot.trunk.chance', { him: ago(him, now), her: ago(her, now), hands: hands.length ? h.busy : h.idle }).trim();
+/** What she reads under the system line (dot.trunk.chance). `hands`: how many hands are busy. */
+export const chanceText = ({ now, him, her, hands = 0 }) => {
+  const h = table('dot.trunk.chance.hands', { n: hands });
+  return prompt('dot.trunk.chance', { him: ago(him, now), her: ago(her, now), hands: hands ? h.busy : h.idle }).trim();
 };
 
 /**
@@ -64,7 +64,7 @@ export const clockUsage = () => ({ name: 'clock', owner: 'us', limit: 300, text:
 /** A reminder goes to her conversation only: another target opens a session in her folder that is not her. '' when it may go. */
 export const scheduleRefusal = (tool, input) => (!SCHEDULE_TOOLS.includes(tool) || input.target === undefined || input.target === 'this_session' ? '' : prompt('dot.trunk.refused.schedule', { target: input.target }));
 
-/** The chance, by dot.chance (`settings`), kept in `store` ("chance"); `busy()`: the places a hand is busy at, by name. */
+/** The chance, by dot.chance (`settings`), kept in `store` ("chance"); `busy()`: how many hands are busy. */
 export function createChance({ settings, store, now, qq, busy, inTurn, deliver, audit }) {
   const s = chanceSettings(settings);
   const st = () => store.get('chance') ?? {};
@@ -75,7 +75,7 @@ export function createChance({ settings, store, now, qq, busy, inTurn, deliver, 
     const hands = busy();
     if (!q?.owner) return 'QQ 里没设他的号码（/qq owner），不知道他是谁';
     if (s.off) return 'dot.chance.off 是 true：关着';
-    if (!forced && (t < nextChance(s, c, t) || hands.length || inTurn() || !q.connected)) return '';
+    if (!forced && (t < nextChance(s, c, t) || hands || inTurn() || !q.connected)) return '';
     const n = (c.day === dayOf(t) ? c.n ?? 0 : 0) + 1;
     note({ at: t, day: dayOf(t), n, jit: Math.random() });
     await deliver({ at: t, kind: 'system', text: chanceText({ now: t, him: c.him, her: c.her, hands }), replyTo: 'owner' });

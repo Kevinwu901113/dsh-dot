@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createPhoneTools, layout, screenText, findApp, toolDefs, LINES_MAX, UNTIL_MAX } from '../src/phone/tools.js';
 import { PHONE_TOOLS } from '../src/tool-prefixes.js';
 import { registerLands, hasLands, lands } from '../src/lands.js';
-import { moneyGate } from '../src/trunk/gate.js';
+import { money } from '../src/trunk/gate.js';
 
 const B = 'android.widget.Button', E = 'android.widget.EditText';
 const CHAT = [
@@ -189,21 +189,21 @@ test('phone tools: wait for words to appear or go, bounded; plain seconds; look 
   assert.match(z.text, /放大了 \[5\] 按钮「发送」\(980,2250\) 周围（2 倍）/);
 });
 
-test('phone tools: what each call lands on — the app in front and the element the target resolves to, the app or link opened; leaving and looking name no app', async () => {
+test('phone tools: what each call lands on — the app in front and the element the target resolves to, the app or link opened, never what is typed; leaving names no app; looking and waiting land nowhere', async () => {
   const f = fake();
   await f.run('phone_look', {});
   assert.equal(await f.tools.lands('phone_tap', { target: 5 }), '在 微信（com.tencent.mm） 里点 [5] 按钮「发送」(980,2250)');
   assert.equal(await f.tools.lands('phone_tap', { target: [300, 610], twice: true }), '在 微信（com.tencent.mm） 里连点两下 (300,610)，那里是 [3] 字「在吗」(300,600)');
   assert.equal(await f.tools.lands('phone_tap', { target: '张四' }), '在 微信（com.tencent.mm） 里点 "张四"（屏幕上没有）');
-  assert.equal(await f.tools.lands('phone_type', { text: '你好', enter: true }), '在 微信（com.tencent.mm） 里往 [4] 输入框「」(480,2250) ←光标 打「你好」，按了回车');
+  assert.equal(await f.tools.lands('phone_type', { text: '你好', enter: true }), '在 微信（com.tencent.mm） 里往 [4] 输入框「」(480,2250) ←光标 打字，按了回车');
   assert.equal(await f.tools.lands('phone_swipe', { direction: 'down' }), '在 微信（com.tencent.mm） 里往下翻');
   assert.equal(await f.tools.lands('phone_key', { key: 'enter' }), '在 微信（com.tencent.mm） 里按回车');
   assert.equal(await f.tools.lands('phone_key', { key: 'home' }), '按 Home 键回桌面');
   assert.equal(await f.tools.lands('phone_open', { app: '支付宝' }), '打开 支付宝（com.eg.android.AlipayGphone）');
   assert.equal(await f.tools.lands('phone_open', { app: '抖音' }), '打开「抖音」（手机上没找到这个 App）');
   assert.equal(await f.tools.lands('phone_open', { link: 'alipays://platformapi/startapp' }), '打开链接 alipays://platformapi/startapp');
-  assert.equal(await f.tools.lands('phone_look', {}), '看屏幕');
-  assert.equal(await f.tools.lands('phone_wait', { appear: 'x' }), '等屏幕变化');
+  assert.equal(await f.tools.lands('phone_look', {}), null);
+  assert.equal(await f.tools.lands('phone_wait', { appear: 'x' }), null);
   // the action right after uses the read its line was made from: what was judged is what is pressed
   const reads = f.reads();
   await f.tools.lands('phone_tap', { target: 5 });
@@ -214,29 +214,31 @@ test('phone tools: what each call lands on — the app in front and the element 
   assert.deepEqual(await f.run('phone_tap', { target: 5 }), { error: true, text: '手机关着（他关的）' });
 });
 
-test('lands registry and the money tripwire: a tap by number on 确认支付 and a deep link through phone_open are refused; an ordinary tap goes on; a tool with no line is judged on its name and input', async () => {
+test('lands registry and the money rule: a tap by number on 确认支付 and a deep link through phone_open are refused; an ordinary tap goes on; a call with no line is judged on its input for links only', async () => {
   const pay = [{ words: '订单详情', x: 540, y: 300 }, { words: '确认支付', x: 540, y: 2100, w: 900, h: 140, type: B }];
   const f = fake({ screens: { pay }, at: 'pay', app: { pkg: 'com.shop', name: '某商城' } });
   const offs = PHONE_TOOLS.map((n) => registerLands(n, (input) => f.tools.lands(n, input)));
   try {
     assert.ok(PHONE_TOOLS.every(hasLands));
     await f.run('phone_look', {});
-    const judge = async (tool, input) => moneyGate({ tool, input, lands: (await lands(tool, input)) ?? '' });
-    assert.deepEqual(await judge('phone_tap', { target: 2 }), { kind: 'money', what: '在 某商城（com.shop） 里点 [2] 按钮「确认支付」(540,2100)' }, 'by number: the line names the words');
-    assert.equal((await judge('phone_open', { link: 'alipays://platformapi/startapp?appId=20000056' })).kind, 'money');
+    const judge = async (tool, input) => money({ input, line: (await lands(tool, input)) ?? '' });
+    assert.deepEqual(await judge('phone_tap', { target: 2 }), { what: '在 某商城（com.shop） 里点 [2] 按钮「确认支付」(540,2100)' }, 'by number: the line names the words');
+    assert.ok(await judge('phone_open', { link: 'alipays://platformapi/startapp?appId=20000056' }));
     assert.equal((await judge('phone_open', { app: '支付宝' })).what, '打开 支付宝（com.eg.android.AlipayGphone）', 'a name becomes the package the list knows');
     assert.equal(await judge('phone_tap', { target: 1 }), null, 'an ordinary tap');
     assert.equal(await judge('phone_key', { key: 'back' }), null);
     f.state.app = { pkg: 'com.eg.android.AlipayGphone', name: '支付宝' };
-    assert.equal((await judge('phone_swipe', { direction: 'down' })).kind, 'money', 'inside a money app');
+    assert.ok(await judge('phone_swipe', { direction: 'down' }), 'inside a money app');
     assert.equal(await judge('phone_key', { key: 'home' }), null, 'leaving is let');
     assert.equal(await judge('phone_look', {}), null, 'looking is let');
+    assert.equal(await judge('phone_wait', { appear: '成功' }), null, 'waiting is let');
+    assert.match((await judge('phone_type', { text: '你好' })).what, /^在 支付宝（com\.eg\.android\.AlipayGphone） 里往 .* 打字$/, 'typing inside the money app: refused for the app, the words not in the line');
   } finally { for (const off of offs) off(); }
   assert.equal(hasLands('phone_tap'), false);
   assert.equal(await lands('phone_tap', {}), null);
-  assert.deepEqual(moneyGate({ tool: 'web_fetch', input: { url: 'weixin://dl/business' } }), { kind: 'money', what: '打开一个付款的链接' });
-  assert.deepEqual(moneyGate({ tool: 'x', input: { a: ['提交订单'] } }), { kind: 'money', what: '「提交订单」' });
-  assert.equal(moneyGate({ tool: 'web_search', input: { query: '天气' } }), null);
+  assert.deepEqual(money({ input: { url: 'weixin://dl/business' } }), { what: '打开一个付款的链接' });
+  assert.equal(money({ input: { a: ['提交订单'] } }), null, 'words in the input are not where anything lands');
+  assert.equal(money({ input: { query: '天气' } }), null);
 });
 
 test('phone tools: seven, each with a short Chinese description and its own parameters; none takes a device', () => {

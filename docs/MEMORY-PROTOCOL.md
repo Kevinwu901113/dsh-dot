@@ -13,9 +13,9 @@
 
 | # | 调用 | 方向 | 输入 | 返回 | 何时 |
 |---|---|---|---|---|---|
-| 1 | `blocks(who)` | 核心向记忆要 | `'her'` | `[{ name, owner, limit, title, text, used }]`（常驻块） | 一个请求系列的开头：会话开始、恢复、压缩之后 |
+| 1 | `blocks(who)` | 核心向记忆要 | `'her'`（她）或 `'hand'`（她的手，不分是哪只、在哪） | `[{ name, owner, limit, title, text, used }]`（常驻块） | 一个请求系列的开头：会话开始、恢复、压缩之后 |
 | 2 | `tools()` | 核心向记忆要 | 无 | `{ tools: [工具定义…] }`，可为空 | 她的会话建立时 |
-| 3 | `check(call)` | 核心问记忆 | `{ tool, input }` | 放行，或 `{ refuse: 理由 }` | 每次涉及记忆的工具调用之前 |
+| 3 | `check(call)` | 核心问记忆 | `{ who, tool, input }`，`who` 同上 | 放行，或 `{ refuse: 理由 }` | 每次涉及记忆的工具调用之前 |
 | 4 | `observe(event)` | 核心告诉记忆 | 一件事（见 §2） | 无，核心不等 | 事情发生时 |
 | 5 | `recall(event)` | 核心问记忆 | 一件进来的事 | `{ text }` 或空 | 一条消息进她的会话之前 |
 | 6 | `moment(name)` | 核心通知记忆 | `opened`（附 `start` / `resume` / `compact`）、`quiet`、`beforeCompact`、`closing` | `quiet` 与 `beforeCompact` 可返回 `{ text }`，是一段要送给她的话 | 对应时刻 |

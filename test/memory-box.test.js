@@ -21,11 +21,11 @@ test('memory box: the six calls, with no host and no dot around it', () => {
   const [b] = m.blocks('her');
   assert.deepEqual([b.owner, b.limit, b.used, b.title], ['her', 10, 0, '你的记忆']);
   assert.match(b.text, /（还是空的）$/);
-  assert.deepEqual(m.blocks('hand:phone'), [], 'hers alone');
+  assert.deepEqual(m.blocks('hand'), [], 'hers alone');
   assert.deepEqual(m.tools(), {});
   assert.equal(m.check({ who: 'her', tool: 'write', input: { file_path: file, content: '短' } }), null);
   assert.match(m.check({ who: 'her', tool: 'write', input: { file_path: file, content: 'x'.repeat(11) } }).refuse, /上限 10 字，这次写完会是 11 字/);
-  assert.equal(m.check({ who: 'hand:phone', tool: 'write', input: { file_path: file, content: 'x'.repeat(11) } }), null, 'not her: not this box\'s to refuse');
+  assert.equal(m.check({ who: 'hand', tool: 'write', input: { file_path: file, content: 'x'.repeat(11) } }), null, 'not her: not this box\'s to refuse');
   writeFileSync(file, '一二三');
   assert.equal(m.blocks('her')[0].used, 0, 'as it was when her conversation was opened');
   assert.equal(m.observe({ kind: 'message', text: '在吗' }), undefined);

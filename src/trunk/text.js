@@ -15,8 +15,6 @@ export const MESSAGE_SOURCE = Object.freeze({ kind: 'dsh-dot', form: 'trunk-mess
 const two = (n) => String(n).padStart(2, '0');
 /** "12-04 17:17", local time. */
 export const stampOf = (ms) => { const d = new Date(ms); return `${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };
-/** Her hands' places as she calls them. */
-export const PLACE_NAME = Object.freeze({ phone: '手机', computer: '你的电脑', web: '查资料' });
 /** Where a QQ message came from, the way qq.send names it: "user:<n>" (a private chat) or "group:<n>". */
 export const placeOf = (m) => (m.kind === 'group' ? `group:${m.groupId}` : `user:${m.userId}`);
 
