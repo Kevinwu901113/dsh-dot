@@ -354,7 +354,7 @@ test('trunk probe: a request with her own system prompt counts the complete sect
   assert.ok(json.hostVersions.value['dsh-agent'], 'versions, as resolvable from here');
   const st = (await h.cmd().handler({ rawInput: '' })).text;
   assert.match(st, /会话：s1/); assert.match(st, /预设：dot-chat/); assert.match(st, /工具：send, read, write, edit（她最近一次请求里列的）/); assert.match(st, /系统提示：\d+ 字/);
-  assert.match((await h.cmd().handler({ rawInput: 'memory' })).text, /只有 status 和 trunk probe/);
+  assert.match((await h.cmd().handler({ rawInput: 'memory' })).text, /只有 status、trunk probe 和 trunk chance/);
   h.stop();
 });
 
@@ -548,5 +548,69 @@ test('trunk probe: hand\'s schema in her request, whether tool:hand got past her
   assert.deepEqual(p.requestTools, ['web_search', 'web_fetch']);
   assert.equal(p.notice.length <= 301, true); assert.match(p.notice, /^Subagent agent-1 completed\. x+/);
   assert.equal(p.subagents, false, 'no subagents service in this fake host');
+  h.stop();
+});
+
+test('trunk chance: when the next may come — quiet from both, a gap of everyMin ±30%, inside the hours, perDay a local day', async () => {
+  const { nextChance, CHANCE_DEFAULTS: s } = await import('../src/trunk/chance.js');
+  const at = (hm, d = 5) => new Date(2026, 11, d, ...hm.split(':').map(Number)).getTime(), m = 60_000;
+  const base = { jit: 0.5, day: '2026-12-5', n: 1 };
+  assert.equal(nextChance(s, { ...base, at: at('09:00'), him: at('10:00') }, at('10:30')), at('11:30'), 'quiet 90 min after he spoke');
+  assert.equal(nextChance(s, { ...base, at: at('10:00'), him: at('09:00') }, at('10:30')), at('12:00'), 'the gap: 120 min at jit 0.5');
+  assert.equal(nextChance(s, { ...base, jit: 0, at: at('10:00') }, at('10:30')), at('11:24'), 'jit 0: 70% of the gap');
+  assert.equal(nextChance(s, { ...base, at: at('21:30') }, at('22:00')), at('09:22', 6) + 30_000, 'past 23:00: the next day, its window opening up to 45 min late');
+  assert.equal(nextChance(s, { ...base, n: 3, at: at('10:00') }, at('13:00')), at('09:22', 6) + 30_000, 'three today: tomorrow');
+  assert.equal(nextChance({ ...s, perDay: 0 }, {}, at('13:00')), Infinity);
+  assert.equal(nextChance(s, { jit: 0.5, him: at('12:00') - 100 * m }, at('12:00')), at('12:00'), 'all of it met: now');
+});
+
+test('trunk chance: a message from no one goes in the way QQ messages do, with the facts only; send without `to` then goes to him; his word restarts the quiet; counted, audited, kept; /dot trunk chance sends one at once', async () => {
+  const h = host();
+  let clock = new Date(2026, 11, 5, 10, 0).getTime();
+  const t = bootNew(h, { now: () => clock, tickMs: 1e9 });
+  const m = 60_000;
+  h.qq.emit(msg({ text: '在吗' }));
+  await new Promise((r) => setTimeout(r, 40));
+  const a = her(h);
+  await a.ctx.tools.registered[0].execute({ bubbles: ['在'] });
+  clock += 80 * m;
+  assert.equal(await t.chance(), '', 'not quiet long enough');
+  clock += 80 * m; // 12:40: quiet 160 min, past the first gap (at most 156 min after the start)
+  a.status = 'running';
+  assert.equal(await t.chance(), '', 'not while she is in a turn');
+  a.status = 'idle'; h.qq.connected = false;
+  assert.equal(await t.chance(), '', 'not while QQ is not connected');
+  h.qq.connected = true;
+  assert.match(await t.chance(), /今天第 1 次/);
+  const c = a.followed.at(-1).content[0].text;
+  assert.match(c, /^\[12-05 12:40\] 系统（这不是谁发来的消息）\n有一阵没人说话了。他上次说话：12-05 10:00，2 小时 40 分钟前。你上次跟他说话：12-05 10:00，2 小时 40 分钟前。手上没有在办的事。\n/);
+  assert.doesNotMatch(c, /聊聊|关心/);
+  assert.equal(t.origin(), `user:${HIM}`);
+  const r = await a.ctx.tools.registered[0].execute({ bubbles: ['在忙吗'] });
+  assert.equal(r.to, `user:${HIM}`); assert.equal(h.qq.sent.at(-1).to, `user:${HIM}`);
+  assert.deepEqual(h.audit.filter((e) => e.event === 'trunk-chance').map((e) => [e.forced, e.n]), [[false, 1]]);
+  // she just spoke to him: no chance until quiet again; his word restarts it too
+  clock += 100 * m; h.qq.emit(msg({ text: '刚开完会' }));
+  await new Promise((r) => setTimeout(r, 40));
+  clock += 80 * m;
+  assert.equal(await t.chance(), '');
+  // a restart keeps the count and the last chance
+  const st = JSON.parse(readFileSync(join(h.dsh, 'dsh-dot-trunk.json'), 'utf8')).chance;
+  assert.equal(st.n, 1); assert.equal(st.at, new Date(2026, 11, 5, 12, 40).getTime());
+  assert.match(t.status(), /主动机会：下一次最早 12-05 \d\d:\d\d（还要手上没事、她不在一轮里、QQ 连着） · 今天 1\/3 次/);
+  // by hand: at once, counted
+  assert.match((await h.cmd().handler({ rawInput: 'trunk chance' })).text, /送了（今天第 2 次）/);
+  assert.match((await h.cmd().handler({ rawInput: 'trunk chance' })).text, /今天第 3 次/);
+  clock += 300 * m;
+  assert.equal(await t.chance(), '', 'three today');
+  assert.match(t.status(), /下一次最早 12-06 09:\d\d/);
+  h.stop();
+});
+
+test('trunk chance: dot.chance.off — none, and none by hand either', async () => {
+  const h = host();
+  const t = applyTrunk(h.ctx, { home: h.home, herEffort: '', chance: { off: true } }, { logger: h.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, now: () => Date.now() + 864e5, tickMs: 1e9 } });
+  assert.match(await t.chance(true), /关着/);
+  assert.match(t.status(), /主动机会：关着/);
   h.stop();
 });

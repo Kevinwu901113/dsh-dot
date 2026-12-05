@@ -219,7 +219,7 @@ setx DSH_DOT_COMPUTER off
 | 键 | 默认 | 作用 |
 |---|---|---|
 | `enabled` | `true` | `false` 关掉联系人层 |
-| `trunk` | `"old"` | 用哪套主干（[TRUNK.md](TRUNK.md)）。`"old"`：现在这套，下面的键照旧。`"new"`：12-04 起在 dev 上试的新主干（`src/trunk/`）——她只是一条会话（插件用 `dot-chat` 预设在 `~/dot/her` 开），QQ 消息同一处来的等那边安静 2 秒（最多收 8 秒）合成一条送进去，话只从她的 `send` 工具出去，系统提示只有行为说明、人设卡原文和她自己写的 `~/dot/her/记忆.md`；只会聊天和 `ask`（设了 `dot.ask` 时）。选 `"new"` 时旧的 dot 本体、`interlude`、`memory` 三个组件都不启动，这一节里除了 `enabled`、`home`、`herEffort`、`ask` 以外的键都不起作用，`/dot` 只剩 `status` 和 `trunk probe`；手机、电脑、QQ、compat 照常。改了要重启 dsh。切换：`~/.dsh/dsh-dot.json` 的 `"dot"` 里加一行 `"trunk": "new"`（切回去改成 `"old"` 或删掉这一行） |
+| `trunk` | `"old"` | 用哪套主干（[TRUNK.md](TRUNK.md)）。`"old"`：现在这套，下面的键照旧。`"new"`：12-04 起在 dev 上试的新主干（`src/trunk/`）——她只是一条会话（插件用 `dot-chat` 预设在 `~/dot/her` 开），QQ 消息同一处来的等那边安静 2 秒（最多收 8 秒）合成一条送进去，话只从她的 `send` 工具出去，系统提示只有行为说明、人设卡原文和她自己写的 `~/dot/her/记忆.md`；只会聊天和 `ask`（设了 `dot.ask` 时）。选 `"new"` 时旧的 dot 本体、`interlude`、`memory` 三个组件都不启动，这一节里除了 `enabled`、`home`、`herEffort`、`ask`、`chance` 以外的键都不起作用，`/dot` 只剩 `status`、`trunk probe` 和 `trunk chance`；手机、电脑、QQ、compat 照常。改了要重启 dsh。切换：`~/.dsh/dsh-dot.json` 的 `"dot"` 里加一行 `"trunk": "new"`（切回去改成 `"old"` 或删掉这一行） |
 | `home` | `~/dot` | 和另外两处保持一致 |
 | `phoneHomeAfterMs` | `180000` | 她在手机上的最后一步过后这么久，手机自己回到桌面（开在前台的 App 不出通知）；这之前接着做下一步就留在原地。App 不关，再打开还在原来那一页。0 = 不回 |
 | `handsMaxMs` | `600000` | 她的手做一件事（或她回答之后接着做的那一段）最长多久；超过就停，记为超时，带着手最后说的回来 |
@@ -237,6 +237,7 @@ setx DSH_DOT_COMPUTER off
 | `sameErrorNudge` / `sameErrorStop` | `3` / `6` | 她的手在一件事里连着碰到同一类错误（网址不算在内）：到第一个数，提醒它换一个完全不同的办法，或用 `done` 照实收尾（`reached: false`）；到第二个数，代码把这件事停下，记为没做成（`same-error`）。中间有一步成了就重新数；0 = 不管 |
 | `replayKeep` | `0` | 留下她的对话最近这么多次发给模型的完整请求（system 各段、消息、工具声明、模型和思考强度；按发出时的样子），供 `/dot replay <文件\|latest> [次数]` 原样重发、只记不做（结果写在旁边的 `.out.json`）。存在 `~/.dsh/dot-replay/decide/`，每份带 system 和工具表的指纹（`systemSha`、`toolsSha`）；只留最新这么多份。**含对话全文**，0 = 不留（默认，也不挂任何钩子）。想长期留一份就拷到 `~/.dsh/dot-replay/` 下，`/dot replay <文件名>` 也认那里 |
 | `ask` | `null` | 她能去问的一个外面的模型：`{ command, name, timeoutSec, perDay }`，见下「问外面的模型」。不设（或没有 `command`）就没有 `ask` 工具 |
+| `chance` | `null` | 只在新主干下有：安静一阵后偶尔往她的会话里送一条「现在可以找他」的系统消息，见下「主动机会」。旧主干不读 |
 | `promptsPort` | `7870` | `/dot prompts` 提示词页面的端口（只监听 127.0.0.1） |
 | `awakeHours` | `"08:00-23:00"` | 她平时的作息（可跨午夜；`"00:00-24:00"` = 不睡，一天在零点结束）。写错格式按默认 |
 | `sleepAfterQuietMinutes` | `30` | 过了平时的点，安静多久算睡着 |
@@ -280,6 +281,24 @@ setx DSH_DOT_COMPUTER off
 - **换成别的命令**：任何「把问题当参数、回答打在标准输出」的命令都行，比如 `["ollama", "run", "qwen3", "{question}"]`，或者你自己写的脚本 `["~/bin/ask.sh", "{question}"]`。标准输入是关着的，工作目录是一个空的临时目录，标准错误只进审计。
 - 发出去前面那句固定的话是提示词 `dot.ask.frame`，可以在 `/dot prompts` 里改。
 - 这一项是对象，dot 设置页上没有它，直接改文件。
+
+### 主动机会（`dot.chance`，只在新主干）
+
+他和她都安静一阵之后，偶尔往她的会话里送一条系统消息（提示词 `dot.trunk.chance`）：现在几点、他上次说话、她上次跟他说话、手在不在办事。只有事实，找不找、说什么由她。这条走和 QQ 消息同一个入口，算作从他私聊那里来，所以她 `send` 不写 `to` 就发给他。
+
+```json
+{ "dot": { "chance": { "quietMin": 90, "everyMin": 120, "perDay": 3, "hours": [9, 23] } } }
+```
+
+| 键 | 默认 | 作用 |
+|---|---|---|
+| `off` | `false` | `true` 整个关掉（`/dot trunk chance` 也不送） |
+| `quietMin` | `90` | 他（任何地方说话都算）和她（发给他的）都没说话满这么多分钟才算安静；他一说话重新算 |
+| `everyMin` | `120` | 两次之间至少隔多久（分钟）；每次实际在这个数的 70%–130% 之间随机 |
+| `perDay` | `3` | 一天最多几次（本地日，重启不清零） |
+| `hours` | `[9, 23]` | 只在这个本地时段内送（`[开始点, 结束点)`）；每天开始那一刻随机推后 0–45 分钟 |
+
+另外：有手正在办事、她正在一轮里、QQ 没连上、QQ 没设主人号码时不送。上次的时刻和今天的次数存在 `~/.dsh/dsh-dot-trunk.json` 的 `chance` 里，重启后照算（第一次装上从启动那一刻算一个间隔）。`/dot status` 里看下一次最早什么时候、今天几次；`/dot trunk chance` 立刻送一次（不看时间条件，照样计数、记审计 `trunk-chance`）。这一项是对象，dot 设置页上没有它，直接改文件；改了要重启 dsh。
 
 ### `llm`（模型请求闸门，`src/llm-gate.js`）
 

@@ -152,6 +152,8 @@ export const defaults = {
   // A model outside she can ask (ask.js): { command: [...args, with "{question}" where the text goes], name, timeoutSec,
   // perDay }. Run on this machine, no shell, in an empty temp folder. null (no command): there is no ask tool.
   ask: null,
+  // The new trunk's alone (trunk/chance.js, which holds the defaults): { off, quietMin, everyMin, perDay, hours }. Unread here.
+  chance: null,
 };
 
 /** An open turn as the panel and /dot show it: 'stalled' (no session event for turnStallMs) or 'running'. */

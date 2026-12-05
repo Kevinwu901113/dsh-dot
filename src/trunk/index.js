@@ -14,7 +14,8 @@
 //     Here only: one thing a place (her guard on `hand`), and the gates (dot/gates.js) on their calls, as a
 //     tools/pre-execute hook that refuses with the reason — nothing is remembered, a refused step is theirs to bring back.
 //   /dot — status and the probe (probe.js), which says what the host really did, for step 0.
-// Not here, on purpose (steps 2–4): her old memory, schedules, reaching out by herself, the panel.
+//   a chance (chance.js) — after a quiet while, now and then, a message from no one saying she could find him now.
+// Not here, on purpose: her old memory, the panel.
 // Nothing of the old trunk (src/dot/*, interlude, memory) is loaded with this one; what the two share is the floor
 // under both: the QQ service, cut.js, the prompt files, settings, fsstore, the model gate.
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
@@ -32,8 +33,9 @@ import { classifyComputer } from '../dot/gates.js';
 import { phoneGate } from './gate.js';
 import { handsPlaceOf, PHONE_TOOL_PREFIX, PHONE_TYPE_TOOL, VM_TOOL_PREFIX } from '../tool-prefixes.js';
 import { deny } from '../refusals.js';
-import { MEMORY_FILE, MESSAGE_SOURCE, sentText, systemText } from './text.js';
-import { createChannel } from './channel.js';
+import { MEMORY_FILE, MESSAGE_SOURCE, sentText, stampOf, systemText } from './text.js';
+import { createChannel, placeKey } from './channel.js';
+import { chanceSettings, chanceText, dayOf, nextChance } from './chance.js';
 import { createProbe, textOf } from './probe.js';
 
 /** Her conversation's agent preset (cordis.patch.yml: preset-dot-chat). Not `dot`, the old trunk's. */
@@ -63,7 +65,7 @@ function realOf(p) {
 
 /**
  * @param cfg   dot's settings (core.js defaults + dsh-dot.json "dot")
- * @param deps  for tests: { quietMs, maxMs, sleep }
+ * @param deps  for tests: { quietMs, maxMs, sleep, now, tickMs }
  */
 export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const home = cfg.home || join(homedir(), 'dot');
@@ -72,6 +74,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   mkdirSync(herDir, { recursive: true });
   configurePrompts({ home, logger });
   const audit = (event, data = {}) => (ctx.get('dshComputer')?.audit ?? ctx.get('dshPhone')?.audit)?.({ kind: 'dot', event, ...data });
+  const now = deps.now ?? Date.now;
   const store = createJsonStore(join(dshHome(), 'dsh-dot-trunk.json'), {
     onBroken: (g) => { logger.warn(`dsh-dot-trunk.json could not be read (${g.error})`); audit('trunk-state-broken', { state: g.state }); },
     onWriteError: (err) => logger.warn(`dsh-dot-trunk.json not written: ${err.message}`),
@@ -163,7 +166,11 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     description: prompt('dot.trunk.send-tool'),
     parameters: { type: 'object', properties: { to: { type: 'string' }, bubbles: { type: 'array', items: { type: 'string' } }, images: { type: 'array', items: { type: 'string' } }, sticker: { type: 'string' } }, additionalProperties: false },
     output: { schema: { type: 'object', properties: { status: { type: 'string' } }, required: ['status'], additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: sentText(v) }] },
-    execute: (args) => channel.send(args),
+    execute: async (args) => {
+      const r = await channel.send(args), q = ctx.get('dshQq');
+      if (r.sent && q?.owner && placeKey(r.to, q.owner) === `user:${q.owner}`) noteChance({ her: now() });
+      return r;
+    },
   };
   const left = (v) => (v?.left == null ? '' : `今天还能问 ${v.left} 次。`);
   const askTool = ask && {
@@ -316,7 +323,8 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   }, { global: true });
   { const a = sessionId ? ctx.get('agents')?.get?.(sessionId) : null; if (a) setup(a); }
 
-  ctx.inject(['dshQq'], (c) => c.effect(() => c.dshQq.onMessage?.(channel.heard) ?? (() => {}), 'dsh-dot/trunk: qq messages'));
+  const heard = (m) => { if (m?.owner && (m.text || m.images?.length)) noteChance({ him: now() }); channel.heard(m); };
+  ctx.inject(['dshQq'], (c) => c.effect(() => c.dshQq.onMessage?.(heard) ?? (() => {}), 'dsh-dot/trunk: qq messages'));
   ctx.effect(() => () => channel.stop(), 'dsh-dot/trunk: batches waiting');
   ctx.provide?.('dshDotTrunk', {
     home, session: () => sessionId, hers: (id, cwd) => Boolean(id) && (id === sessionId || (making > 0 && cwd === herDir)), send: (args) => channel.send(args),
@@ -324,6 +332,32 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     isHands: (id, cwd, header) => hands.has(id) || Boolean(handOf(header)),
     handsDevice: (id, cwd, preset, header) => hands.get(id) ?? handsPlaceOf(preset ?? header?.agentPreset),
   });
+
+  // ── a chance: a message from no one, after a quiet while (dot.chance) ──
+  // It goes in the way QQ messages do, as from his private chat: so a send without `to` goes to him, as she is told.
+  const chanceCfg = chanceSettings(cfg.chance);
+  const chanceNow = () => store.get('chance') ?? {};
+  const noteChance = (patch) => store.set('chance', { ...chanceNow(), ...patch });
+  if (chanceNow().jit == null) noteChance({ at: now(), jit: Math.random() }); // a first start waits a gap, like a restart
+  async function chance(forced = false) {
+    const t = now(), st = chanceNow(), q = ctx.get('dshQq');
+    const busy = [...hands].filter(([id]) => ctx.get('agents')?.get?.(id)?.status === 'running').map(([, p]) => PLACE_NAME[p] ?? p);
+    if (!q?.owner) return 'QQ 里没设他的号码（/qq owner），不知道他是谁';
+    if (chanceCfg.off) return 'dot.chance.off 是 true：关着';
+    if (!forced && (t < nextChance(chanceCfg, st, t) || busy.length || current?.agent?.status === 'running' || !q.connected)) return '';
+    const n = (st.day === dayOf(t) ? st.n ?? 0 : 0) + 1;
+    noteChance({ at: t, day: dayOf(t), n, jit: Math.random() });
+    await into(`user:${q.owner}`, [{ type: 'text', text: chanceText({ now: t, him: st.him, her: st.her, hands: busy }) }]);
+    audit('trunk-chance', { forced, n, him: st.him ?? null, her: st.her ?? null, hands: busy });
+    return `送了（今天第 ${n} 次）`;
+  }
+  const tick = setInterval(() => chance().catch((err) => logger.warn(`trunk: chance: ${err.message}`)), deps.tickMs ?? 60_000);
+  tick.unref?.();
+  ctx.effect(() => () => clearInterval(tick), 'dsh-dot/trunk: chances');
+  const chanceLine = () => {
+    const st = chanceNow(), next = nextChance(chanceCfg, st, now()), today = st.day === dayOf(now()) ? st.n ?? 0 : 0;
+    return `主动机会：${chanceCfg.off ? '关着（dot.chance.off）' : `下一次最早 ${Number.isFinite(next) ? stampOf(next) : '没有'}（还要手上没事、她不在一轮里、QQ 连着）`} · 今天 ${today}/${chanceCfg.perDay} 次`;
+  };
 
   // ── /dot ──
   const status = () => {
@@ -335,6 +369,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       `工具：${snap.request.tools ? `${snap.request.tools.join(', ')}（她最近一次请求里列的）` : `${[...allowed].join(', ')}（插件给的；她的请求里实际列了什么，等一次请求后再看）`}`,
       `系统提示：${sys.length} 字（人设卡 ${sys.includes('\n\n') ? '在' : '不在'}，记忆文件 ${memory.trim() ? `${memory.length} 字` : '空'}：${memoryFile}）`,
       `QQ：${q?.connected ? `连着，主人 ${q.owner || '没设'}` : '没连上'} · 来处：${origin || '还没有'} · 等着送进去的：${JSON.stringify(channel.pending())}`,
+      chanceLine(),
       `降级：${snap.degraded.length ? snap.degraded.map((d) => `${d.what}（${d.why}）`).join('；') : '没有'}`,
       `探针：/dot trunk probe（${join(dshHome(), PROBE_FILE)}）`,
     ].join('\n');
@@ -342,17 +377,18 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   ctx.inject(['commands'], (c) => c.effect(() => c.commands.register({
     name: 'dot',
     description: 'dot (new trunk): status; "trunk probe" writes and shows what the host really did with her conversation',
-    input: { hint: '[status | trunk probe]' },
+    input: { hint: '[status | trunk probe | trunk chance]' },
     handler: async ({ rawInput }) => {
       const arg = String(rawInput ?? '').trim();
       if (arg === 'trunk probe') { const s = probe.write(); return { kind: 'success', text: `${join(dshHome(), PROBE_FILE)}\n${JSON.stringify(s, null, 2).slice(0, 8000)}` }; }
+      if (arg === 'trunk chance') return { kind: 'success', text: `主动机会：${await chance(true)}` };
       if (!arg || arg === 'status') return { kind: 'success', text: status() };
-      return { kind: 'success', text: `新主干下 /dot 只有 status 和 trunk probe（"${arg}" 是旧主干的；dsh-dot.json 里 dot.trunk 改回 "old" 再重启就回去）` };
+      return { kind: 'success', text: `新主干下 /dot 只有 status、trunk probe 和 trunk chance（"${arg}" 是旧主干的；dsh-dot.json 里 dot.trunk 改回 "old" 再重启就回去）` };
     },
   }), 'dsh-dot/trunk: /dot command'));
 
   probe.note('hands.subagents', typeof ctx.get('subagents')?.startActivation === 'function');
   probe.write();
   logger.info(`dot ready — new trunk — ${buildText()} — her folder ${herDir}${sessionId ? `, conversation ${sessionId}` : ''}`);
-  return { channel, probe, status, systemNow, refusal, hands, session: () => sessionId, origin: () => origin };
+  return { channel, probe, status, systemNow, refusal, hands, chance, session: () => sessionId, origin: () => origin };
 }
