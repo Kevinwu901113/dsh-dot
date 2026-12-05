@@ -270,6 +270,12 @@ test('trunk wiring: a message opens her conversation with the dot-chat preset; h
   assert.equal(guard({ name: 'write', input: { file_path: join(h.home, 'her', '记忆.md') } }), undefined);
   assert.equal(guard({ name: 'send', input: {} }), undefined);
   assert.equal(guard({ name: 'interrupt_agent', input: { agent: 'agent-1' } }), undefined);
+  // the host's reminders: to this conversation only
+  assert.equal(guard({ name: 'schedule_create', input: { title: '问面试', prompt: '问他面试怎么样', rrule: 'x', target: 'this_session' } }), undefined);
+  assert.equal(guard({ name: 'schedule_list', input: {} }), undefined);
+  assert.equal(guard({ name: 'schedule_edit', input: { id: 'x', action: 'delete' } }), undefined);
+  assert.match(guard({ name: 'schedule_create', input: { target: 'new' } }), /target 写 this_session（这次是 new）/);
+  assert.match(guard({ name: 'schedule_edit', input: { id: 'x', action: 'update', target: 'new_once' } }), /this_session/);
   assert.match(guard({ name: 'send_message', input: {} }), /这里没有 send_message。你现在能用的只有 send、hand、interrupt_agent、ask/);
   // another agent (a session opened by hand, qq-bridge's) gets nothing
   const other = makeAgent('x1', '/elsewhere', undefined);
@@ -376,11 +382,12 @@ test('trunk preset: cordis.patch.yml declares dot-chat with only her files and c
   const at = yml.indexOf(`        id: ${TRUNK_PRESET}\n`);
   assert.ok(at > 0);
   const block = yml.slice(at, yml.indexOf('\n    - id: ', at));
-  assert.deepEqual([...block.matchAll(/^ {10}- id: ([\w-]+)$/gm)].map((m) => m[1]), ['tool-fs', 'tool-subagent-control', 'tool-subagent', 'compaction']);
+  assert.deepEqual([...block.matchAll(/^ {10}- id: ([\w-]+)$/gm)].map((m) => m[1]), ['tool-fs', 'tool-subagent-control', 'tool-subagent', 'tool-schedule', 'compaction']);
+  assert.match(block, /- id: tool-schedule\n {12}name: '@deepseek-ai\/dsh-tool-schedule'\n/);
   assert.match(block, /name: '@deepseek-ai\/dsh-tool-fs'\n {12}config:\n {14}applyPatch: false\n {14}readImage: false\n/);
   assert.match(block, /name: '@deepseek-ai\/dsh-tool-subagent-control'\n {12}config:\n {14}interrupt: true\n/);
   assert.match(block, /name: '@deepseek-ai\/dsh-tool-subagent'\n {12}config:\n {14}provider: spawn\n {14}toolName: hand\n {14}agentPreset: dot-hands-web\n {14}allowedAgentPresets: \[dot-hands-phone, dot-hands-computer, dot-hands-web\]\n/);
-  assert.doesNotMatch(block, /persona|agent-instructions|time-context|goal|schedule|fork|todo|ask-user|bash|modelSelection/);
+  assert.doesNotMatch(block, /persona|agent-instructions|time-context|goal|fork|todo|ask-user|bash|modelSelection/);
   // the four places' presets are there, and none names a tool only the old trunk registers (done, ask_her, wait_for)
   for (const place of ['phone', 'computer', 'web', 'host']) {
     const at2 = yml.indexOf(`        id: dot-hands-${place}\n`);

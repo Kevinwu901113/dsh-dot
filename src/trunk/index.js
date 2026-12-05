@@ -8,8 +8,9 @@
 //   the one way in — QQ messages, batched per place (channel.js), go in as one user message: a turn of their own,
 //     or, while she is in a turn, into it at its next step (the host's steering).
 //   the one way out — her `send` tool. What she writes besides tool calls is hers alone: nothing here reads it.
-//   her tools — send, ask (dot/ask.js as it is, when dot.ask is set) and the host's read / write / edit, kept to
-//     her own folder: registered on her agent alone (agent.ctx), everything global hidden from it and refused.
+//   her tools — send, ask (dot/ask.js as it is, when dot.ask is set), the host's read / write / edit, kept to
+//     her own folder, and the host's schedule tools, kept to this conversation: registered on her agent alone
+//     (agent.ctx), everything global hidden from it and refused.
 //   her hands — the host's own subagents (preset-dot-chat: `hand`, `interrupt_agent`), one of four places a thing.
 //     Here only: one thing a place (her guard on `hand`), and the gates (dot/gates.js) on their calls, as a
 //     tools/pre-execute hook that refuses with the reason — nothing is remembered, a refused step is theirs to bring back.
@@ -50,6 +51,8 @@ export const PROBE_FILE = 'dsh-dot-trunk-probe.json';
  * package's other tools, which are not hers. */
 export const HAND_TOOL = 'hand', STOP_TOOL = 'interrupt_agent', HAND_DEFAULT = 'dot-hands-web';
 export const NOT_HERS = ['send_message', 'wait_agent', 'list_agents', 'list_subagent_models'];
+/** The host's schedule tools in her preset: a reminder she sets comes back into her conversation as a message. */
+export const SCHEDULE_TOOLS = ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'];
 const PLACE_NAME = { phone: '手机', computer: '你的电脑', web: '查资料', host: '他这台电脑' };
 
 /** Where `p` really is (the longest existing part resolved through its links), so a link out of her folder is seen as out. */
@@ -94,7 +97,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const day = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
   const asked = () => { const a = store.get('asked'); return a?.day === day() ? a.n : 0; };
   const ask = createAsk({ settings: askSettings(cfg.ask), used: asked, use: () => store.set('asked', { day: day(), n: asked() + 1 }), audit });
-  const allowed = new Set(['send', HAND_TOOL, STOP_TOOL, ...FS_TOOLS, ...(ask ? ['ask'] : [])]);
+  const allowed = new Set(['send', HAND_TOOL, STOP_TOOL, ...FS_TOOLS, ...SCHEDULE_TOOLS, ...(ask ? ['ask'] : [])]);
   // Her hands now: child session id → place, from the session header the host writes (origin, parentSession, preset).
   const hands = new Map(), starting = new Map(); // place → when a `hand` for it was let through (until its child shows)
   const handOf = (h) => (sessionId && h?.origin === 'subagent' && h.parentSession === sessionId ? handsPlaceOf(h.agentPreset) || '?' : '');
@@ -195,6 +198,9 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       if (busy) return prompt('dot.trunk.hand.busy', { place: PLACE_NAME[place] ?? place });
       starting.set(place, Date.now());
     }
+    // A reminder goes to this conversation only: another target opens a session in her folder that is not her.
+    const target = (exec.input ?? exec.args ?? exec.arguments ?? {}).target;
+    if (SCHEDULE_TOOLS.includes(name) && target !== undefined && target !== 'this_session') return prompt('dot.trunk.refused.schedule', { target });
     if (FS_TOOLS.includes(name)) {
       const args = exec.input ?? exec.args ?? exec.arguments ?? {};
       const path = String(args.path ?? args.file_path ?? args.file ?? '');

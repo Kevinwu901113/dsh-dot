@@ -153,3 +153,5 @@
 ## 13. 12-05：主动（第 4 步）
 
 安静一阵后偶尔往她会话里送一条系统消息：现在几点、他和她上次说话、手在不在办事，只有事实；找不找、说什么、什么都不做，她定。和 QQ 消息同一个入口，来处记成他的私聊，所以 `send` 不写 `to` 就发给他。设置 `dot.chance`（`quietMin` 90、`everyMin` 120 ±30%、`perDay` 3、`hours` [9, 23]、`off`），只在新主干下有。`/dot trunk chance` 手动送一次。细节见 DESIGN.md「12-04：换主干」的「第 4 步」。
+
+她自己定的提醒用宿主的 `dsh-tool-schedule`：`target: this_session` 到点往她这条会话里送一条消息（宿主固定的英文 `[SCHEDULE REMINDER]`，不改 `origin`），重启后还在；guard 只拦另开会话的 `target`。

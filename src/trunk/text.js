@@ -99,7 +99,7 @@ export function sentText(v) {
 export function systemText({ home, memoryFile, memory, ask = false }) {
   const mem = String(memory ?? '').trim();
   return [
-    prompt('dot.trunk.behavior', { memoryFile, ask: ask ? '和用 ask 问外面的模型' : '' }).trim(),
+    prompt('dot.trunk.behavior', { memoryFile, ask: ask ? '和用 ask 问外面的模型' : '', tz: Intl.DateTimeFormat().resolvedOptions().timeZone }).trim(),
     readCard(home),
     `${prompt('dot.trunk.memory', { path: memoryFile }).trim()}\n${mem || '（还是空的）'}`,
   ].filter(Boolean).join('\n\n');

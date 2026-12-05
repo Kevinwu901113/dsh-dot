@@ -1351,3 +1351,9 @@ Kevin："感觉现在很难给他长任务。他很容易直接结束然后就�
 它走和 QQ 消息同一个入口（`into()`），来处记成他的私聊（`user:<主人号码>`），所以 `origin` 变成他那里、她 `send` 不写 `to` 就发给他——消息里如实说了这一点。没有另开「系统消息不改 origin」的分支：安静了 90 分钟才来，原来的来处（比如一个群）这时已经不是她要回的地方。
 
 状态只有 `dsh-dot-trunk.json` 的 `chance`：上次的时刻、那天和次数、一个随机数（这次的间隔和明早推后多久都由它定），和他、她上次说话的时刻（消息里要如实写，重启后不能丢）。第一次装上从启动那一刻算一个间隔。`/dot status` 多一行「主动机会：下一次最早 …（还要手上没事、她不在一轮里、QQ 连着） · 今天 n/3 次」；`/dot trunk chance` 立刻送一次（不看时间条件，照样计数，`off` 时也不送）。审计 `trunk-chance`（`forced`、`n`、`him`、`her`、`hands`）；她这之后有没有说话看后面有没有 `trunk-sent`。设置是对象，设置页上没有（`settings-schema` 里是 hidden 一项），旧主干不读。
+
+**她自己定的提醒：用宿主的**（`@deepseek-ai/dsh-tool-schedule` 0.2.2-rc.5，靠宿主的 schedule 服务；旧主干的 `dot` 预设本来就挂着它，所以他那边服务是开的）。工具四个：`schedule_create({ title, prompt, rrule, target })`、`schedule_list`、`schedule_view({ id })`、`schedule_edit({ id, action: update|delete, … })`。`target` 是 `this_session` 时，到点由 `@deepseek-ai/dsh-schedule` 往**创建它的那条会话**里 `followup` 一条 user 消息（来源 kind `schedule`），空闲就开一轮，正在一轮里就排到下一轮；会话不在内存里就先通过 `schedule/resolve-agent` / `sessionController` 把它加载起来（她的 agent 起来时照常走 `agent/created` → `setup`）。任务存在宿主的存储里，重启后还在；停机期间错过的只补最近一次；崩溃时可能重发一次。消息原文是宿主固定的英文：`[SCHEDULE REMINDER]` / `This is a scheduled message from the user` / `schedule_id_json: …` / `occurrence_at: <UTC>` / `reminder_prompt_json: "<她写的话>"`。它不经过 `into()`，所以不改 `origin`。
+
+接法：`preset-dot-chat` 加 `tool-schedule`；她的 `allowed` 放行这四个；guard 多一条：`target` 不是 `this_session` 就拒（`dot.trunk.refused.schedule`）——`new` / `new_once` 会用她的文件夹和 `dot-chat` 预设另开会话，那个会话不是她（没有 `send`、没有她的系统提示，它交出去的手也不认作她的手、不过闸）。宿主给定时工具的那段提示（「只在用户明确要求时建」）在她的 complete 段下不出现。行为说明加了如实的一段：怎么定（一次性 rrule 的写法，时区填本机的）、到点进来的是什么样子、那是她自己定的、时间是 UTC、不改默认去处（找他 `to` 写 `owner`）、`list` 也会列出他在别处定的。
+
+没加机制、记着的：`schedule_list` / `schedule_edit` 是整台宿主的任务，她能改、删他在别处定的（只在行为说明里说了那些是他的）；到点那条说「from the user」，她可能当成他发的；rrule 对 deepseek-flash 可能难写（错了工具会返回 `invalid_rule`，看她会不会改对）；她和他用同一个 schedule 服务，`newSessionIntervalSeconds` 之类的设置也共用。

@@ -106,7 +106,7 @@
       config:
         id: dot-chat
         name: dot-chat
-        description: dot 的新主干：一条会话，只有发消息、交给手、问外面的模型和她自己的文件（dsh-dot）
+        description: dot 的新主干：一条会话，只有发消息、交给手、问外面的模型、给自己定提醒和她自己的文件（dsh-dot）
         order: 95
         plugins:
           - id: tool-fs
@@ -125,6 +125,8 @@
               toolName: hand
               agentPreset: dot-hands-web
               allowedAgentPresets: [dot-hands-phone, dot-hands-computer, dot-hands-web]
+          - id: tool-schedule
+            name: '@deepseek-ai/dsh-tool-schedule'
           - id: compaction
             name: cordis:group
             group: true
