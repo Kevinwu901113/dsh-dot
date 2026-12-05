@@ -34,3 +34,23 @@ test('memory box: the six calls, with no host and no dot around it', () => {
   assert.equal(m.blocks('her')[0].used, 3);
   assert.match(m.check({ who: 'her', tool: 'edit', input: { file_path: file, old_string: '二', new_string: 'x'.repeat(9) } }).refuse, /现在 3 字/);
 });
+
+test('memory box: a text of his in the texts folder is used instead of the box\'s own', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'memory-box-')), texts = mkdtempSync(join(tmpdir(), 'memory-box-texts-'));
+  writeFileSync(join(texts, 'empty.txt'), '（什么都还没记）\n');
+  const [b] = createMemory({ dir, texts }).blocks('her');
+  assert.match(b.text, /（什么都还没记）$/);
+  assert.equal(b.title, '你的记忆', 'the others stay the box\'s');
+});
+
+test('memory box: dot.memory.box names another box, which stands in the built-in one\'s place; one that cannot be loaded leaves the built-in', async () => {
+  const { loadMemoryBox } = await import('../src/trunk/index.js');
+  const home = mkdtempSync(join(tmpdir(), 'dot-home-'));
+  writeFileSync(join(home, 'box.mjs'), "export const createMemory = ({ dir, limit }) => ({ name: 'memory', blocks: () => [{ name: 'memory', owner: 'her', title: '别的盒子', limit, text: dir }] });\n");
+  const made = await loadMemoryBox({ home, memory: { box: 'box.mjs' } });
+  assert.equal(made({ dir: '/x', limit: 5 }).blocks()[0].title, '别的盒子');
+  const warned = [];
+  assert.equal(await loadMemoryBox({ home, memory: { box: 'none.mjs' } }, { warn: (m) => warned.push(m) }), null);
+  assert.match(warned[0], /none\.mjs.*using the built-in one/);
+  assert.equal(await loadMemoryBox({ home, memory: { limit: 10 } }), null);
+});

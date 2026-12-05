@@ -21,7 +21,8 @@
 // what the two share is the floor under both: the QQ service, cut.js, the prompt files, settings, fsstore, the model gate.
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { createJsonStore } from '../fsstore.js';
 import { dshHome } from '../settings.js';
@@ -67,6 +68,20 @@ const usage = ({ used, limit }) => ` [${Math.round((used / limit) * 100)}% — $
 const titleOf = (b) => (b.title ? `# ${b.title}${b.owner === 'her' && b.limit ? usage({ used: b.used ?? chars(b.text), limit: b.limit }) : ''}` : '');
 /** Blocks as one system prompt: each block's title line, if any, and its text; a blank line between. */
 export const systemFrom = (blocks) => blocks.map((b) => [titleOf(b), String(b.text ?? '').trim()].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
+
+/**
+ * The memory box dot.memory.box names (a module, absolute or from dot's home, that exports createMemory), or null for
+ * ours — also when it cannot be loaded, which is warned about.
+ */
+export async function loadMemoryBox(cfg, logger) {
+  const box = cfg.memory?.box;
+  if (!box) return null;
+  try {
+    const m = await import(pathToFileURL(resolve(cfg.home || join(homedir(), 'dot'), String(box))).href);
+    if (typeof m.createMemory !== 'function') throw new Error('no createMemory exported');
+    return m.createMemory;
+  } catch (err) { logger?.warn?.(`trunk: memory box ${box}: ${err.message}; using the built-in one`); return null; }
+}
 
 /**
  * @param cfg   dot's settings (core.js defaults + dsh-dot.json "dot")
@@ -352,7 +367,9 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     ctx, cfg, home, herDir, store, now, audit, logger, deliver, tell, probe: { note: probe.note },
     replyTo: () => replyTo, hands: () => hands, handPlace: (id) => handsEver.get(id) ?? '', her: () => current?.agent ?? null,
   };
-  const memory = createMemory({ dir: herDir, limit: cfg.memory?.limit });
+  // Her memory is a box (docs/MEMORY-PROTOCOL.md): ours unless another was loaded (loadMemoryBox). It gets her folder,
+  // where his overrides of its texts are, and whatever dot.memory holds.
+  const memory = (deps.createMemory ?? createMemory)({ ...cfg.memory, dir: herDir, texts: join(home, 'prompts', 'memory-box') });
   const ask = askPart(core);
   const channel = channelPart(core, { quietMs: deps.quietMs ?? QUIET_MS, maxMs: deps.maxMs ?? MAX_MS, sleep: deps.sleep });
   const clock = clockPart(core, { tickMs: deps.tickMs });

@@ -5,7 +5,7 @@
 // under its title, with a hard limit she sees and a write that would go past it refused (C1–C3). It is read when her
 // conversation is opened, resumed or compacted — not at every step: it sits in the system prompt, and a change there
 // re-sends everything after it (C4). What she writes into it meanwhile is in her conversation already (her call's result).
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,8 +13,6 @@ import { fileURLToPath } from 'node:url';
 export const MEMORY_FILE = '记忆.md';
 export const MEMORY_LIMIT = 3600;
 const TEXTS = join(dirname(fileURLToPath(import.meta.url)), 'texts');
-/** One of the box's own texts (texts/<name>.txt), `{key}` filled from vars. */
-const text = (name, vars = {}) => readFileSync(join(TEXTS, `${name}.txt`), 'utf8').trim().replace(/\{(\w+)\}/g, (m, k) => (Object.hasOwn(vars, k) ? String(vars[k]) : m));
 const count = (s) => [...String(s ?? '')].length;
 const lf = (s) => String(s ?? '').replace(/\r\n?/g, '\n');
 const real = (p) => { try { return realpathSync(p); } catch { return p; } };
@@ -22,8 +20,14 @@ const real = (p) => { try { return realpathSync(p); } catch { return p; } };
 /**
  * @param dir    the folder the box keeps her memory in (hers: she writes there with the host's file tools)
  * @param limit  the file's limit in characters (default 3600)
+ * @param texts  a folder whose <name>.txt, when there, is used instead of the box's own texts/<name>.txt
  */
-export function createMemory({ dir, limit: asked } = {}) {
+export function createMemory({ dir, limit: asked, texts } = {}) {
+  /** One of the box's texts, `{key}` filled from vars. */
+  const text = (name, vars = {}) => {
+    const over = texts ? join(texts, `${name}.txt`) : '';
+    return readFileSync(over && existsSync(over) ? over : join(TEXTS, `${name}.txt`), 'utf8').trim().replace(/\{(\w+)\}/g, (m, k) => (Object.hasOwn(vars, k) ? String(vars[k]) : m));
+  };
   const file = join(dir, MEMORY_FILE), limit = Number(asked) > 0 ? Math.floor(Number(asked)) : MEMORY_LIMIT;
   const read = () => { try { return { text: readFileSync(file, 'utf8') }; } catch (err) { return err?.code === 'ENOENT' ? { text: '' } : { error: err }; } };
   let now = read();

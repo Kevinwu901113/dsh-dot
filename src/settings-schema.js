@@ -82,7 +82,7 @@ export const SCHEMA = [
   e('dot', 'sameErrorStop', 'dot', 'int', 'restart-dsh', '连着碰到同一个错这么多次，这件事由代码停下、记为没做成；0 = 不停', { min: 0, max: 100 }),
   e('dot', 'replayKeep', 'dot', 'int', 'restart-dsh', '留下她对话最近几次发给模型的完整请求，供 /dot replay 重放（存在 ~/.dsh/dot-replay/decide/；含对话全文；0 = 不留）', { min: 0, max: 500 }),
   e('dot', 'chance', 'dot', 'object', 'restart-dsh', '新主干：安静一阵后偶尔告诉她现在可以找你（{ off, quietMin, everyMin, perDay, hours }；对象，手改文件）', { hidden: true }),
-  e('dot', 'memory', 'dot', 'object', 'restart-dsh', '新主干：她记忆文件的上限（{ limit }，字数，默认 3600）；写入会超过上限时被拒（对象，手改文件）', { hidden: true }),
+  e('dot', 'memory', 'dot', 'object', 'restart-dsh', '新主干：她的记忆（{ limit, box }）：limit 是记忆文件的字数上限，默认 3600，写入会超过时被拒；box 是换用的记忆盒子（一个导出 createMemory 的模块，绝对路径或相对 dot 的家），不写就用自带的（对象，手改文件）', { hidden: true }),
   e('dot', 'recall', 'dot', 'object', 'restart-dsh', '新主干：给进来的消息附记忆里翻到的东西时等多久、附多少（{ timeoutMs, maxChars }，默认 400 毫秒、1200 字；现在没有部件会附）', { hidden: true }),
   e('dot', 'pushesKept', 'dot', 'int', 'restart-dsh', 'App 自己的推送（不是人发来的）不叫醒她：留最近几条，下次她醒着有事时一起给她看', { min: 0, max: 50 }),
   // llm (the model-request gate, src/llm-gate.js: one per dsh, whichever components are on)

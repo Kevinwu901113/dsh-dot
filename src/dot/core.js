@@ -34,7 +34,7 @@ import { createSleep } from './sleep.js';
 import { createCheckup } from './checkup.js';
 import { dotCommand } from './command.js';
 import { dshHome, newTrunk, sectionOf, setValues } from '../settings.js';
-import { applyTrunk } from '../trunk/index.js';
+import { applyTrunk, loadMemoryBox } from '../trunk/index.js';
 import { installLlmGate } from '../llm-gate.js';
 import { configure as configurePrompts, prompt } from '../prompts.js';
 import { runPendingReset } from '../reset.js';
@@ -154,7 +154,7 @@ export const defaults = {
   ask: null,
   // The new trunk's alone (trunk/chance.js, which holds the defaults): { off, quietMin, everyMin, perDay, hours }. Unread here.
   chance: null,
-  // The new trunk's alone (memory-box/): { limit } — her memory file's limit in characters (default 3600). Unread here.
+  // The new trunk's alone (memory-box/): { limit } — her memory file's limit in characters (default 3600); { box } — another memory box's module.
   memory: null,
   // The new trunk's alone (trunk/index.js recall): { timeoutMs, maxChars } — how long a part's recall is waited for
   // (default 400) and how much of what it found goes under a message (default 1200). Unread here.
@@ -239,7 +239,12 @@ export function apply(ctx, config = {}) {
   if (!validHours(cfg.awakeHours)) { logger.warn(`awakeHours "${cfg.awakeHours}" is not HH:MM-HH:MM; using ${DEFAULT_AWAKE}`); cfg.awakeHours = DEFAULT_AWAKE; }
   if (cfg.enabled === false) { logger.info('off (dsh-dot.json: dot.enabled = false)'); return; }
   // The new trunk: nothing below is made — no parts, no hooks, no dshDot service (src/trunk/index.js).
-  if (newTrunk(cfg)) { applyTrunk(ctx, cfg, { logger }); return; }
+  // Another memory box (dot.memory.box) is loaded first; without one the trunk starts at once.
+  if (newTrunk(cfg)) {
+    if (!cfg.memory?.box) applyTrunk(ctx, cfg, { logger });
+    else loadMemoryBox(cfg, logger).then((createMemory) => applyTrunk(ctx, cfg, { logger, deps: createMemory ? { createMemory } : {} }));
+    return;
+  }
   const computer = () => ctx.get('dshComputer');
   const phone = () => ctx.get('dshPhone');
   // Every line is kind 'dot' (the activity view sorts by it); a `kind` of the thing recorded is kept as `of`.
