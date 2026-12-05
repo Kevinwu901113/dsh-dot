@@ -1,0 +1,6 @@
+completed=办完了
+aborted=被叫停了
+error=出错停下了
+max-tokens=没办完就停了（写不下了）
+refusal=没有接
+other=没办完（{stop}）

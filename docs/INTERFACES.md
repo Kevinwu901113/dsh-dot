@@ -1,6 +1,6 @@
-# dot 新主干接口文档 v1
+# dot 新主干接口文档 v1.1
 
-2026-12-05。依据：三轮外部调研（框架层、记忆项目、各家字段级规格）、宿主 0.2.2-rc.5 源码、他机器上的实验台实测。
+2026-12-05（v1.1 同日，落地后按代码校正，改动见 §10）。依据：三轮外部调研（框架层、记忆项目、各家字段级规格）、宿主 0.2.2-rc.5 源码、他机器上的实验台实测。
 记忆部分另见《记忆接口协议 v1》，本文不重复，只引用。
 
 ## 0. 三方与五个口
@@ -123,7 +123,7 @@
 | `send` | QQ 通道 | 我们的中文 |
 | `hand`、`interrupt_agent` | 手（宿主的子代理工具） | 宿主的英文 |
 | `ask` | 问老师 | 我们的中文 |
-| `read`、`write`、`edit` | 记忆（路径范围）与她的文件夹 | 宿主的英文 |
+| `read`、`write`、`edit` | 她的文件夹（路径范围）；记忆部件只管自己那个文件的上限 | 宿主的英文 |
 | `schedule_create/list/view/edit` | 定时 | 宿主的英文 |
 
 宿主工具的英文说明改不了。它们怎么用、填什么，由拥有它的部件在自己的常驻块里用几句中文讲清，不堆在核心的行为说明里。
@@ -197,7 +197,7 @@ check({ who, tool, input }) → null | { refuse: 理由 }
 ### 4.2 合并与出错
 
 - 任何一条否决就否决，理由取第一条。
-- 判断顺序固定：先核心的范围规则，再各部件的 `check`。
+- 判断顺序固定：按部件顺序问各部件的 `check`；她的文件夹部件排在记忆部件之前（先判范围，再判上限）。
 - `check` 自己出错：涉及钱的那一条按否决；其余按放行，记审计。
 
 ### 4.3 现有的闸归到哪
@@ -205,7 +205,7 @@ check({ who, tool, input }) → null | { refuse: 理由 }
 | 现在的位置 | 判什么 | 归到 |
 |---|---|---|
 | 她的 guard：工具不在名单里 | 可见性 | §2.3 的表，不再是闸 |
-| 她的 guard：路径出了她的文件夹 | 范围 | 核心的范围规则 |
+| 她的 guard：路径出了她的文件夹 | 范围 | 她的文件夹部件的 `check` |
 | 她的 guard：同一个地方已有手在办 | 一处一件 | 手部件的 `check` |
 | 她的 guard：提醒的目标不是本会话 | 范围 | 定时部件的 `check` |
 | 手的 pre-execute：手机上动钱、用编号点 | 钱 | 手部件的 `check`（`gate.js`，不变） |
@@ -240,7 +240,8 @@ check({ who, tool, input }) → null | { refuse: 理由 }
 |---|---|---|---|---|---|
 | QQ 通道 | `message` | `send` | — | 发往不熟的去处 | — |
 | 手 | `result`（改写宿主通知） | `hand`、`interrupt_agent` | 用法；给手的三句 | 钱、一处一件、电脑旧判断 | — |
-| 记忆 | `recall`（空） | 路径范围 | 记忆块（含自己的用法） | 上限 | `opened`、`quiet`、`beforeCompact` |
+| 记忆 | `recall`（空） | — | 记忆块（含自己的用法） | 上限 | `opened`、`quiet`、`beforeCompact` |
+| 她的文件夹 | — | `read`、`write`、`edit` | — | 路径出了她的文件夹 | — |
 | 定时与主动 | `reminder`（改写宿主提醒） | `schedule_*` | 用法 | 提醒的目标 | — |
 | 问老师 | — | `ask` | 用法（一句） | 一天次数 | — |
 | 人设卡 | — | — | 一块 | — | — |
@@ -299,3 +300,27 @@ A–D 一起做。E–H 逐个做，每个做完看一次真机。
 - 本机手（Playwright 或 cua-driver）。
 - 群聊：信封已支持，真机没测过；对象卡没带过来。
 - 压缩后人味的保持：`beforeCompact` 够不够，要到那时看。
+
+## 10. v1.1 相对 v1 的改动
+
+落地时发现的出入，以代码为准：
+
+- **部件对象**多了这些（都可省）：
+  ```
+  { name,
+    inbound: { <宿主的 source.kind>: (message) → event | null },  // 认领宿主自己送进她会话的那种消息（§1.4）
+    blocks(who),          // who：'her' 或 'hand:<地方>'；给手的块也走这里（§3.3）
+    tools(),              // 返回 { tools, host, hidden }
+    check(call), observe(event), recall(event), moment(name, info),
+    status(),             // /dot status 里的一行（只给他看）；部件自己的 /dot 命令在这里报
+    command(arg) }        // /dot <arg>：认得就返回文字，不认得返回 undefined
+  ```
+- **`tools()`** 返回 `{ tools, host, hidden }`：`tools` 是部件自己的工具；`host` 是她预设里归这个部件的宿主工具名；`hidden` 是这个部件的宿主包带进来、但不交给她的工具名。核心对所有部件的 `hidden` 一视同仁：从她的会话里藏起来，被点名调用时拒绝。不再有 `paths`：文件范围是「她的文件夹」部件的 `check`。
+- **§1.4 的 `user`**（他在宿主界面里直接打字）由 QQ 通道部件经 `inbound.user` 认领，和别的宿主消息走同一条路；核心的 pre-step 里没有按 kind 写死的分支，只有「原样放过」的 `runtime-context`、`compact-checkpoint`。
+- **事件**多一个可选的 `label`：信封第一行时间后面的字，由部件给（群名、「他在电脑上直接打的字」等）；不给时按 `kind` 与 `place` 取（私聊 / 群 <号> / 系统）。
+- **块**多两个字段：`title`（块自己的标题，核心排成 `# <title>`；记忆块的是「你的记忆」）与 `used`（已用字数，不给按正文算）。核心只在 `owner === 'her'` 且有 `limit` 的块的标题后面加用量。
+- **核心交给部件的句柄**（`core`）：`ctx`、`cfg`、`home`、`herDir`、`store`（dsh-dot-trunk.json）、`now()`、`audit(event, data)`、`logger`、`deliver(event)`、`tell(event)`、`probe.note(key, value)`、`replyTo()`、`hands()`（她现有的手：会话 id → 地方）、`handPlace(id)`（见过的手的地方）、`her()`（她的 agent 或 null）。记忆、人设卡、行为说明、她的文件夹这几个部件不拿 `core`，只拿各自要的（`herDir`、设置、`home`）。
+- **`said` / `task`** 不是核心自己知道的：由发话的部件（QQ 通道的 `send`）和交事的部件（手的 `check` 放行 `hand` 时）经 `tell` 发出。
+- **压缩的时机**：`opened`（`compact`）只在宿主的 `compaction/end` 事件上发一次。
+- **§4.2「`check` 出错时涉及钱的按否决」**：**未实现，留到 F**。现在她的会话里一个部件的 `check` 抛错只记审计、按放行；手的 pre-execute 里抛错由宿主处理。
+- **§3.1「`him`、`us` 的块超限时启动报错」**：实际是单元测试保证内置的 `us` 块不超限；运行时一块 `us` 超限（比如 `<home>/prompts` 里的覆盖）不截断、不报错，只记一次审计。

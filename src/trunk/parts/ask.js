@@ -11,11 +11,11 @@ export function askPart(core) {
   const asked = () => { const a = core.store.get('asked'); return a?.day === day() ? a.n : 0; };
   const ask = createAsk({ settings: askSettings(core.cfg.ask), used: asked, use: () => core.store.set('asked', { day: day(), n: asked() + 1 }), audit: core.audit });
   if (!ask) return { name: 'ask' };
-  const left = (v) => (v?.left == null ? '' : `今天还能问 ${v.left} 次。`);
+  const left = (v) => (v?.left == null ? '' : prompt('dot.trunk.ask.left', { n: v.left }).trim());
   const tool = {
     name: 'ask',
-    description: prompt('dot.ask-tool', { name: ask.name, limit: ask.perDay > 0 ? `一天最多问 ${ask.perDay} 次。` : '' }),
-    parameters: { type: 'object', properties: { question: { type: 'string', description: `要问 ${ask.name} 的话，你自己组织；发出去的只有这一段（前面加一句让它用中文简短回答）` } }, required: ['question'], additionalProperties: false },
+    description: prompt('dot.ask-tool', { name: ask.name, limit: ask.perDay > 0 ? prompt('dot.trunk.ask.limit', { n: ask.perDay }).trim() : '' }),
+    parameters: { type: 'object', properties: { question: { type: 'string', description: prompt('dot.trunk.ask.question', { name: ask.name }).trim() } }, required: ['question'], additionalProperties: false },
     output: { schema: { type: 'object', properties: { status: { type: 'string' } }, required: ['status'], additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: v?.status === 'answered' ? prompt('dot.ask.answer', { answer: v.answer ?? '', name: v.name ?? '', left: left(v) }) : prompt('dot.ask.failed', { why: v?.why ?? '', left: left(v) }) }] },
     execute: (args) => ask.ask(args?.question),
   };

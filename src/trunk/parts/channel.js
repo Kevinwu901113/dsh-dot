@@ -4,7 +4,9 @@
 // is sending to says something meanwhile, what is not sent yet is not sent, and she is told so.
 // Nothing she writes outside send goes anywhere: this file is the only thing in the trunk that calls qq.send.
 import { prompt } from '../../prompts.js';
+import { oneLine } from '../../cut.js';
 import { gapMs, linesOf, placeOf, sendProblem, sentText, whereOf, markOf } from '../text.js';
+import { textOf } from '../probe.js';
 
 /** "owner" / a bare number / "user:<n>" / "group:<n>" → the place key a message from there would have. */
 export function placeKey(to, owner) {
@@ -50,10 +52,10 @@ export function createChannel({ qq, deliver, replyTo, store = () => undefined, q
 
   async function quoteOf(id) {
     const q = qq();
-    if (typeof q?.getMessage !== 'function') return { error: '这个 QQ 不能按编号取消息' };
+    if (typeof q?.getMessage !== 'function') return { error: prompt('dot.trunk.quote.unsupported').trim() };
     try {
       const m = await q.getMessage(id);
-      if (!m) return { error: 'QQ 没给' };
+      if (!m) return { error: prompt('dot.trunk.quote.none').trim() };
       return { mark: markOf({ self: m.self, owner: q.isOwner?.(m.userId), userId: m.userId, who: m.who }), text: m.text };
     } catch (err) { return { error: err.message }; }
   }
@@ -84,12 +86,14 @@ export function createChannel({ qq, deliver, replyTo, store = () => undefined, q
     const problem = sendProblem(args);
     if (problem) return refused(problem);
     const q = qq();
-    if (!q?.connected) return refused('QQ 没连上');
+    if (!q?.connected) return refused(prompt('dot.trunk.send.offline').trim());
     const from = placeKey(replyTo(), q.owner) || replyTo();
     const to = String(args.to ?? '').trim() || from;
-    if (!to) return refused('还没有人给你发过消息，不知道发去哪：写上 to');
+    if (!to) return refused(prompt('dot.trunk.send.nowhere').trim());
     const key = placeKey(to, q.owner);
-    if (!key) return refused(`to 写成 "owner"、"user:QQ号" 或 "group:群号"（这次是 ${to}）`);
+    if (!key) return refused(prompt('dot.trunk.send.to', { to }).trim());
+    // qq.send still splits a text on <sep/> (the old trunk's way of several bubbles in one text): a bubble here is one
+    // QQ message, so a <sep/> inside one is made a space rather than let split it.
     const bubbles = (args.bubbles ?? []).map((b) => String(b).replace(/<sep\s*\/>/gi, ' ').replace(/\r\n?/g, '\n').split('\n').map((l) => l.trim()).filter(Boolean).join('\n'));
     const pictures = [...[].concat(args.images ?? []), ...(args.sticker ? [/^sticker:/.test(args.sticker) ? args.sticker : `sticker:${args.sticker}`] : [])].map(String).filter(Boolean);
     // Somewhere else than where the message came from, or a picture: the same judgement qq_send always had (qq.js sendGate).
@@ -129,7 +133,10 @@ export function createChannel({ qq, deliver, replyTo, store = () => undefined, q
   };
 }
 
-/** The QQ part: `send`, and QQ's messages in through the core's deliver. */
+/** His words typed into dsh itself (host kind `user`): a message of his, not from QQ, to his private chat. */
+export const typedEvent = (m) => ({ kind: 'message', place: 'dsh', from: 'owner', label: prompt('dot.trunk.typed').trim(), text: `${markOf({ owner: true })}：${oneLine(textOf(m?.content))}`, replyTo: 'owner' });
+
+/** The QQ part: `send`, QQ's messages in through the core's deliver, and his words typed into dsh (`inbound.user`). */
 export function channelPart(core, { quietMs, maxMs, sleep } = {}) {
   const { ctx } = core, qq = () => ctx.get('dshQq');
   const ch = createChannel({ qq, deliver: core.deliver, replyTo: core.replyTo, store: () => ctx.get('attachments'), quietMs, maxMs, ...(sleep ? { sleep } : {}), audit: core.audit, logger: core.logger });
@@ -149,6 +156,7 @@ export function channelPart(core, { quietMs, maxMs, sleep } = {}) {
   return {
     name: 'channel', send: ch.send,
     tools: () => ({ tools: [sendTool] }),
+    inbound: { user: typedEvent },
     status: () => { const q = qq(); return `QQ：${q?.connected ? `连着，主人 ${q.owner || '没设'}` : '没连上'} · 来处：${core.replyTo() || '还没有'} · 等着送进去的：${JSON.stringify(ch.pending())}`; },
   };
 }

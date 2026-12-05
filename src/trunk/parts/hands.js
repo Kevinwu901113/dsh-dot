@@ -3,16 +3,16 @@
 // starts with, and the gates on a hand's calls — on her phone money and nothing else (trunk/gate.js), on her computer
 // still the old trunk's judgement (dot/gates.js), until it is redrawn the same way. Nothing is remembered: a refused
 // step is the hand's to bring back.
-import { prompt } from '../../prompts.js';
+import { prompt, table } from '../../prompts.js';
 import { classifyComputer } from '../../dot/gates.js';
 import { phoneGate } from '../gate.js';
 import { handsPlaceOf, PHONE_TOOL_PREFIX, PHONE_TYPE_TOOL, VM_TOOL_PREFIX } from '../../tool-prefixes.js';
 import { PLACE_NAME } from '../text.js';
 
-const ENDED = { completed: '办完了', aborted: '被叫停了', error: '出错停下了', 'max-tokens': '没办完就停了（写不下了）', refusal: '没有接' };
-
 /** The host's subagent tools in her preset: handing a thing over, stopping one; the place she names none of. */
 export const HAND_TOOL = 'hand', STOP_TOOL = 'interrupt_agent', HAND_DEFAULT = 'dot-hands-web';
+/** The tools her preset's subagent-control package brings that are not hers: hidden from her. */
+export const NOT_HERS = ['send_message', 'wait_agent', 'list_agents', 'list_subagent_models'];
 
 /** Her: how to hand a thing over. A hand: what it starts with — whose device this is and the three things not to do. */
 export const handsBlocks = (who = 'her') => [who.startsWith('hand:') ? { name: 'hand', owner: 'us', limit: 300, text: prompt('dot.trunk.hand.note') } : { name: 'hands', owner: 'us', limit: 300, text: prompt('dot.trunk.hands.usage') }];
@@ -47,21 +47,30 @@ export function handsPart(core) {
     return { refuse: why };
   }
 
-  /** The host's notice that a hand of hers ended (dsh-subagent createSettlementMessage) as one thing she reads. */
+  /**
+   * The host's notice that a hand of hers ended (dsh-subagent createSettlementMessage) as one thing she reads; the
+   * closing words found by the host's sentences — when none of them is there, the notice as it is, said so.
+   */
   function settled(m) {
     const blocks = (Array.isArray(m?.content) ? m.content : []).map((b) => (b?.type === 'text' ? String(b.text ?? '') : ''));
-    const at = blocks.indexOf('Its closing message:'), stop = String(m?.source?.stopReason ?? 'completed');
-    const none = blocks.indexOf('It left no closing message.'), rest = none >= 0 ? blocks.slice(none + 1).join(' ').trim() : '';
-    const said = at >= 0 ? blocks.slice(at + 1).join('').trim() : blocks.includes('It sent you a message just before finishing, so its closing message is omitted.') ? '（它结束前给你发过消息，结束语略）' : `（没有留下结束语）${rest ? ` ${rest}` : ''}`;
+    const stop = String(m?.source?.stopReason ?? 'completed'), ended = table('dot.trunk.result.how', { stop });
     const place = PLACE_NAME[core.handPlace(String(m?.source?.senderSessionId ?? ''))];
-    return { kind: 'result', replyTo: 'owner', text: prompt('dot.trunk.result', { how: ENDED[stop] ?? `没办完（${stop}）`, where: place ? `（${place}）` : '', said: said || '（没有留下结束语）' }) };
+    const vars = { how: Object.hasOwn(ended, stop) ? ended[stop] : ended.other, where: place ? `（${place}）` : '' };
+    const at = blocks.indexOf('Its closing message:'), none = blocks.indexOf('It left no closing message.');
+    const nothing = prompt('dot.trunk.result.none').trim();
+    let said;
+    if (at >= 0) said = blocks.slice(at + 1).join('').trim() || nothing;
+    else if (blocks.includes('It sent you a message just before finishing, so its closing message is omitted.')) said = prompt('dot.trunk.result.omitted').trim();
+    else if (none >= 0) { const rest = blocks.slice(none + 1).join(' ').trim(); said = rest ? `${nothing} ${rest}` : nothing; }
+    else return { kind: 'result', replyTo: 'owner', text: prompt('dot.trunk.result.raw', { ...vars, raw: blocks.filter(Boolean).join('\n').trim() }) };
+    return { kind: 'result', replyTo: 'owner', text: prompt('dot.trunk.result', { ...vars, said }) };
   }
 
   return {
     name: 'hands',
     inbound: { 'subagent-settled': settled },
     blocks: handsBlocks,
-    tools: () => ({ host: [HAND_TOOL, STOP_TOOL] }),
+    tools: () => ({ host: [HAND_TOOL, STOP_TOOL], hidden: NOT_HERS }),
     check(call) {
       if (call.who.startsWith('hand:')) return gate(call);
       if (call.tool !== HAND_TOOL) return null;

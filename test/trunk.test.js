@@ -12,7 +12,8 @@ import { apply as applyMemory } from '../src/memory/memory.js';
 import { apply as applyInterlude } from '../src/interlude/core.js';
 import { apply as applyQq } from '../src/qq/qq.js';
 import { newTrunk } from '../src/settings.js';
-import { applyTrunk, TRUNK_PRESET, TRUNK_SECTION, PROBE_FILE, NOT_HERS } from '../src/trunk/index.js';
+import { applyTrunk, TRUNK_PRESET, TRUNK_SECTION, PROBE_FILE } from '../src/trunk/index.js';
+import { NOT_HERS } from '../src/trunk/parts/hands.js';
 import { classify as compatClassify } from '../src/compat/qq-bridge.js';
 import { createChannel, placeKey } from '../src/trunk/parts/channel.js';
 import { envelope, gapMs, messageText, sendProblem, MESSAGE_SOURCE } from '../src/trunk/text.js';
@@ -154,7 +155,9 @@ test('trunk memory (L0): a header with the use of the limit, the limit a setting
   await new Promise((r) => setTimeout(r, 40));
   assert.match(t.systemNow(), /# 你的记忆 \[0% — 1\/3,600 字\][\s\S]*\n\n短$/, 're-read when her conversation came up');
   writeFileSync(file, '长'.repeat(50));
-  await h.emit('session/event', { id: 's1' }, { type: 'compact/end', data: {} });
+  for (const type of ['compaction/start', 'compaction/summary', 'compaction/prune']) await h.emit('session/event', { id: 's1' }, { type, data: {} });
+  assert.match(t.systemNow(), /0% — 1\/3,600 字/, 'not on the compaction\'s other events');
+  await h.emit('session/event', { id: 's1' }, { type: 'compaction/end', data: {} });
   assert.match(t.systemNow(), /\[1% — 50\/3,600 字\]/, 're-read after a compaction');
   assert.match(t.status(), /记忆文件：50\/3600 字/);
   h.stop();
@@ -175,7 +178,7 @@ test('trunk memory (L0): a write or an edit that would take the file past its li
   assert.equal(r('write', { file_path: file, content: '一二三四五六七八九十' }), '');
   assert.equal(r('write', { file_path: file, content: '一二三四五六七八九\r\n' }), '', 'CRLF counts as one, as the host writes it');
   assert.equal(r('write', { file_path: file, content: '一二三四五六七八九十一' }), '没写进去：记忆现在 8 字，上限 10 字，这次写完会是 11 字。先把旧的合并或删掉一些，再写这条。');
-  assert.match(r('write', { path: '记忆.md', content: 'x'.repeat(11) }), /这次写完会是 11 字/, 'a path relative to her folder is the same file');
+  assert.match(r('write', { file_path: '记忆.md', content: 'x'.repeat(11) }), /这次写完会是 11 字/, 'a path relative to her folder is the same file');
   assert.equal(r('write', { file_path: join(h.home, 'her', '别的.md'), content: 'x'.repeat(50) }), '', 'another file of hers: not the memory');
   assert.equal(r('edit', { file_path: file, old_string: 'abc', new_string: 'abcd', replace_all: true }), '', '10: at the limit');
   assert.match(r('edit', { file_path: file, old_string: 'abc', new_string: 'abcde', replace_all: true }), /现在 8 字，上限 10 字，这次写完会是 12 字/);
@@ -340,9 +343,9 @@ test('trunk wiring: a message opens her conversation with the dot-chat preset; h
   const guard = a.ctx.tools.guards[0];
   assert.match(guard({ name: 'qq_send', input: {} }), /这里没有 qq_send/);
   assert.match(guard({ name: 'bash', input: {} }), /这里没有 bash/);
-  assert.match(guard({ name: 'write', input: { path: join(h.home, 'persona.md') } }), /不在你的文件夹里/);
-  assert.match(guard({ name: 'read', input: { path: '../persona.md' } }), /不在你的文件夹里/);
-  assert.equal(guard({ name: 'edit', input: { path: '记忆.md' } }), undefined);
+  assert.match(guard({ name: 'write', input: { file_path: join(h.home, 'persona.md') } }), /不在你的文件夹里/);
+  assert.match(guard({ name: 'read', input: { file_path: '../persona.md' } }), /不在你的文件夹里/);
+  assert.equal(guard({ name: 'edit', input: { file_path: '记忆.md' } }), undefined);
   assert.equal(guard({ name: 'write', input: { file_path: join(h.home, 'her', '记忆.md') } }), undefined);
   assert.equal(guard({ name: 'send', input: {} }), undefined);
   assert.equal(guard({ name: 'interrupt_agent', input: { agent: 'agent-1' } }), undefined);
@@ -352,7 +355,7 @@ test('trunk wiring: a message opens her conversation with the dot-chat preset; h
   assert.equal(guard({ name: 'schedule_edit', input: { id: 'x', action: 'delete' } }), undefined);
   assert.match(guard({ name: 'schedule_create', input: { target: 'new' } }), /target 写 this_session（这次是 new）/);
   assert.match(guard({ name: 'schedule_edit', input: { id: 'x', action: 'update', target: 'new_once' } }), /this_session/);
-  assert.match(guard({ name: 'send_message', input: {} }), /这里没有 send_message。你现在能用的只有 send、hand、interrupt_agent、schedule_create、schedule_list、schedule_view、schedule_edit、ask，和读写你自己文件夹里的文件/);
+  assert.match(guard({ name: 'send_message', input: {} }), /^这里没有 send_message。你现在能用的只有 send、hand、interrupt_agent、schedule_create、schedule_list、schedule_view、schedule_edit、ask、read、write、edit。$/);
   // another agent (a session opened by hand, qq-bridge's) gets nothing
   const other = makeAgent('x1', '/elsewhere', undefined);
   await h.emit('agent/created', { agent: other, source: 'startup' });
@@ -436,7 +439,8 @@ test('trunk probe: a request with her own system prompt counts the complete sect
   assert.ok(json.hostVersions.value['dsh-agent'], 'versions, as resolvable from here');
   const st = (await h.cmd().handler({ rawInput: '' })).text;
   assert.match(st, /会话：s1/); assert.match(st, /预设：dot-chat/); assert.match(st, /工具：send, read, write, edit（她最近一次请求里列的）/); assert.match(st, /系统提示：\d+ 字/);
-  assert.match((await h.cmd().handler({ rawInput: 'memory' })).text, /只有 status、trunk probe 和 trunk chance/);
+  assert.match((await h.cmd().handler({ rawInput: 'memory' })).text, /认得 status、trunk probe，部件的命令见 \/dot status/);
+  assert.match(st, /\/dot trunk chance 立刻送一次/, 'a part\'s command, in its own status line');
   h.stop();
 });
 
@@ -650,21 +654,21 @@ test('trunk chance: when the next may come — quiet from both, a gap of everyMi
 test('trunk chance: a message from no one goes in the way QQ messages do, with the facts only; send without `to` then goes to him; his word restarts the quiet; counted, audited, kept; /dot trunk chance sends one at once', async () => {
   const h = host();
   let clock = new Date(2026, 11, 5, 10, 0).getTime();
-  const t = bootNew(h, { now: () => clock, tickMs: 1e9 });
+  const t = bootNew(h, { now: () => clock, tickMs: 1e9 }), clockPart = t.parts.find((p) => p.name === 'clock');
   const m = 60_000;
   h.qq.emit(msg({ text: '在吗' }));
   await new Promise((r) => setTimeout(r, 40));
   const a = her(h);
   await a.ctx.tools.registered[0].execute({ bubbles: ['在'] });
   clock += 80 * m;
-  assert.equal(await t.chance(), '', 'not quiet long enough');
+  assert.equal(await clockPart.chance(), '', 'not quiet long enough');
   clock += 80 * m; // 12:40: quiet 160 min, past the first gap (at most 156 min after the start)
   a.status = 'running';
-  assert.equal(await t.chance(), '', 'not while she is in a turn');
+  assert.equal(await clockPart.chance(), '', 'not while she is in a turn');
   a.status = 'idle'; h.qq.connected = false;
-  assert.equal(await t.chance(), '', 'not while QQ is not connected');
+  assert.equal(await clockPart.chance(), '', 'not while QQ is not connected');
   h.qq.connected = true;
-  assert.match(await t.chance(), /今天第 1 次/);
+  assert.match(await clockPart.chance(), /今天第 1 次/);
   const c = a.followed.at(-1).content[0].text;
   assert.match(c, /^\[12-05 12:40\] 系统（这不是谁发来的消息）\n有一阵没人说话了。他上次说话：12-05 10:00，2 小时 40 分钟前。你上次跟他说话：12-05 10:00，2 小时 40 分钟前。手上没有在办的事。\n/);
   assert.doesNotMatch(c, /聊聊|关心/);
@@ -676,7 +680,7 @@ test('trunk chance: a message from no one goes in the way QQ messages do, with t
   clock += 100 * m; h.qq.emit(msg({ text: '刚开完会' }));
   await new Promise((r) => setTimeout(r, 40));
   clock += 80 * m;
-  assert.equal(await t.chance(), '');
+  assert.equal(await clockPart.chance(), '');
   // a restart keeps the count and the last chance
   const st = JSON.parse(readFileSync(join(h.dsh, 'dsh-dot-trunk.json'), 'utf8')).chance;
   assert.equal(st.n, 1); assert.equal(st.at, new Date(2026, 11, 5, 12, 40).getTime());
@@ -685,7 +689,7 @@ test('trunk chance: a message from no one goes in the way QQ messages do, with t
   assert.match((await h.cmd().handler({ rawInput: 'trunk chance' })).text, /送了（今天第 2 次）/);
   assert.match((await h.cmd().handler({ rawInput: 'trunk chance' })).text, /今天第 3 次/);
   clock += 300 * m;
-  assert.equal(await t.chance(), '', 'three today');
+  assert.equal(await clockPart.chance(), '', 'three today');
   assert.match(t.status(), /下一次最早 12-06 09:\d\d/);
   h.stop();
 });
@@ -693,7 +697,7 @@ test('trunk chance: a message from no one goes in the way QQ messages do, with t
 test('trunk chance: dot.chance.off — none, and none by hand either', async () => {
   const h = host();
   const t = applyTrunk(h.ctx, { home: h.home, herEffort: '', chance: { off: true } }, { logger: h.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, now: () => Date.now() + 864e5, tickMs: 1e9 } });
-  assert.match(await t.chance(true), /关着/);
+  assert.match(await t.parts.find((p) => p.name === 'clock').chance(true), /关着/);
   assert.match(t.status(), /主动机会：关着/);
   h.stop();
 });
@@ -738,8 +742,10 @@ test('trunk pre-step: what the host puts into her conversation goes in the envel
     settledMsg('c2', 'aborted', ['Its closing message:', '查到一半']),
     settledMsg('c9', 'error', ['It left no closing message.', 'provider error 500']),
     settledMsg('c2', 'completed', ['It sent you a message just before finishing, so its closing message is omitted.']),
+    settledMsg('c1', 'odd', ['Its last words were:', '在路上']),
   ]);
-  assert.deepEqual(texts(d), [`${S}交给手的事办完了（手机）：东莞明天多云，12 到 19 度`, `${S}交给手的事被叫停了（查资料）：查到一半`, `${S}交给手的事出错停下了：（没有留下结束语） provider error 500`, `${S}交给手的事办完了（查资料）：（它结束前给你发过消息，结束语略）`]);
+  assert.deepEqual(texts(d), [`${S}交给手的事办完了（手机）：东莞明天多云，12 到 19 度`, `${S}交给手的事被叫停了（查资料）：查到一半`, `${S}交给手的事出错停下了：（没有留下结束语） provider error 500`, `${S}交给手的事办完了（查资料）：（它结束前给你发过消息，结束语略）`,
+    `${S}交给手的事没办完（odd）（手机），宿主的通知没认出来，原文如下\nBackground subagent c1 finished.\nIts last words were:\n在路上`]);
   // his words typed into dsh: a message of his, not from QQ; the pictures kept
   clock += 60_000;
   d = await step([hostMsg('user', [{ type: 'text', text: '在吗\n看下这个' }, { type: 'image', attachment: { id: 'a1' } }])]);

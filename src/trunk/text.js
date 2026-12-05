@@ -16,7 +16,7 @@ const two = (n) => String(n).padStart(2, '0');
 /** "12-04 17:17", local time. */
 export const stampOf = (ms) => { const d = new Date(ms); return `${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };
 /** Her hands' places as she calls them. */
-export const PLACE_NAME = Object.freeze({ phone: '手机', computer: '你的电脑', web: '查资料', host: '他这台电脑' });
+export const PLACE_NAME = Object.freeze({ phone: '手机', computer: '你的电脑', web: '查资料' });
 /** Where a QQ message came from, the way qq.send names it: "user:<n>" (a private chat) or "group:<n>". */
 export const placeOf = (m) => (m.kind === 'group' ? `group:${m.groupId}` : `user:${m.userId}`);
 
@@ -30,12 +30,11 @@ export function quoteLine(q) {
 }
 
 const SYSTEM = '系统（这不是谁发来的消息）';
-/** What follows the time on the first line: the place, or that no one sent it. `label` (a group's name with it) wins. */
+/** What follows the time on the first line: the place, or that no one sent it. `label` (the part's own words) wins. */
 function labelOf(e) {
   if (e.label) return e.label;
   if (e.kind !== 'message') return SYSTEM;
   const p = String(e.place ?? '');
-  if (p === 'dsh') return '他在电脑上直接打的字（不在 QQ）';
   return p.startsWith('group:') ? `群 ${p.slice(6)}` : '私聊';
 }
 /** One thing as she reads it: `[time] where`, then its text. */
@@ -90,8 +89,8 @@ export const gapMs = (prev) => Math.min(4000, Math.round(String(prev ?? '').leng
 export function sendProblem(args) {
   const b = args?.bubbles, pics = [...[].concat(args?.images ?? []), ...(args?.sticker ? [args.sticker] : [])];
   if (b === undefined && pics.length) return '';
-  if (!Array.isArray(b) || b.length < 1 || b.length > 3) return `bubbles 要一到三条（这次是 ${Array.isArray(b) ? b.length : 0} 条）`;
-  if (b.some((x) => typeof x !== 'string' || !x.trim())) return 'bubbles 里每一条都要有字';
+  if (!Array.isArray(b) || b.length < 1 || b.length > 3) return prompt('dot.trunk.send.count', { n: Array.isArray(b) ? b.length : 0 }).trim();
+  if (b.some((x) => typeof x !== 'string' || !x.trim())) return prompt('dot.trunk.send.empty').trim();
   return '';
 }
 

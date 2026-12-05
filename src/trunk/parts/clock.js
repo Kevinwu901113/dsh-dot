@@ -2,7 +2,7 @@
 // after a quiet while, now and then, one message into her conversation that says this is a time she could find him —
 // the facts only: the time, how long since he and she last spoke, whether a hand is busy. Whether she does, and what
 // she says, is hers. Settings: dot.chance; what is kept: dsh-dot-trunk.json "chance".
-import { prompt } from '../../prompts.js';
+import { prompt, table } from '../../prompts.js';
 import { oneLine } from '../../cut.js';
 import { PLACE_NAME, stampOf } from '../text.js';
 import { textOf } from '../probe.js';
@@ -30,15 +30,17 @@ export function nextChance(s, st, now) {
   return Infinity;
 }
 
+/** When it was and how long ago, in the words of dot.trunk.chance.ago. */
 const ago = (ms, now) => {
-  if (!ms) return '还没有记录';
   const m = Math.max(0, Math.round((now - ms) / MIN));
-  return `${stampOf(ms)}，${m >= 1440 ? `${Math.floor(m / 1440)} 天多以前` : m >= 60 ? `${Math.floor(m / 60)} 小时${m % 60 ? ` ${m % 60} 分钟` : ''}前` : `${m} 分钟前`}`;
+  const w = table('dot.trunk.chance.ago', { stamp: ms ? stampOf(ms) : '', days: Math.floor(m / 1440), hours: Math.floor(m / 60), minutes: m % 60 });
+  return !ms ? w.none : m >= 1440 ? w.days : m >= 60 ? (m % 60 ? w['hours-minutes'] : w.hours) : w.minutes;
 };
 /** What she reads under the system line (dot.trunk.chance). `hands`: the places a hand is busy at. */
-export const chanceText = ({ now, him, her, hands = [] }) => prompt('dot.trunk.chance', {
-  him: ago(him, now), her: ago(her, now), hands: hands.length ? `手正在办事（${hands.join('、')}）。` : '手上没有在办的事。',
-}).trim();
+export const chanceText = ({ now, him, her, hands = [] }) => {
+  const h = table('dot.trunk.chance.hands', { hands: hands.join('、') });
+  return prompt('dot.trunk.chance', { him: ago(him, now), her: ago(her, now), hands: hands.length ? h.busy : h.idle }).trim();
+};
 
 /**
  * A message the host's schedule put into her conversation (dsh-schedule: a reminder due, several due at once, a task of
@@ -48,7 +50,7 @@ export function scheduleEvent(m) {
   const raw = textOf(m?.content).trim(), line = (k) => raw.split('\n').find((l) => l.startsWith(`${k}: `))?.slice(k.length + 2);
   const json = (k) => { try { return JSON.parse(line(k) ?? ''); } catch { return undefined; } };
   if (raw.startsWith('[SCHEDULE CHANGE]')) {
-    const how = { created: '在别处新建了', updated: '在别处被改了', deleted: '被删了' }[line('change')], title = json('schedule_title_json');
+    const hows = table('dot.trunk.reminder.how', {}), c = line('change') ?? '', how = Object.hasOwn(hows, c) ? hows[c] : undefined, title = json('schedule_title_json');
     return { kind: 'system', replyTo: 'owner', text: how && typeof title === 'string' ? prompt('dot.trunk.reminder.change', { title: oneLine(title), how }) : prompt('dot.trunk.reminder.change.raw', { raw }) };
   }
   const batch = raw.startsWith('[SCHEDULE REMINDER BATCH]') ? json('reminders_json') : null;
@@ -100,7 +102,7 @@ export function clockPart(core, { tickMs = 60_000 } = {}) {
     command: async (arg) => (arg === 'trunk chance' ? `主动机会：${await chance(true)}` : undefined),
     status: () => {
       const c = st(), next = nextChance(s, c, now()), today = c.day === dayOf(now()) ? c.n ?? 0 : 0;
-      return `主动机会：${s.off ? '关着（dot.chance.off）' : `下一次最早 ${Number.isFinite(next) ? stampOf(next) : '没有'}（还要手上没事、她不在一轮里、QQ 连着）`} · 今天 ${today}/${s.perDay} 次`;
+      return `主动机会：${s.off ? '关着（dot.chance.off）' : `下一次最早 ${Number.isFinite(next) ? stampOf(next) : '没有'}（还要手上没事、她不在一轮里、QQ 连着）`} · 今天 ${today}/${s.perDay} 次 · /dot trunk chance 立刻送一次`;
     },
   };
 }

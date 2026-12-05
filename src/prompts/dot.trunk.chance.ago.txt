@@ -1,0 +1,5 @@
+none=还没有记录
+days={stamp}，{days} 天多以前
+hours={stamp}，{hours} 小时前
+hours-minutes={stamp}，{hours} 小时 {minutes} 分钟前
+minutes={stamp}，{minutes} 分钟前

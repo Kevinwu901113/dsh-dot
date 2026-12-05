@@ -1,6 +1,6 @@
 // dsh-dot/trunk/parts/memory: her memory, level 0 of docs/MEMORY-PROTOCOL.md — one file in her own folder
-// (<home>/her/记忆.md) that she writes herself with the host's file tools, whole in her system prompt, with a hard limit
-// she sees (the core's header) and a write that would go past it refused (C1–C3). It is read when her conversation is
+// (<home>/her/记忆.md) that she writes herself with the host's file tools (her folder's part), whole in her system
+// prompt under its title, with a hard limit she sees (the core adds the use of it to the title) and a write that would go past it refused (C1–C3). It is read when her conversation is
 // opened, resumed or compacted — not at every step: it sits in the system prompt, and a change there re-sends everything
 // after it (C4). What she writes into it meanwhile is in her conversation already (her own call's result).
 import { readFileSync, realpathSync } from 'node:fs';
@@ -34,13 +34,12 @@ export function memoryPart({ herDir, settings }) {
     blocks: (who = 'her') => {
       if (who !== 'her') return [];
       const usage = prompt('dot.trunk.memory.usage', { path: file }).trim(), mem = now.text?.trim() ?? '';
-      return [{ name: 'memory', owner: 'her', limit, used: count(lf(now.text)), text: `${usage}\n\n${now.error ? '（记忆暂时读不到）' : mem || '（还是空的）'}` }];
+      return [{ name: 'memory', owner: 'her', title: prompt('dot.trunk.memory.title').trim(), limit, used: count(lf(now.text)), text: `${usage}\n\n${now.error ? prompt('dot.trunk.memory.unreadable').trim() : mem || prompt('dot.trunk.memory.empty').trim()}` }];
     },
-    tools: () => ({ host: ['read', 'write', 'edit'], paths: [herDir] }),
     // A write that would take the file past the limit is refused, with the numbers; one that shrinks a file already
     // past it (the limit was lowered) is not. What cannot be told is let through.
     check({ who, tool, input }) {
-      if (who !== 'her' || (tool !== 'write' && tool !== 'edit') || !isFile(input.file_path ?? input.path ?? input.file)) return null;
+      if (who !== 'her' || (tool !== 'write' && tool !== 'edit') || !isFile(input.file_path)) return null;
       let n = null, was = 0;
       try { was = count(lf(readFileSync(file, 'utf8'))); } catch { /* none yet */ }
       try { n = after(tool, input); } catch { return null; }

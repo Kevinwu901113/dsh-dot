@@ -4,28 +4,31 @@
 //   in       — deliver(event): the one way anything goes into her conversation, as one message in the envelope (text.js):
 //              a turn of its own when she is idle, her next step when she is in one (the host's steering).
 //   out      — the parts' tools, registered on her agent alone (agent.ctx); the host tools her preset carries are the
-//              parts' too (`host`); everything global is hidden from her and refused.
+//              parts' too (`host`), and those a part's host package brings that are not for her it names (`hidden`);
+//              everything global, and everything hidden, is hidden from her and refused.
 //   standing — the parts' blocks, joined in a fixed order into her whole system prompt: one `complete` section on her
 //              agent, with the host's runtime context suppressed. Where the host does not do either, the old way takes
 //              over — the assembly's sections replaced in `system-prompt/assemble` — and that is audited, never silent.
-//   check    — before a call runs: first the core's own rule (her files stay in the parts' paths), then each part's.
+//   check    — before a call runs: each part's, in the parts' order.
 //              Hers through her agent's guard; her hands' (the host's subagents of her conversation) in tools/pre-execute.
 //   moments  — observe(event) after something went in, she said something or handed a thing over; moment(name, info)
 //              when her conversation is opened (start / resume / compact) and when a hand comes or goes.
+//   What the host puts into her conversation itself goes in the same envelope: the part whose host kind it is says
+//   what it was (`inbound`).
 // Also here: /dot (status, the probe — probe.js — and what the parts answer), and the dshDotTrunk service compat asks.
 // The parts (parts/*.js) and their order — which is the order of her system prompt and of the checks — are at the end.
 // Nothing of the old trunk (src/dot/*, interlude, memory) is loaded with this one but dot/ask.js and dot/gates.js;
 // what the two share is the floor under both: the QQ service, cut.js, the prompt files, settings, fsstore, the model gate.
-import { mkdirSync, realpathSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { createJsonStore } from '../fsstore.js';
 import { dshHome } from '../settings.js';
 import { configure as configurePrompts, prompt } from '../prompts.js';
 import { effortFor } from '../llm-gate.js';
 import { buildText } from '../build.js';
-import { head, oneLine } from '../cut.js';
+import { head } from '../cut.js';
 import { handsPlaceOf } from '../tool-prefixes.js';
 import { deny } from '../refusals.js';
 import { envelope, MESSAGE_SOURCE, withImages, withRecall } from './text.js';
@@ -36,32 +39,19 @@ import { clockPart } from './parts/clock.js';
 import { askPart } from './parts/ask.js';
 import { memoryPart } from './parts/memory.js';
 import { personaPart } from './parts/persona.js';
+import { filesPart } from './parts/files.js';
 import { notePart } from './parts/note.js';
 
 /** Her conversation's agent preset (cordis.patch.yml: preset-dot-chat). Not `dot`, the old trunk's. */
 export const TRUNK_PRESET = 'dot-chat';
 /** The name of her one complete prompt section. */
 export const TRUNK_SECTION = 'dot-trunk:system';
-/** The host's file tools in her preset (dsh-tool-fs with applyPatch and readImage off): kept to the parts' paths. */
-export const FS_TOOLS = ['read', 'write', 'edit'];
-/** The tools of her preset's subagent-control package that are no part's: hidden from her. */
-export const NOT_HERS = ['send_message', 'wait_agent', 'list_agents', 'list_subagent_models'];
 export const QUIET_MS = 2000, MAX_MS = 8000;
 export const PROBE_FILE = 'dsh-dot-trunk-probe.json';
 /** What the host puts into her conversation that is left as it is (INTERFACES.md §1.4). */
 const AS_IS = ['runtime-context', 'compact-checkpoint'];
 const RANK = { us: 0, him: 1, her: 2 };
 
-/** Where `p` really is (the longest existing part resolved through its links), so a link out of her folder is seen as out. */
-function realOf(p) {
-  let at = p, rest = '';
-  for (;;) {
-    try { return join(realpathSync(at), rest); } catch { /* up one */ }
-    const up = dirname(at);
-    if (up === at) return p;
-    rest = join(at.slice(up.length + 1), rest); at = up;
-  }
-}
 const argsOf = (exec) => exec?.input ?? exec?.args ?? exec?.arguments ?? {};
 
 /** The parts' standing blocks for `who`, in the fixed order: ours, then his, then hers; within each, the parts' order. */
@@ -71,10 +61,12 @@ export function blocksOf(parts, who = 'her', onError = () => {}) {
   return out.map((b, i) => [b, i]).sort(([a, i], [b, j]) => (RANK[a.owner] ?? 0) - (RANK[b.owner] ?? 0) || i - j).map(([b]) => b);
 }
 const chars = (s) => [...String(s ?? '')].length, thousands = (n) => n.toLocaleString('en-US');
-/** Her block's first line, the core's: how much of its limit is used (MEMORY-PROTOCOL.md C2). */
-export const herHeader = ({ used, limit }) => `# 你的记忆 [${Math.round((used / limit) * 100)}% — ${thousands(used)}/${thousands(limit)} 字]`;
-/** Blocks as one system prompt: each block's text (hers under its header), a blank line between. */
-export const systemFrom = (blocks) => blocks.map((b) => (b.owner === 'her' && b.limit ? `${herHeader({ used: b.used ?? chars(b.text), limit: b.limit })}\n${String(b.text ?? '').trim()}` : String(b.text ?? '').trim())).filter(Boolean).join('\n\n');
+/** How much of a block's limit is used, after its title — for her blocks only (MEMORY-PROTOCOL.md C2). */
+const usage = ({ used, limit }) => ` [${Math.round((used / limit) * 100)}% — ${thousands(used)}/${thousands(limit)} 字]`;
+/** A block's first line: its title (the block's own), and the use of its limit when it is hers and has one. */
+const titleOf = (b) => (b.title ? `# ${b.title}${b.owner === 'her' && b.limit ? usage({ used: b.used ?? chars(b.text), limit: b.limit }) : ''}` : '');
+/** Blocks as one system prompt: each block's title line, if any, and its text; a blank line between. */
+export const systemFrom = (blocks) => blocks.map((b) => [titleOf(b), String(b.text ?? '').trim()].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
 
 /**
  * @param cfg   dot's settings (core.js defaults + dsh-dot.json "dot")
@@ -93,7 +85,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   });
   let sessionId = store.get('session') || '';
   // Where a send without `to` goes: the replyTo of the last thing that went into her conversation.
-  let replyTo = store.get('replyTo') || store.get('origin') || '';
+  let replyTo = store.get('replyTo') || '';
   const ours = (m) => m?.source?.kind === MESSAGE_SOURCE.kind && m?.source?.form === MESSAGE_SOURCE.form;
   const probe = createProbe({ file: join(dshHome(), PROBE_FILE), ours, build: buildText(), logger });
   let parts = [];
@@ -184,30 +176,23 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   }
 
   // ── what she may call ──
-  const insideOf = (dirs, path) => {
-    const p = realOf(resolve(herDir, String(path ?? '').replace(/^~(?=$|\/)/, homedir())));
-    return dirs.some((d) => { const mine = realOf(d); return p === mine || p.startsWith(`${mine}/`); });
-  };
-  let given = { tools: [], allowed: new Set(), listed: [], paths: [] };
+  let given = { tools: [], allowed: new Set(), hidden: [] };
   const gather = () => {
-    const out = { tools: [], allowed: new Set(FS_TOOLS), listed: [], paths: [] };
+    const out = { tools: [], allowed: new Set(), hidden: [] };
     for (const p of parts) {
       let t = {};
       try { t = p.tools?.() ?? {}; } catch (err) { audit('trunk-part-error', { part: p.name, method: 'tools', why: head(err?.message, 200) }); }
-      for (const tool of t.tools ?? []) { out.tools.push(tool); out.allowed.add(tool.name); out.listed.push(tool.name); }
-      for (const n of t.host ?? []) { out.allowed.add(n); if (!FS_TOOLS.includes(n)) out.listed.push(n); }
-      out.paths.push(...(t.paths ?? []));
+      for (const tool of t.tools ?? []) { out.tools.push(tool); out.allowed.add(tool.name); }
+      for (const n of t.host ?? []) out.allowed.add(n);
+      out.hidden.push(...(t.hidden ?? []));
     }
+    for (const n of out.hidden) out.allowed.delete(n);
     return out;
   };
-  /** Why her agent may not run this call ('' when it may): not hers, a file outside the parts' paths, or a part says no. */
+  /** Why her agent may not run this call ('' when it may): not hers, or a part says no. */
   const refusal = (exec) => {
     const tool = String(exec?.name ?? ''), input = argsOf(exec);
-    if (!given.allowed.has(tool)) return prompt('dot.trunk.refused.tool', { tool, tools: given.listed.join('、') });
-    if (FS_TOOLS.includes(tool)) {
-      const path = String(input.path ?? input.file_path ?? input.file ?? '');
-      if (!insideOf(given.paths, path)) return prompt('dot.trunk.refused.path', { path, dir: given.paths.join('、') });
-    }
+    if (!given.allowed.has(tool)) return prompt('dot.trunk.refused.tool', { tool, tools: [...given.allowed].join('、') });
     for (const p of parts) {
       if (typeof p.check !== 'function') continue;
       try { const r = p.check({ who: 'her', tool, input }); if (r?.refuse) return r.refuse; }
@@ -275,7 +260,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       for (const t of given.tools) { try { a.tools.register(t); } catch (err) { degrade(`tool:${t.name}`, err); } }
       if (typeof a.tools.restrict === 'function') {
         hide();
-        for (const n of NOT_HERS) { try { a.tools.restrict({ deny: [n] }); } catch { /* not in her preset: nothing to hide */ } }
+        for (const n of given.hidden) { try { a.tools.restrict({ deny: [n] }); } catch { /* not in her preset: nothing to hide */ } }
       }
       try { a.tools.guard?.((exec) => refusal(exec) || undefined); } catch (err) { logger.warn(`trunk: guard: ${err.message}`); }
     } else degrade('tools', 'agent.ctx.tools.register is not a function: she has no tools of the parts in this session');
@@ -318,8 +303,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   }, { prepend: true });
   ctx.on('tools/change', () => current?.hide());
   // What the host puts into her conversation itself (a reminder due, a hand's end, his words typed into dsh), at the
-  // step it goes in: in the envelope too — the part whose host kind it is says what it was (`inbound`), his words are
-  // the core's own. The message keeps its id, role and source; only its content changes. Never in her way: any error
+  // step it goes in: in the envelope too — the part whose host kind it is says what it was (`inbound`). The message keeps its id, role and source; only its content changes. Never in her way: any error
   // here leaves the step as it was.
   const unknown = new Set();
   ctx.on('agent/pre-step', async (payload, next) => {
@@ -333,12 +317,9 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
         if (ours(m)) { reply(m.source.replyTo); messages.push(m); continue; }
         if (AS_IS.includes(kind) || m?.role !== 'user') { messages.push(m); continue; }
         let e = null;
-        if (kind === 'user') e = { kind: 'message', place: 'dsh', from: 'owner', text: `[他]：${oneLine(textOf(m.content))}`, replyTo: 'owner' };
-        else {
-          const part = parts.find((p) => typeof p.inbound?.[kind] === 'function');
-          if (part) e = part.inbound[kind](m);
-          else if (!unknown.has(kind)) { unknown.add(kind); audit('trunk-unknown-inbound', { kind }); }
-        }
+        const part = parts.find((p) => typeof p.inbound?.[kind] === 'function');
+        if (part) e = part.inbound[kind](m);
+        else if (!unknown.has(kind)) { unknown.add(kind); audit('trunk-unknown-inbound', { kind }); }
         if (!e) { messages.push(m); continue; }
         e = { at, ...e };
         const text = withRecall(envelope(e), e.kind === 'message' ? await recall(e) : '');
@@ -352,7 +333,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     if (!sessionId || session?.id !== sessionId) return;
     probe.event(event);
     if (event?.type === 'user/message' && event.data?.source?.kind === 'subagent-settled') probe.note('hands.notice', head(textOf(event.data.content), 300));
-    if (/compact/i.test(String(event?.type ?? ''))) each('moment', 'opened', { how: 'compact' });
+    if (event?.type === 'compaction/end') each('moment', 'opened', { how: 'compact' });
     if (event?.type === 'turn/end') probe.write();
   });
   // Her requests as they go to the model: what the probe reports, and the one check that tells whether the complete
@@ -375,13 +356,13 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const channel = channelPart(core, { quietMs: deps.quietMs ?? QUIET_MS, maxMs: deps.maxMs ?? MAX_MS, sleep: deps.sleep });
   const clock = clockPart(core, { tickMs: deps.tickMs });
   parts = [
-    notePart(), channel, handsPart(core), clock, ask, personaPart({ home }), memory, ...(deps.parts?.(core) ?? []),
+    notePart(), channel, handsPart(core), clock, ask, personaPart({ home }), filesPart({ herDir }), memory, ...(deps.parts?.(core) ?? []),
   ];
   given = gather();
   { const a = sessionId ? ctx.get('agents')?.get?.(sessionId) : null; if (a) setup(a); }
 
   ctx.provide?.('dshDotTrunk', {
-    home, session: () => sessionId, hers: (id, cwd) => Boolean(id) && (id === sessionId || (making > 0 && cwd === herDir)), send: (args) => channel.send(args),
+    home, session: () => sessionId, hers: (id, cwd) => Boolean(id) && (id === sessionId || (making > 0 && cwd === herDir)),
     // compat (per-session tools): a subagent of her conversation is her hands, at the place its preset names.
     isHands: (id, cwd, header) => hands.has(id) || Boolean(handOf(header)),
     handsDevice: (id, cwd, preset, header) => hands.get(id) ?? handsPlaceOf(preset ?? header?.agentPreset),
@@ -404,18 +385,18 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   ctx.inject(['commands'], (c) => c.effect(() => c.commands.register({
     name: 'dot',
     description: 'dot (new trunk): status; "trunk probe" writes and shows what the host really did with her conversation',
-    input: { hint: '[status | trunk probe | trunk chance]' },
+    input: { hint: '[status | trunk probe]' },
     handler: async ({ rawInput }) => {
       const arg = String(rawInput ?? '').trim();
       if (arg === 'trunk probe') { const s = probe.write(); return { kind: 'success', text: `${join(dshHome(), PROBE_FILE)}\n${JSON.stringify(s, null, 2).slice(0, 8000)}` }; }
       if (!arg || arg === 'status') return { kind: 'success', text: status() };
       for (const p of parts) { const r = await p.command?.(arg); if (r !== undefined) return { kind: 'success', text: r }; }
-      return { kind: 'success', text: `新主干下 /dot 只有 status、trunk probe 和 trunk chance（"${arg}" 是旧主干的；dsh-dot.json 里 dot.trunk 改回 "old" 再重启就回去）` };
+      return { kind: 'success', text: `新主干下 /dot 认得 status、trunk probe，部件的命令见 /dot status（"${arg}" 不认得；是旧主干的命令的话，dsh-dot.json 里 dot.trunk 改回 "old" 再重启就回去）` };
     },
   }), 'dsh-dot/trunk: /dot command'));
 
   probe.note('hands.subagents', typeof ctx.get('subagents')?.startActivation === 'function');
   probe.write();
   logger.info(`dot ready — new trunk — ${buildText()} — her folder ${herDir}${sessionId ? `, conversation ${sessionId}` : ''}`);
-  return { parts, probe, status, systemNow, refusal, hands, chance: clock.chance, deliver, session: () => sessionId, replyTo: () => replyTo };
+  return { parts, probe, status, systemNow, refusal, hands, deliver, session: () => sessionId, replyTo: () => replyTo };
 }
