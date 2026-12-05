@@ -75,7 +75,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test test/*.test.js",
+    "test": "node --test --test-concurrency=1 test/*.test.js",
     "prompts": "node scripts/prompts.mjs",
     "pack": "node scripts/pack.mjs"
   },
