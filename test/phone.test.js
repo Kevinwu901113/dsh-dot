@@ -1,11 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { apply, resolveDownloads, avdConfig, hostTarget, blankPng, screencapRetry, decodePng, encodePng, zoomPng, typedText, typesText } from '../src/phone/phone.js';
 import { deflateSync } from 'node:zlib';
+import { registerKeeper } from '../src/pictures.js';
+import { keepPictureIn } from '../src/computer/vm.js';
+import { imageSource } from '../src/qq/qq.js';
 
 const REPO_XML = `
 <remotePackage path="emulator"><revision><major>37</major><minor>3</minor><micro>5</micro></revision><channelRef ref="channel-2"/>
@@ -568,12 +571,23 @@ test('phone tools through mobilecli and adb: the screen read by `dump ui` and th
   assert.equal(await text('phone_look', {}), '微信（com.tencent.mm）\n[1] 输入框「」(450,2250) ←光标\n[2] 按钮「发送」(980,2250)');
   assert.ok(h.execs.some((e) => e[0].includes('mobilecli') && e.join(' ').endsWith('dump ui --device dot')), 'mobilecli names her phone by its AVD');
   assert.equal(await lands('phone_tap', { target: 2 }), '在 微信（com.tencent.mm） 里点 [2] 按钮「发送」(980,2250)');
-  assert.match(await text('phone_tap', { target: 2 }), /^微信（com\.tencent\.mm） 点了 \[2\] 按钮「发送」\(980,2250\)\n屏幕没有变化。/);
+  assert.match(await text('phone_tap', { target: 2 }), /^微信（com\.tencent\.mm） 点了 \[2\] 按钮「发送」\(980,2250\)\n屏幕上读得出的字和上次一样/);
   assert.ok(h.execs.some((e) => e.join(' ').endsWith('io tap 980,2250 --device dot')));
   await tool('phone_key').execute({ key: 'back' });
   assert.ok(h.execs.some((e) => e.join(' ').endsWith('io button BACK --device dot')));
-  // a picture: through the attachment store, or said that it cannot go
-  assert.match(await text('phone_look', { image: true }), /整屏的截图在下面。\n（图传不过去：没有附件仓库）$/);
+  // a picture: through the attachment store, or said that it cannot go; kept as a file where pictures are kept, or said that it was not
+  assert.match(await text('phone_look', { image: true }), /整屏的截图在下面。\n（图传不过去：没有附件仓库）\n截图没存成文件：没有她的电脑可存$/);
+  // her computer keeps it (computer/vm.js; a backend whose exec runs here, into a folder of this test): the file is there
+  // when the result comes back, and its path is one her send takes as a picture in her computer
+  const dir = mkdtempSync(join(tmpdir(), 'dot-pictures-'));
+  const unkeep = registerKeeper((pic) => keepPictureIn({ backend: { execArgv: ({ argv }) => argv }, user: 'gem' }, pic, { dir, keep: 2 }));
+  const kept = /截图存在 (\S+)$/.exec(await text('phone_look', { image: true }))?.[1];
+  assert.ok(kept?.startsWith(`${dir}/phone-screen-`) && kept.endsWith('.jpg'), kept);
+  assert.ok(readFileSync(kept).length > 0, 'the file is there, whole, when the result returns');
+  assert.deepEqual(imageSource(kept), { kind: 'computer', ref: kept });
+  for (let i = 0; i < 2; i++) await text('phone_look', { image: true });
+  assert.equal(readdirSync(dir).length, 2, 'only the newest are kept');
+  unkeep();
   const saved = [], get0 = h.ctx.get;
   h.ctx.get = (n) => (n === 'attachments' ? { saveImages: async (inputs) => { saved.push(...inputs); return inputs.map(() => ({ id: 'att-1', mediaType: 'image/jpeg' })); } } : get0(n));
   const v = await tool('phone_look').execute({ image: true });

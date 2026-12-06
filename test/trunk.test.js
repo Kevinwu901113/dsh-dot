@@ -15,7 +15,7 @@ import { newTrunk } from '../src/settings.js';
 import { applyTrunk, TRUNK_PRESET, TRUNK_SECTION, PROBE_FILE } from '../src/trunk/index.js';
 import { NOT_HERS } from '../src/trunk/hands.js';
 import { createPhoneTools } from '../src/phone/tools.js';
-import { registerLands } from '../src/lands.js';
+import { registerLands, hasLands, lands } from '../src/lands.js';
 import { PHONE_TOOLS, COMPUTER_TOOLS } from '../src/tool-prefixes.js';
 import { classify as compatClassify } from '../src/compat/qq-bridge.js';
 import { createChannel, placeKey } from '../src/trunk/channel.js';
@@ -571,6 +571,51 @@ test('trunk hands: a hand is a subagent of her conversation — no place, no one
   h.stop();
 });
 
+test('trunk hands: a hand is told no working directory — whatever runtime context names her folder (where its shell does not run) is shadowed on the hand with nothing, required as the host\'s is; the rest it is told as it is', async () => {
+  const h = host();
+  bootNew(h);
+  h.qq.emit(msg({ text: '在吗' }));
+  await new Promise((r) => setTimeout(r, 40));
+  const kid = asChild(child('c1')), dir = kid.session.header.cwd;
+  kid.ctx.systemPrompt.contexts = [];
+  kid.ctx.systemPrompt.context = function (c) { this.contexts.push(c); return () => {}; };
+  kid.ctx.systemPrompt.getContextOrder = (n) => ({ WORKING_DIRECTORY: 100 })[n];
+  await h.emit('agent/created', { agent: kid });
+  const assemble = kid.ctx.handlers['system-prompt/assemble'][0];
+  // the host's contexts as a hand's first step assembles them (the directory is required: suppressing would keep it)
+  const told = { sections: [], contexts: [{ name: 'working-directory', text: `Current working directory: "${dir}"` }, { name: 'time-context', text: 'Current time: 2026-12-06 14:00 (Asia/Shanghai)' }, { name: 'subagent:delegation', text: 'You are a delegated subagent' }] };
+  const r = await assemble({}, {}, async () => told);
+  assert.deepEqual(r.contexts.map((c) => c.text), ['Current time: 2026-12-06 14:00 (Asia/Shanghai)', 'You are a delegated subagent'], 'what a hand is told: no directory');
+  assert.deepEqual(kid.ctx.systemPrompt.contexts, [{ name: 'working-directory', order: 100, required: true, interpolate: false, text: '' }], 'shadowed on the hand by name, so the host\'s refresh finds nothing to say either');
+  // the next steps: the shadow is what the host resolves; nothing more to do
+  const next = { sections: [], contexts: [{ name: 'working-directory', text: '' }, told.contexts[1]] };
+  assert.equal(await assemble({}, {}, async () => next), next);
+  assert.equal(kid.ctx.systemPrompt.contexts.length, 1);
+  // her own conversation is not touched: her folder is where her files are
+  assert.equal(her(h).ctx.handlers['system-prompt/assemble'].length, 1);
+  await h.cmd().handler({ rawInput: 'trunk probe' });
+  assert.deepEqual(JSON.parse(readFileSync(join(h.dsh, PROBE_FILE), 'utf8')).hands.unsaid, ['working-directory']);
+  h.stop();
+});
+
+test('trunk: her own tools say what their calls land on — a send where it goes, the rest nothing — so the valve audits none of them as unlanded; gone when the trunk is', async () => {
+  const h = host();
+  bootNew(h);
+  h.qq.emit(msg({ text: '在吗' }));
+  await new Promise((r) => setTimeout(r, 40));
+  const pre = h.handlers['tools/pre-execute'][0];
+  const mine = ['send', 'hand', 'interrupt_agent', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'read', 'write', 'edit'];
+  assert.ok(mine.every(hasLands));
+  assert.equal(await lands('send', { bubbles: ['在'] }), `发 QQ 消息到 user:${HIM}`, 'without to: where the last message came from');
+  assert.equal(await lands('send', { to: 'group:555', bubbles: ['在'] }), '发 QQ 消息到 group:555');
+  assert.equal(await lands('send', { to: 'owner', bubbles: ['在'] }), `发 QQ 消息到 user:${HIM}`);
+  assert.equal(await lands('hand', { prompt: '去支付宝转账' }), null);
+  for (const name of mine) await pre({ name, input: {}, agent: her(h) }, async () => 'next');
+  assert.deepEqual(h.audit.filter((x) => x.event === 'trunk-gate-unlanded'), []);
+  h.stop();
+  assert.ok(!mine.some(hasLands));
+});
+
 test('trunk valve: one rule, money, before every call of hers and of her hands — a link in the input or the line; money apps and button words only in where the call lands; reads and waits land nowhere', async () => {
   const { createBrowserTools } = await import('../src/computer/browser.js');
   const { apply: applyWeb } = await import('../src/web/web.js');
@@ -625,8 +670,8 @@ test('trunk valve: one rule, money, before every call of hers and of her hands �
   // a lands function that throws: audited, and the call goes on
   assert.equal(await call('boom', { url: 'alipays://x' }), 'next');
   assert.ok(h.audit.some((x) => x.event === 'trunk-gate-error' && x.tool === 'boom' && /lands broke/.test(x.why)));
-  // her own calls meet the same valve: a send that carries a money link
-  assert.match(await call('send', { bubbles: ['点这个 alipays://platformapi/startapp?appId=1'] }, her(h)), /^这一步不做：打开一个付款的链接/);
+  // her own calls meet the same valve: a send that carries a money link, said by where it goes
+  assert.match(await call('send', { bubbles: ['点这个 alipays://platformapi/startapp?appId=1'] }, her(h)), new RegExp(`^这一步不做：发 QQ 消息到 user:${HIM}。`));
   assert.equal(await call('send', { bubbles: ['帮我转账给他'] }, her(h)), 'next', 'words she says are not where anything lands');
   // not hers: another tree's subagent, a plain session
   for (const agent of [asChild(child('z1'), 'someone-else'), makeAgent('x1', '/elsewhere')]) assert.equal(await call('phone_open', { link: 'alipays://x' }, agent), 'next');

@@ -37,6 +37,7 @@ import { createProbe, textOf } from './probe.js';
 import { createChannel, placeKey, sendTool, typedEvent } from './channel.js';
 import { handNote, handsUsage, settledEvent, HAND_TOOL, NOT_HERS, STOP_TOOL } from './hands.js';
 import { createValve } from './gate.js';
+import { registerLands } from '../lands.js';
 import { clockUsage, createChance, scheduleEvent, scheduleRefusal, SCHEDULE_TOOLS } from './clock.js';
 import { askTool, askUsage } from './ask.js';
 import { pathRefusal, FILE_TOOLS } from './files.js';
@@ -221,6 +222,14 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const send = sendTool(channel, said), memoryTools = box('tools')?.tools ?? []; // her memory: its tools
   const tools = [send, ...(ask ? [ask] : []), ...memoryTools];
   const allowed = new Set([send.name, HAND_TOOL, STOP_TOOL, ...SCHEDULE_TOOLS, ...(ask ? [ask.name] : []), ...FILE_TOOLS, ...memoryTools.map((t) => t.name)]);
+  // What her calls land on, for the valve (src/lands.js): a send, where it goes (where a send without `to` goes, as
+  // channel.js resolves it); the rest of hers land nowhere a line could say — handing over, stopping a hand, her
+  // reminders, asking, her memory, the files in her folder. So the valve's unlanded audit means a tool nobody vouched for.
+  const sendLands = async (a) => { const to = String(a.to ?? '').trim() || replyTo; return to ? prompt('dot.trunk.send.lands', { to: placeKey(to, qq()?.owner) || to }) : null; };
+  ctx.effect(() => {
+    const offs = [registerLands(send.name, sendLands), ...[...allowed].filter((n) => n !== send.name).map((n) => registerLands(n, async () => null))];
+    return () => { for (const f of offs) f(); };
+  }, 'dsh-dot/trunk: what her calls land on');
   /** Why her agent may not run this call ('' when it may). */
   const refusal = (exec) => {
     const tool = String(exec?.name ?? ''), input = argsOf(exec);
@@ -301,6 +310,25 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     audit('trunk-agent-ready', { session: agent.session?.id, tools: [...allowed] });
   }
 
+  // A hand inherits her conversation's folder (on his machine), and the host's runtime context names it as the hand's
+  // working directory — required context, which suppressRuntimeContext keeps. A hand has no tool that works there: its
+  // shell runs in her computer, where that folder is not. So each runtime context whose text names the folder is
+  // shadowed on the hand, by name, with nothing: the hand is told no directory rather than a false one.
+  function unsayFolder(agent, dir) {
+    const sp = agent.ctx?.systemPrompt, unsaid = new Set();
+    if (!dir || typeof agent.ctx?.on !== 'function' || typeof sp?.context !== 'function') return;
+    agent.ctx.on('system-prompt/assemble', async (asm, c, next) => {
+      const r = await next();
+      const named = (r?.contexts ?? []).filter((x) => String(x?.text ?? '').includes(dir) && !unsaid.has(x.name));
+      if (!named.length) return r;
+      for (const x of named) {
+        unsaid.add(x.name);
+        try { sp.context({ name: x.name, order: sp.getContextOrder?.('WORKING_DIRECTORY') ?? 100, required: true, interpolate: false, text: '' }); } catch (err) { audit('trunk-hand-context', { session: agent.id, context: x.name, why: head(err?.message, 200) }); }
+      }
+      probe.note('hands.unsaid', [...unsaid]);
+      return { ...r, contexts: r.contexts.filter((x) => !unsaid.has(x.name)) };
+    });
+  }
   ctx.on('agent/created', ({ agent } = {}) => {
     const h = agent?.session?.header;
     if (isHand(h)) {
@@ -308,6 +336,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       probe.note('hands.created', { n: hands.size, agentPreset: h.agentPreset ?? null, origin: h.origin ?? null, parentSession: h.parentSession ?? null, cwd: h.cwd ?? null });
       // What a hand starts with: its note, and what her memory has for it.
       try { agent.ctx?.systemPrompt?.section?.({ name: 'dot-trunk:hand', order: 5, interpolate: false, text: () => systemFrom(ordered([handNote(), ...(box('blocks', 'hand') ?? [])])) }); } catch { /* the hand goes without */ }
+      unsayFolder(agent, h.cwd);
       box('moment', 'hand', { id: agent.id, live: true }); // her memory: a hand came
       audit('trunk-hand-started', { session: agent.id });
     } else if (hers(agent)) setup(agent, making > 0 ? 'start' : 'resume');

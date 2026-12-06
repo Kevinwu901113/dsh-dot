@@ -83,7 +83,7 @@ test('browser tools: the page as text — address and title, then the elements o
   assert.doesNotMatch(r.text, /hunter2/);
   // browser_look: the whole page in document order, words and elements; rows as one line
   const look = lines(await f.run('browser_look', {}));
-  assert.deepEqual(look.slice(0, 5), ['页面：https://shop.example.com/item/1 —「猫抓板」', '页面没有变化。', '# 猫抓板', '瓦楞纸，耐抓。', '[e4] 搜索框「搜索」 （空，提示「搜商品」）']);
+  assert.deepEqual(look.slice(0, 5), ['页面：https://shop.example.com/item/1 —「猫抓板」', '页面上读得出的字和上次一样（图片和滚到哪里不在其中；要看用 browser_look 带 image）。', '# 猫抓板', '瓦楞纸，耐抓。', '[e4] 搜索框「搜索」 （空，提示「搜商品」）']);
   assert.ok(look.includes('价格 | 25 元'));
 });
 

@@ -6,8 +6,9 @@
 // watched (and operated by hand) on dsh's own pages; state (apps, logins) lives in the AVD's data partition and survives dsh restarts.
 import { PHONE_TOOLS, PHONE_TYPE_TOOL } from '../tool-prefixes.js';
 import { KEYBOARD, createTyping, dumpUi, itemsFromElements } from './typing.js';
-import { createPhoneTools, toolDefs } from './tools.js';
+import { createPhoneTools, toolDefs, said as phoneSaid } from './tools.js';
 import { registerLands } from '../lands.js';
+import { picture } from '../pictures.js';
 import { spawn, execFile } from 'node:child_process';
 import { chmodSync, closeSync, readdirSync, createWriteStream, existsSync, openSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
 import { platform, arch as osArch } from 'node:os';
@@ -969,7 +970,8 @@ export function apply(ctx, config = {}, deps = {}) {
     }), 'dsh-dot/phone: account tool');
   });
 
-  // The seven tools (tools.js). A picture goes through the attachment store, like any tool's; without one it is said.
+  // The seven tools (tools.js). A picture goes through the attachment store, like any tool's, and is kept as a file
+  // where pictures are kept (src/pictures.js: her computer), the path said.
   ctx.inject(['tools'], (scope) => {
     for (const def of toolDefs()) {
       scope.effect(() => scope.tools.register({
@@ -977,13 +979,9 @@ export function apply(ctx, config = {}, deps = {}) {
         output: { schema: { type: 'object', properties: { text: { type: 'string' } }, additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: String(v?.text ?? '') }, ...(v?.image ? [{ type: 'image', attachment: v.image }] : [])] },
         async execute(args) {
           const r = await tools.run(def.name, args);
-          let image;
-          if (r.image) {
-            const store = ctx.get?.('attachments');
-            if (typeof store?.saveImages === 'function') { try { [image] = await store.saveImages([{ data: new Uint8Array(r.image.data), mediaType: r.image.mediaType, name: r.image.name }]); } catch (err) { logger.warn(`phone picture: ${err.message}`); } }
-          }
-          audit({ kind: 'phone-tool', tool: def.name, error: Boolean(r.error), lines: String(r.text ?? '').split('\n').length, ...(r.image ? { image: Boolean(image) } : {}) });
-          return { text: r.image && !image ? `${r.text}\n（图传不过去：没有附件仓库）` : r.text, ...(r.error ? { error: true } : {}), ...(image ? { image } : {}) };
+          const p = r.image ? await picture(r.image, { store: ctx.get?.('attachments'), said: phoneSaid, warn: (m) => logger.warn(`phone picture: ${m}`) }) : null;
+          audit({ kind: 'phone-tool', tool: def.name, error: Boolean(r.error), lines: String(r.text ?? '').split('\n').length, ...(p ? { image: Boolean(p.image) } : {}) });
+          return { text: p ? `${r.text}\n${p.line}` : r.text, ...(r.error ? { error: true } : {}), ...(p?.image ? { image: p.image } : {}) };
         },
       }), `dsh-dot/phone: ${def.name}`);
     }

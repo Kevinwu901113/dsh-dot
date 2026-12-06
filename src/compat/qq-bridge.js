@@ -35,6 +35,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'n
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { sectionOf, dshHome } from '../settings.js';
+import { hasLands } from '../lands.js';
 import { DOT_TOOLS, DOT_TOOL_PREFIXES, isPhoneTool, isComputerTool, HER_TOOLS, HANDS_ASK_TOOL, HANDS_DONE_TOOL, HANDS_HOST_TOOLS, HANDS_COMPUTER_HOST_TOOLS, HANDS_WEB_TOOLS, HANDS_WAIT_TOOL } from '../tool-prefixes.js';
 
 export const name = 'dsh-dot/compat';
@@ -187,9 +188,11 @@ export function hiddenFor(owner, names, { ownerDevices = true, hideBridgeTools =
     // Her conversation, lean: only what is hers (HER_TOOLS) and her QQ's own actions — whatever else is registered, now or later.
     if (owner === 'dot-lean') { if (!HER_TOOLS.includes(n) && !DOT_TOOL_PREFIXES.some((p) => n.startsWith(p))) out.push(n); continue; }
     if (owner === 'dot') { if ((hideBridgeTools && isBridgeTool(n)) || isDeviceTool(n) || n === 'bash' || n === HANDS_ASK_TOOL || n === HANDS_DONE_TOOL || n === HANDS_WAIT_TOOL || n === 'qq_send') out.push(n); continue; }
-    // A hand of the new trunk (a subagent of her conversation): every tool package installed — her devices and what its
-    // preset carries — and nothing that is hers alone (memory, QQ, handing off) or the bridge's.
-    if (owner === 'hand') { if (isDotTool(n) || isBridgeTool(n)) out.push(n); continue; }
+    // A hand of the new trunk (a subagent of her conversation): only a tool some package has said what its calls land on
+    // (src/lands.js) — her devices', and the host's rows of its preset as their packages register them — and of those
+    // nothing that is hers alone (memory, QQ, handing off) or the bridge's. Whatever else the host or another plugin
+    // offers everyone is not a hand's.
+    if (owner === 'hand') { if (!hasLands(n) || isDotTool(n) || isBridgeTool(n)) out.push(n); continue; }
     // Her hands: her devices and her accounts, nothing else of hers (no memory, no QQ, no handing off) and no bridge tools.
     // Her hands: her devices, her accounts, asking her, and the few host tools that are doing (HANDS_HOST_TOOLS) —
     // nothing else, whatever is registered now or later (no memory, no QQ, no subagents, no schedules, no bridge tools).

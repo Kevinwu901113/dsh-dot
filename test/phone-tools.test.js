@@ -69,8 +69,8 @@ test('phone tools: a tap by number, by text or at [x,y] presses the element\'s c
   await f.run('phone_tap', { target: '发送' });
   assert.deepEqual(f.calls.at(-1), ['tap', 980, 2250]);
   assert.equal(lines(await f.run('phone_tap', { target: '6' }))[0], '微信（com.tencent.mm） 点了 [6] 按钮「发送」(980,2250)', 'a number written as text is a number');
-  // nothing changed: said plainly
-  assert.equal(lines(await f.run('phone_tap', { target: '发送' }))[1], '屏幕没有变化。');
+  // nothing changed that can be read: said as exactly that — the words, not the pixels (a picture or a page may have moved)
+  assert.equal(lines(await f.run('phone_tap', { target: '发送' }))[1], '屏幕上读得出的字和上次一样（图片、网页里的字读不出来，可能动了；要看用 phone_look 带 image）。');
   // at a point: what is there is named; hold and twice
   assert.equal(lines(await f.run('phone_tap', { target: [990, 2260], hold: 2 }))[0], '微信（com.tencent.mm） 按住 (990,2260)，那里是 [6] 按钮「发送」(980,2250) 2 秒');
   assert.deepEqual(f.calls.at(-1), ['longPress', 990, 2260, 2000]);
@@ -131,10 +131,10 @@ test('phone tools: swipe goes by the content (down: what is below — the finger
   await f.run('phone_look', {});
   const u = await f.run('phone_swipe', { direction: 'down', until: '目标', distance: 'long' });
   assert.equal(lines(u)[0], '微信（com.tencent.mm） 往下翻了 2 次，看到了「目标」');
-  // not there: stops when the screen no longer moves
+  // not there: stops when the words on the screen no longer change — the end, or a picture or a page it cannot read
   const end = await f.run('phone_swipe', { direction: 'down', until: '没有的' });
   assert.equal(end.error, true);
-  assert.match(lines(end)[0], /往下翻到头了（翻了 1 次屏幕不再变），没有「没有的」。$/);
+  assert.match(lines(end)[0], /往下翻了 1 次，最后一次读得出的字没变（可能到头了，也可能这里是图片或网页、字读不出来），没看到「没有的」。$/);
   // a list that never ends: bounded
   const inf = fake({ screens: { a: [{ words: 'a', x: 1, y: 500 }], b: [{ words: 'b', x: 1, y: 500 }] }, at: 'a', on: { swipe: () => (inf.state.at === 'a' ? 'b' : 'a') } });
   assert.match(lines(await inf.run('phone_swipe', { direction: 'up', until: 'z' }))[0], new RegExp(`往上翻了 ${UNTIL_MAX} 次，还没看到「z」`));

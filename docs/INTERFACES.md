@@ -14,7 +14,8 @@
 | `src/trunk/ask.js` | 问老师（`dot.ask` 设了才有） |
 | `src/trunk/files.js` | 她的文件夹：读写改的路径范围 |
 | `src/trunk/gate.js` | 阀门：她和手的每一次调用之前，只有一条规矩，不花钱；不认识任何工具、设备、地方，只看输入和「落在哪」 |
-| `src/lands.js` | 「落在哪」的登记处：工具包按工具名登记一个函数，说这一次调用落在哪里（一行字；只看、只等的给空） |
+| `src/lands.js` | 「落在哪」的登记处：工具包按工具名登记一个函数，说这一次调用落在哪里（一行字；只看、只等的给空）。手只拿得到在这里登记过的工具 |
+| `src/pictures.js` | 图存在哪：看的工具做出的图存成文件的地方（她的电脑登记），结果里说路径 |
 | `src/trunk/probe.js` | 探针：宿主实际做了什么 |
 | `src/memory-box/` | 记忆盒子（协议的另一边） |
 
@@ -119,7 +120,11 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 
 记忆的块只在她的会话打开、恢复、压缩之后由盒子重读（协议 C4）；宿主对中途变化的系统提示是追加一份，不是替换。
 
-手就是她会话的子代理（会话头 `origin: subagent`，`parentSession` 是她的会话），没有地方、没有设备、同时几只都行。预设 `dot-hands` 带着装了的每个工具包：宿主的命令行（跑在她的电脑里）、任务、读文件和图（不注册 `write` / `edit`）、查资料；她的手机（`phone_*`）和电脑浏览器（`browser_*`）是插件的全局工具，兼容层只对手和她以外的会话藏起来。加减一个设备只改这个预设的行（或插件的组件），不动主干。手的会话开头有一段 `dot-trunk:hand`：手的说明（`dot.trunk.hand.note`，us，300 字），加上记忆对手给的块（`blocks('hand')`，自带的盒子不给）。手拿不到她的工具和她的系统提示。
+手就是她会话的子代理（会话头 `origin: subagent`，`parentSession` 是她的会话），没有地方、没有设备、同时几只都行。**一个工具到得了手里，只有一个条件：有工具包在 `src/lands.js` 登记过它的调用落在哪**（登记一个返回空的函数也算：「这个工具只看」）。别的——宿主和别的插件给所有会话的全局工具——对手藏起来，叫了也拒（兼容层）；工具包卸了，它登记的跟着走，工具也就不给手了。所以：加一个设备 = 它的工具包登记它的工具；给手加一个宿主工具 = 预设 `dot-hands` 加一行 + 一处登记。现在手拿到的：宿主的 `bash`、`job_output`、`job_list`、`job_kill`（电脑的包登记，命令行跑在她的电脑里）、`web_search`、`web_fetch`（查资料的包登记），她的手机 `phone_*`（手机的包）和电脑浏览器 `browser_*`（电脑的包）；她自己的（记忆、QQ、交事）和 qq-bridge 的不给。手的会话开头有一段 `dot-trunk:hand`：手的说明（`dot.trunk.hand.note`，us，300 字），加上记忆对手给的块（`blocks('hand')`，自带的盒子不给）。手拿不到她的工具和她的系统提示。
+
+手继承她会话的文件夹（他电脑上的 `<home>/her`），宿主的运行时上下文把它当工作目录告诉手（这是必须的上下文，`suppressRuntimeContext` 也留着它）；可手的命令行在她的电脑里跑，那里没有这个文件夹。所以手的会话上，凡是写着这个文件夹的运行时上下文，都按名字用一条空的盖掉：手不被告诉工作目录，而不是被告诉一个错的。盖掉了哪几条记在探针 `hands.unsaid`。
+
+看的工具做出图（`phone_look` 的 `image` / `zoom`、`browser_look` 的 `image`），除了经附件仓库给模型看，还存成她电脑里的文件（`/home/gem/screenshots/`，只留最新的 30 张），结果里一句「截图存在 <路径>」，返回时文件已经在了。这个路径她 `send` 的 `images` 认（QQ 的后端在她电脑里读它），手的命令行也看得到。存不成时照实说为什么。
 
 ## 4. 拦
 
@@ -140,9 +145,10 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 | `browser_act`（除了 wait） | `在 pay.example.com「收银台」 点 [e9] 按钮「立即支付」`；打字只说往哪个框打 |
 | `browser_open` | `打开 https://www.binance.com/`；换标签页、刷新带页面；后退、前进不带页面 |
 | `bash` | `运行命令（在 /home/gem）：ls` |
-| `phone_look`、`phone_wait`、`browser_look`、`browser_act` wait、`web_search`、`web_fetch`、`read`、`read_image`、`job_output`、`job_list` | 空（只看、只等，不落在哪里） |
+| `send`（她的） | `发 QQ 消息到 user:987654321`（不写 `to` 时是她这时的去处） |
+| `phone_look`、`phone_wait`、`browser_look`、`browser_act` wait、`web_search`、`web_fetch`、`job_output`、`job_list`、`job_kill`；她的 `hand`、`interrupt_agent`、`schedule_*`、`ask`、`read`、`write`、`edit`、记忆的工具 | 空（只看、只等，或者没有一个「哪里」可说） |
 
-工具没登记的，只看输入里的链接，每个工具名记一次审计（`trunk-gate-unlanded`）。「落在哪」的函数或阀门自己出错：记审计（`trunk-gate-error`），放行（暂定，等他定）。拒绝的话是 `dot.trunk.gate.money`，`what` 是那一行（没有时是「打开一个付款的链接」）；拒了记审计（`trunk-gate`），探针里记次数（`valve`）。拒绝时这一步不做，理由给她或手。阀门放行的调用打上 `dotGated`，电脑的闸（`src/computer/gate.js`）就不再问。
+工具没登记的，只看输入里的链接，每个工具名记一次审计（`trunk-gate-unlanded`）：这条审计的意思就是「没人担保的工具」——手的工具都登记了，她的也是。「落在哪」的函数或阀门自己出错：记审计（`trunk-gate-error`），放行（暂定，等他定）。拒绝的话是 `dot.trunk.gate.money`，`what` 是那一行（没有时是「打开一个付款的链接」）；拒了记审计（`trunk-gate`），探针里记次数（`valve`）。拒绝时这一步不做，理由给她或手。阀门放行的调用打上 `dotGated`，电脑的闸（`src/computer/gate.js`）就不再问。
 
 ### 4.2 她的调用（她会话上的 guard）
 
@@ -168,7 +174,7 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 - `/dot` 或 `/dot status`：会话、预设、工具、系统提示各块字数、QQ 与等着送进去的、主动机会、记忆盒子的 `status()`、降级、探针文件。
 - `/dot trunk probe`：写并显示探针（`<dsh home>/dsh-dot-trunk-probe.json`）。
 - `/dot trunk chance`：见 §5。
-- `dshDotTrunk` 服务（兼容层用）：`home`、`session()`、`hers(id, cwd)`、`isHand(id, cwd, header)`。兼容层把手归为 `hand`：藏起她自己的工具和 qq-bridge 的，别的都给。
+- `dshDotTrunk` 服务（兼容层用）：`home`、`session()`、`hers(id, cwd)`、`isHand(id, cwd, header)`。兼容层把手归为 `hand`：只给在 `src/lands.js` 登记过的工具，其中她自己的和 qq-bridge 的也不给（§3）。
 
 ## 7. 主干在哪几处调记忆
 
@@ -205,6 +211,8 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 | 技能清单以 `skill-catalog` 消息进会话；默认会带上他自己的和宿主自带的技能 | 实测 12-05 |
 | 手的会话里「问他」档固定被拒，错误文字是不带原因的英文 | 源码；实测 12-04 |
 | 宿主各段文字（提醒、通知、压缩前言）写死，无模板 | 源码 |
+| 工作目录是必须的运行时上下文，`suppressRuntimeContext` 只去掉可选的；同名的上下文登记在一个会话上就盖过全局的 | dsh-persona README、dsh-system-prompt 源码；手上的效果未在真机看过 |
+| 她 `send` 的图是路径时，QQ 的后端（NapCat / SnowLuma，都在她的电脑里）按 `file://<路径>` 自己去读：路径要在她的电脑里 | 源码（qq.js imageSegment） |
 
 ## 9. 还没做
 

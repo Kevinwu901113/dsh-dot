@@ -7,9 +7,11 @@
 import { readJson, writeJson } from '../fsstore.js';
 import { COMPUTER_TOOLS } from '../tool-prefixes.js';
 import { registerLands } from '../lands.js';
+import { picture, registerKeeper } from '../pictures.js';
 import { createBrowserTools, toolDefs, said } from './browser.js';
 import { createCdpBrowser, cdpEndpoint } from './browser-cdp.js';
 import http from 'node:http';
+import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, relative, resolve, isAbsolute, sep } from 'node:path';
@@ -63,6 +65,31 @@ const PROFILE_DIR = '/home/gem/.config/browser';
 /** What a call of the shell lands on (src/lands.js): its command, and the folder it runs in when one is named. */
 export const bashLands = (a = {}) => (typeof a.command === 'string' ? said(a.workdir ? 'lands.bash.in' : 'lands.bash', { command: a.command, workdir: String(a.workdir ?? '') }) : null);
 
+/** Where the pictures her look tools make are kept (src/pictures.js), in her computer, and how many of them. */
+export const PICTURES = '/home/gem/screenshots', PICTURES_KEPT = 30;
+// Written whole before it gets its name (so a file there is never half a picture), then all but the newest `keep` go.
+let lastStamp = { at: '', n: 0 };
+const KEEP_SCRIPT = 'set -e; mkdir -p "$1"; cat > "$1/.$2"; mv "$1/.$2" "$1/$2"; ls -1t "$1" | tail -n +$(($3 + 1)) | while IFS= read -r f; do rm -f -- "$1/$f"; done';
+/**
+ * Keep one picture as a file in her computer, the bytes through the exec's stdin: there her QQ backend reads a path she
+ * sends and her hands' shell runs. → the path, once the file is there.
+ */
+export function keepPictureIn({ backend, user }, { data, mediaType, name }, { dir = PICTURES, keep = PICTURES_KEPT, now = new Date() } = {}) {
+  const p = (n, w = 2) => String(n).padStart(w, '0');
+  let stamp = `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}-${p(now.getMilliseconds(), 3)}`;
+  stamp = stamp === lastStamp.at ? `${stamp}-${++lastStamp.n}` : ((lastStamp = { at: stamp, n: 0 }), stamp); // two in one millisecond are two files
+  const file = `${String(name || 'picture').replace(/[^\w-]/g, '')}-${stamp}.${/jpe?g/.test(String(mediaType)) ? 'jpg' : 'png'}`;
+  const [bin, ...args] = backend.execArgv({ user, cwd: '/home/gem', argv: ['/bin/sh', '-c', KEEP_SCRIPT, 'dot-picture', dir, file, String(keep)] });
+  return new Promise((ok, fail) => {
+    const child = spawn(bin, args, { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
+    let err = '';
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', fail);
+    child.on('close', (code) => (code === 0 ? ok(`${dir}/${file}`) : fail(new Error(err.trim() || `exit ${code}`))));
+    child.stdin.on('error', () => {}); // a child that died early says so on close
+    child.stdin.end(Buffer.from(data));
+  });
+}
 
 /** Optional user settings file: $DSH_HOME/dsh-computer.json (handy for the desktop app, which has no shell env). */
 export function readSettingsFile() {
@@ -359,12 +386,17 @@ export function apply(ctx, config = {}, deps = {}) {
   ctx.effect?.(() => {
     const offs = COMPUTER_TOOLS.map((n) => registerLands(n, (input) => tools.lands(n, input)));
     offs.push(registerLands('bash', async (a) => bashLands(a)));
-    // What comes with the shell in the hands' preset and only reads or waits: its jobs' output and list, reading a file
-    // or a picture. They land nowhere.
-    for (const n of ['job_output', 'job_list', 'read', 'read_image']) offs.push(registerLands(n, async () => null));
+    // What comes with the shell in the hands' preset and only reads or waits or stops: its jobs. They land nowhere.
+    for (const n of ['job_output', 'job_list', 'job_kill']) offs.push(registerLands(n, async () => null));
     return () => { for (const f of offs) f(); };
   }, 'dsh-dot/computer: what its calls land on');
-  // The three tools. A picture goes through the attachment store, like any tool's; without one it is said.
+  // Where the pictures her look tools make are kept (src/pictures.js): in her computer, the newest PICTURES_KEPT.
+  ctx.effect?.(() => registerKeeper((pic) => {
+    if (off) throw new Error('电脑关着');
+    if (!computer.isReady) throw new Error(`电脑还没好（${computer.stage ?? (computer.error ? 'error' : 'starting')}）`);
+    return keepPictureIn(computer, pic);
+  }), 'dsh-dot/computer: where pictures are kept');
+  // The three tools. A picture goes through the attachment store, like any tool's, and is kept as a file in her computer.
   ctx.inject?.(['tools'], (scope) => {
     for (const def of toolDefs()) {
       scope.effect(() => scope.tools.register({
@@ -372,13 +404,9 @@ export function apply(ctx, config = {}, deps = {}) {
         output: { schema: { type: 'object', properties: { text: { type: 'string' } }, additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: String(v?.text ?? '') }, ...(v?.image ? [{ type: 'image', attachment: v.image }] : [])] },
         async execute(args) {
           const r = await tools.run(def.name, args);
-          let image;
-          if (r.image) {
-            const store = ctx.get?.('attachments');
-            if (typeof store?.saveImages === 'function') { try { [image] = await store.saveImages([{ data: new Uint8Array(r.image.data), mediaType: r.image.mediaType, name: r.image.name }]); } catch (err) { logger.warn(`browser picture: ${err.message}`); } }
-          }
-          computer.audit({ kind: 'browser-tool', tool: def.name, error: Boolean(r.error), lines: String(r.text ?? '').split('\n').length, ...(r.image ? { image: Boolean(image) } : {}) });
-          return { text: r.image && !image ? `${r.text}\n（图传不过去：没有附件仓库）` : r.text, ...(r.error ? { error: true } : {}), ...(image ? { image } : {}) };
+          const p = r.image ? await picture(r.image, { store: ctx.get?.('attachments'), said, warn: (m) => logger.warn(`browser picture: ${m}`) }) : null;
+          computer.audit({ kind: 'browser-tool', tool: def.name, error: Boolean(r.error), lines: String(r.text ?? '').split('\n').length, ...(p ? { image: Boolean(p.image) } : {}) });
+          return { text: p ? `${r.text}\n${p.line}` : r.text, ...(r.error ? { error: true } : {}), ...(p?.image ? { image: p.image } : {}) };
         },
       }), `dsh-dot/computer: ${def.name}`);
     }

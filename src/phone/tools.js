@@ -28,7 +28,7 @@ const DISTANCE = { short: 0.25, half: 0.5, long: 0.75 };
 const DIRECTIONS = ['up', 'down', 'left', 'right'];
 const squash = (s) => String(s ?? '').replace(/\s+/g, '').toLowerCase();
 /** One line of phone.said (key=text), filled. */
-const said = (key, vars = {}) => { const t = table('phone.said')[key]; return t === undefined ? key : fill(t, vars, 'phone.said'); };
+export const said = (key, vars = {}) => { const t = table('phone.said')[key]; return t === undefined ? key : fill(t, vars, 'phone.said'); };
 
 /** The kind word of an element (phone.kinds): by the class its reader names, else 字 for words, 框 for none. */
 export function kindOf(it) {

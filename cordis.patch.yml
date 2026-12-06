@@ -145,12 +145,14 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
-    # Her hands' one preset: every tool package installed, and nothing to plan, delegate, ask or present with. Her
-    # devices' tools (phone_*, browser_*) are this plugin's and come to every hand of hers (compat hides them from other
-    # sessions); the host's rows here are the shell (it runs in her computer), its jobs and looking things up. No
-    # host file tools: they read in the host's own process, any path on his machine — a hand reads files with the shell,
-    # inside her computer, and sees a screen or a page through the devices' own look tools. Adding or removing
-    # a device is a change of these rows (or of the plugin's components), never of the trunk.
+    # Her hands' one preset: every tool package installed, and nothing to plan, delegate, ask or present with. A tool
+    # reaches a hand only if a package registered in src/lands.js what its calls land on (compat hides and refuses the
+    # rest: the host's and other plugins' global tools). Her devices' tools (phone_*, browser_*) are this plugin's and
+    # their packages register them; the host's rows here are the shell (it runs in her computer) and its jobs, which
+    # the computer package registers, and looking things up, which the web package registers. No host file tools:
+    # they read in the host's own process, any path on his machine — a hand reads files with the shell, inside her
+    # computer, and sees a screen or a page through the devices' own look tools. Adding a device: its package registers
+    # its tools. Adding a host tool to hands: one row here and one registration — never a change of the trunk.
     - id: preset-dot-hands
       name: '@deepseek-ai/dsh-agent-preset'
       config:

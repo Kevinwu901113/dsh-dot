@@ -8,6 +8,7 @@ import { DOT_TOOLS, DOT_TOOL_PREFIXES, COMPUTER_TOOLS, PHONE_TOOLS, HANDS_PRESET
 import { toolDefs } from '../src/phone/tools.js';
 import { toolDefs as browserDefs } from '../src/computer/browser.js';
 import DshComputerSubprocess from '../src/computer/subprocess.js';
+import { registerLands } from '../src/lands.js';
 
 /** A qq-bridge checkout: config.json, state/mode.json, its bundles linked into a fake ~/.dsh. */
 function fakeBridge({ mode = 'reserved2', ownerQQ = 20002, groups = [111, 222], uins = ['30003'], sessionCwd = '' } = {}) {
@@ -255,9 +256,6 @@ test('hiddenFor: her hands are offered the tools of the device the thing is on: 
   assert.deepEqual(seen('hands:host'), ['ask_her', 'done', 'bash', 'job_output', 'job_kill', 'read', 'read_image']);
   // the place not known (a session not made with one of the places' presets): no device, no shell, no accounts — fail closed
   assert.deepEqual(seen('hands'), ['ask_her', 'done']);
-  // a hand of the new trunk: every tool installed but what is hers alone and the bridge's
-  assert.deepEqual(seen('hand'), all.filter((n) => !['memory', 'hands', 'say', 'account', 'ask_her', 'done'].includes(n) && !n.startsWith('mcp__dot-qq__') && !n.startsWith('mcp__qq-bridge')));
-  assert.ok(['bash', 'read', 'web_search', ...PHONE_TOOLS, ...COMPUTER_TOOLS].every((n) => seen('hand').includes(n)));
   assert.equal(classify({ id: 'h9', cwd: '/x', preset: 'dot-hands' }, null, Object.assign(() => false, { hand: () => true, hands: () => true })), 'hand', 'the new trunk\'s hand before the old trunk\'s hands');
   // which place: what the session was made with (dsh keeps the preset on the session), asked of dot
   const hers = Object.assign(() => false, { hands: () => true, handsDevice: (id, cwd, preset) => ({ 'dot-hands-phone': 'phone', 'dot-hands-web': 'web' })[preset] ?? '' });
@@ -284,4 +282,42 @@ test('her hands\' one preset: every tool package installed — the shell, its jo
   for (const p of Object.values(HANDS_PRESETS)) assert.equal(yml.includes(`id: ${p}\n`), false, `${p}: the old trunk's, no longer declared`);
   assert.equal(handsPlaceOf('dot-hands-web'), 'web', 'the old trunk still reads its names');
   assert.equal(handsPlaceOf('dot-hands'), '');
+});
+
+test('a hand of the new trunk gets a tool only if a package said what its calls land on: the dot-hands preset\'s host rows (her computer\'s package and the web package register them), her phone\'s and her browser\'s; a global tool of the host or of another plugin is hidden and refused, and so is a tool whose package is gone', async () => {
+  const { apply: applyVm } = await import('../src/computer/vm.js');
+  const { apply: applyWeb } = await import('../src/web/web.js');
+  const old = process.env.DSH_HOME;
+  process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'dot-hand-tools-'));
+  // the host rows of the preset are exactly these packages
+  const preset = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8').split('- id: preset-dot-hands')[1].split('\n\n')[0];
+  assert.deepEqual([...preset.matchAll(/name: '@deepseek-ai\/(dsh-tool-[\w-]+)'/g)].map((m) => m[1]), ['dsh-tool-bash', 'dsh-tool-pwsh', 'dsh-tool-jobs', 'dsh-tool-web']);
+  const ROWS = ['bash', 'job_output', 'job_list', 'job_kill', 'web_search', 'web_fetch'];
+  // her computer's package (switched off: nothing boots), the web package, and her phone's (its own tests show it registers the seven)
+  const offs = [];
+  const vmCtx = { logger: () => ({ debug() {}, info() {}, warn() {}, error() {} }), provide(n, v) { vmCtx[n] = v; }, effect: (fn) => offs.push(fn()), inject() {} };
+  applyVm(vmCtx, { power: false, apiKey: 'secret', mcp: false, mounts: [tmpdir()] }, { backend: { kind: 'fake', bin: 'fake', rootShell: async () => '', ensure: async () => ({ fresh: true }), stop: async () => {} } });
+  applyWeb({ effect: (fn) => offs.push(fn()) });
+  const phoneOffs = PHONE_TOOLS.map((n) => registerLands(n, async () => null));
+  const FOREIGN = ['dsh_im_group_file', 'dsh_im_group_history', 'dsh_im_return_file', 'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource', 'load_workspace_dependencies', 'working_directory'];
+  const names = [...ROWS, ...PHONE_TOOLS, ...COMPUTER_TOOLS, ...FOREIGN, 'account', 'memory', 'read', 'read_image'];
+  try {
+    // (her computer is also where pictures are kept: switched off, a picture is not kept, and that is said)
+    const { keepPicture } = await import('../src/pictures.js');
+    assert.deepEqual(await keepPicture({ data: Buffer.from('x'), mediaType: 'image/png', name: 'phone-screen' }), { why: '电脑关着' });
+    assert.deepEqual(names.filter((n) => !hiddenFor('hand', names).includes(n)), [...ROWS, ...PHONE_TOOLS, ...COMPUTER_TOOLS]);
+    // through the service: the global ones that are not a hand's are restricted away, and refused should one be called by name
+    const h = harness({ names, bridge: {} });
+    h.ctx.get = ((get) => (n) => (n === 'dshDotTrunk' ? { isHand: (id) => id === 'c1' } : get(n)))(h.ctx.get);
+    const hand = h.create('c1', '/home/me/dot/her', 'dot-hands');
+    assert.deepEqual(hand.restricts[0].deny, [...FOREIGN, 'account', 'memory', 'read', 'read_image']);
+    assert.equal(hand.guards[0]({ name: 'dsh_im_return_file' }), 'dsh-dot: dsh_im_return_file is not available in this session (hand)');
+    assert.equal(hand.guards[0]({ name: 'phone_look' }), undefined);
+    assert.equal(hand.guards[0]({ name: 'job_kill' }), undefined);
+    // a package removed takes its tools from the hands
+    for (const off of phoneOffs) off();
+    assert.equal(hand.guards[0]({ name: 'phone_look' }), 'dsh-dot: phone_look is not available in this session (hand)');
+    for (const off of offs) if (typeof off === 'function') off();
+    assert.ok(['bash', 'job_kill', 'web_fetch', 'browser_act'].every((n) => hiddenFor('hand', [n]).length === 1));
+  } finally { for (const off of [...phoneOffs, ...offs]) if (typeof off === 'function') off(); process.env.DSH_HOME = old; if (old === undefined) delete process.env.DSH_HOME; }
 });
