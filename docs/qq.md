@@ -43,52 +43,14 @@ QQ 的电脑登录码**不接受相册导入，只认摄像头**。她手机的�
 
 | | |
 |---|---|
-| **你**（owner）私聊她 | 你打的字原样进她的对话（前面盖一个收到的时间，`[11-04 04:51] 他：在吗`；等你停下再送：1.5 秒没有新消息才送，每来一条重新计时，最多等 6 秒；NapCat 报「对方正在输入」时最多等到 15 秒——连发的几条一行一条、只盖一次。她这一轮还没做完时，你的话不再等到那轮结束，而是插进这一轮（`steer`），她下一步就看到，后面多一行「（这是你这轮进行中他发来的。）」），以"人说的话"的身份（和 dsh-im 转发 IM 一样，`kind: user`）——所以你能在 QQ 上给她派长任务，她可以建目标（`create_goal`）一轮轮做下去。她睡着时你的话照样叫醒她。**她在对话里写的字没有人读**；回你的话由「说」那一次单独的调用照她的人设卡写（见下面「她的话怎么发出去」）：你的话开的一轮结束时、或替你做的事有了结果时，没有她开口也会照事情簿回你一次。**只有电脑端 QQ 按 QQ 号认出的你才算**：手机通知只有昵称，谁都能改成和你一样，所以电脑端掉线时你从手机 QQ/微信发来的话会标成「未验证身份」，当普通消息看、不当指令。群里也按号码认：你在群里的话仍是群消息（叫不叫醒照 `groupPolicy`），那一行行首是 `[他本人]`；别的号码用你的名字说话（名字比的是看上去一样：全角半角、零宽字符、首尾空格、大小写都不算区别），那一行行首是 `[号码 未验证身份]`，计在它自己的号码上 |
-| 你说话时她正要回你 | **先读再说**：要发给你的话还没出去、而你还有她没看到的话（还在等你停下的缓冲里，或已经插进这一轮、模型还没读到），这次先不说，她看到「他刚又发了消息，这次没说出去。先看完他说的，再决定说什么。」，缓冲里的话立刻插进去；这一轮还没用过工具、也还没有话到你那，就直接重来。连着最多让 `dot.ownerPreemptMax`（2）次，之后先发出去。已经在一条条往外发气泡时你说了话：剩下的不发，她看到哪些发出去了、哪些没有（`dot.say.interrupted`），你的话等这次发送停稳再交给她。「正在输入」只在 NapCat 推 `notice` / `input_status` 事件时有用；SnowLuma 不推就只按静默时间算 |
-| 别人私聊她 / 群里 @ 她 | `[11-04 04:52 手机通知] QQ · [123] 路人：在吗` 叫醒她，和手机通知一条路（1 秒合并、她这一轮在跑时攒到这一轮结束、她睡着时留到她醒来）；这些不算人的直接输入，建不了目标。群消息的标题只写群（`QQ · [群 123456] 周末跑团：`），下面一行一个人说的：`- [他本人]：…`、`- [42] 阿满：…`、`- [66 未验证身份] 宽：…`。**方括号里的是代码核对过的**（群号、发消息的号码、是不是你），永远在行首；名字是对方自己填的，跟在后面，里面的方括号换成全角；消息里的换行换成 ` / `，谁也另起不了一行、伪造不了方括号；后面跟着她记得的这个群和说话的人（对象卡，见 `docs/memory.md`「认识的人和群」）。没叫醒她的群消息只在群卡上计数（看到多少条、几条 @ 她），不留字 |
-| 她回 | 她用 `say`（`to` 不填是你，别人填 `user:<号>`，群填 `group:<号>`；`about` 写她要让对方知道的事；`images` 带图）。说给别人或群时，那张卡上的印象和你交代过的原话交给「说」那次调用，结果（发了、没回、没发成、等你点头）后面跟着「这里他交代过：…」；写了 `[不回]` 就整条不发，带着的图也不发。话由「说」那次调用写好，从一个出口发出去：QQ 连着时走 QQ，**每一行一条**，条与条之间按字数停一下（`typingMsPerChar`，默认 60 ms/字，最多 2.5 s）；单独一行的 ``` 包起来的几行原样发成一条（清单、表格）。**要不要先问你**（`sendPolicy: reply`）：发给你永远不问；回最近 30 分钟内给她发过消息的人或群（文字、网图）不问；发给没找过她的人、沉默的群，或者发她手机/电脑上的文件（`phone:*`、`/sdcard/…`、电脑路径）——她先在聊天里问你，你同意了才发（没有审批按钮）。`qq_send` 这个工具还注册着，但她的对话（`dot.lean`）里没有它 |
-| 她发图 | `images` 里每一项直接作为**图片**发出（不是链接）：网址（NapCat 下载）、`phone:screen`（手机此刻截图）、`phone:latest`（手机里最新的照片/截图/下载）、`/sdcard/…`（手机上的文件）、电脑上的绝对路径；≤10 MB。**先文字后图**，但所有图在发第一条之前就先准备好（读手机、查网址、取表情包）：哪张准备不了，整次调用报错，一条都没发出去。图已准备好、QQ 上传时才失败的，如果前面的文字已经发出去了，不报错：返回 `failed: [{ image, error }]`，她看到的是「文字已发出；图片 X 没发成：…」，这样她不会把文字再发一遍（审计里的 `sent` 也记着 `failed`）。`phone:screen` 截到一张纯白或纯黑的图（亮屏中、切换动画中）时，隔 400 ms 再截一次 |
-| 图片网址规则 | 只接受公网 `http`/`https`、端口 80/443、不带账号密码；回环、私网、链路本地（含 169.254.169.254）、组播、`localhost`/`*.local`/`*.internal`/单段主机名一律拒绝并报错（NapCat 在 VM 里下载，防止她让它访问 VM 内部服务）。公网域名解析到内网（DNS rebinding）这里拦不住 |
-| 别人发图给她 | **她直接看得到**：你（或任何一条会叫醒她的消息）发来的图和表情包，dot/qq 取到字节（图片走 QQ 给的网址，经同一套公网 URL 检查；表情包用 `stickers.js` 里已下载的那份，不再下第二次），存进 dsh 的附件仓库（`ctx.attachments.saveImages`），作为 `{ type: 'image', attachment }` 跟在消息里那张图的文字后面，按消息里的顺序。文字不变：`[表情包 sticker:<id>]`、`[图片 <网址>]`（网址留着，她想存成表情包就 `qq_sticker_keep`）。每条消息最多 `imageSeeMax`（4）张，每张不超过附件仓库的 `imageLimits.maxImageBytes`（没有就 4 MB），只收 PNG / JPEG / GIF / WebP；一次叫醒合起来也按 `imageSeeMax` 和 `maxImagesPerMessage` / `maxMessageImageBytes` 截断。有图的消息要等取图，后面来的消息排在它后面，顺序不乱。没有附件仓库、取不到、存不进：就是以前的纯文字，日志 warn 一次。模型不收图时，dsh 自己把图换成一行文字占位 |
-| 她的话怎么发出去 | 一个出口（`dot/say.js` → `dot/outlet.js`）：写话的那次调用只带她的人设卡（「说」那部分）、你们最近的原话、事情簿给的事实和她 `about` 里那句，不带工具；写出来的就是发出去的。表情包和 QQ 小黄脸由它在单独一行写标记（`[表情包 sticker:<id>]`、`[face:<编号>]`）选，她没有的表情包丢掉；`[不回]` 是这次不说。发出去之前过一次检查表（`dot.replyCheck`）。QQ 没连上时走 dsh-im；你在她的窗口里直接和她说话时，话就显示在那个窗口里 |
-| 表情包 | 别人发的表情包（QQ 标 `sub_type: 1`；QQ 自带的大表情 mface 的 summary 是 `[？]`、`[doge]` 这种短方括号，也算）进文本是 `[表情包 sticker:<id>]`，同时下载到 `~/.dsh/stickers/`，列表在 `~/.dsh/dsh-qq-stickers.json`（最多 300 张，先进先出）；她自己也能存：手机 App 里长按保存图片后 `qq_sticker_keep(image: "phone:latest", note: "无语")`（或手机路径、网图）。发：说话的那次调用在单独一行写 `[表情包 sticker:<id>]`（从她存下的里挑，以 base64 发出、标 sticker）或 `[face:<编号>]`（QQ 小黄脸），这两种不用问你；她还没有表情包时就不发。**手机上**：存下的每一张都同步到手机相册的 `dot-stickers`（`/sdcard/Pictures/dot-stickers/<id>.<ext>`；存了、新下载了、被挤掉了、手机开机时各同步一次，名字 + 大小一样的不重推），所以手机上任何 App 都能从相册选图发；手机 QQ 的「收藏」表情栏不会自己有它们——她得在 QQ 里长按 → 添加到表情，提示词（`qq.stickers` / `qq.channel.no-stickers` 说在哪，`phone.stickers` 说各 App 怎么加）只教不催。`/qq stickers` 看 `stickers: N saved · phone: N/M synced`，`/qq stickers sync` 立刻推一次。`phone:latest` 只看各相册目录下的文件本身（`ls -td`），dot-stickers 这个子目录不会被当成「刚存的图」。 |
-| 插件的提醒、她主动找你 | 连上后优先走她的 QQ（发给 `owner`），dsh-im 的官方机器人退为后备。插件自己的提醒（出错、额度用完、设备掉线）以插件的名义发，不记成她说的话 |
-| 手机上 QQ 的通知 | 连上后自动忽略（否则同一条叫两次）；手机 QQ 照常可以看空间、看群、发图 |
+| 消息进来 | 同一个地方（私聊或群）连着来的，那边安静 2 秒（最多 8 秒）合成一条送进她的会话，她空闲时开一轮，正在一轮里时插进下一步。第一行是时间和地方，下面一行一条，行首方括号是代码核对的身份：**只按 QQ 号认你**（`qq.owner`），是 `[他]`；别人是 `[号码] 名字`，名字是对方自己填的，里面的方括号换成全角、正文换行换成 ` / `，谁也冒充不了。引用了哪条，下一行带上原文。群消息叫不叫醒照 `groupPolicy`。见 [INTERFACES.md](INTERFACES.md) §1 |
+| 她回 | 只有 `send`：一次一到三条，一条一条按长度隔开发；不写 `to` 就发回刚才消息来的地方。发的途中那边又来了消息，没发的不发，结果里照实告诉她。**要不要先问你**（`sendPolicy: reply`）：发给你、回最近 30 分钟内找过她的人或群不问；发到别处或带图，`qq.js` 的 `sendGate` 判，要问就不发，理由给她。见 INTERFACES.md §2 |
+| 图片网址规则 | 只接受公网 `http`/`https`、端口 80/443、不带账号密码；回环、私网、链路本地（含 169.254.169.254）、组播、`localhost`/`*.local`/`*.internal`/单段主机名一律拒绝并报错（NapCat 在 VM 里下载，防止它访问 VM 内部服务）。公网域名解析到内网（DNS rebinding）这里拦不住 |
+| 别人发图给她 | **她直接看得到**：进她会话的消息里的图和表情包，dot/qq 取到字节（图片走 QQ 给的网址，经同一套公网 URL 检查；表情包用 `stickers.js` 里已下载的那份），存进 dsh 的附件仓库，跟在消息里那张图的文字后面。文字不变：`[表情包 sticker:<id>]`、`[图片 <网址>]`。每条消息最多 `imageSeeMax`（4）张，只收 PNG / JPEG / GIF / WebP。没有附件仓库、取不到、存不进：就是纯文字，日志 warn 一次 |
+| 表情包 | 别人发的表情包（QQ 标 `sub_type: 1`；QQ 自带的大表情 mface 的 summary 是 `[？]`、`[doge]` 这种短方括号，也算）进文本是 `[表情包 sticker:<id>]`，同时下载到 `~/.dsh/stickers/`，列表在 `~/.dsh/dsh-qq-stickers.json`（最多 300 张，先进先出）。她 `send` 的 `sticker` 写它的编号就发出去。存下的每一张都同步到手机相册的 `dot-stickers`；`/qq stickers` 看 `stickers: N saved · phone: N/M synced`，`/qq stickers sync` 立刻推一次 |
+| 手机上 QQ 的通知 | 不进她的会话；手机 QQ 照常可以看空间、看群、发图 |
 | 她能做什么 | 发文字和图片。加好友、进群、撤回、发文件都没有工具 |
 
-## SnowLuma 后端
-
-[SnowLuma](https://github.com/SnowLuma/SnowLuma) 是另一种 OneBot 11 实现：不自己当 QQ，而是用 ptrace 把钩子注入一个**正在运行的 Linux QQ 图形界面进程**，对外提供 OneBot 11（219 个 action）。dsh 这边（WebSocket、`qq_send`、审批、群打分、转发给你）对两个后端完全一样。
-
-```
-/qq backend snowluma   # 切后端，写进 dsh-qq.json
-/qq install snowluma   # 在后台装（几分钟，日志 VM 的 /root/snowluma-install.log），不需要先装 NapCat
-/qq start              # 停掉 NapCat 和别的 QQ，在 VM 桌面上开 QQ 图形界面，再启动 SnowLuma
-/qq qr                 # 码在 QQ 窗口里：读出来重画后放到她手机摄像头前和相册（见上节）；也可以直接打开「虚拟机」标签页扫
-```
-
-`/qq install snowluma` 装这些：
-- **干净的系统版 Linux QQ** 到 `/opt/QQ`：钉在 SnowLuma 官方安装脚本同一版本 3.2.32_260812，sha256 校验不过就不装。不复用 NapCat 解压的那份（它的启动器被改成加载 NapCat，两个客户端会挤进同一个 QQ）。
-- apt 依赖：QQ 图形界面要的库、中文字体、`imagemagick`（截图）、`xz-utils`、`zbar-tools` 和 `qrencode`（扫码登录）。
-- **SnowLuma 自己的 Node 24** 到 `/root/snowluma-node`：它的 SQLite 存储要求 Node ≥ 24，而 VM 镜像自带 22。系统 Node 够新就链接过去；否则下载 `latest-v24.x`（先 npmmirror 再 nodejs.org），对 `SHASUMS256.txt` 校验后解压。
-- SnowLuma lite 版（按 VM 的 arm64/x64）到 `/root/snowluma`：tag 先从 GitHub release 页的跳转拿（不受 API 限流影响），再试 API 和镜像；`snowlumaVersion` 可以固定。
-- 写配置；在 `/etc/hosts` 屏蔽 QQ 热更新（`qqpatch.gtimg.cn`），免得 QQ 一升级钩子就失效。
-
-`installed` 要求三样都在：`/opt/QQ/qq`、`/root/snowluma/index.mjs`、`/root/snowluma-node/bin/node`；少一样就提示再 `/qq install snowluma`。
-
-`/qq start` 做这些（停进程放在单独一次 shell 调用里——`pkill -f` 按整条命令行匹配，和启动写在一起会把启动脚本自己杀掉）：
-1. 停掉 SnowLuma、任何 `opt/QQ/qq` 进程，以及 NapCat 的 `xvfb-run` 留下的 Xvfb。
-2. `kernel.yama.ptrace_scope` 为 3 就报错退出。
-3. 选桌面显示：VNC 服务（Xvnc / Xtigervnc / x11vnc）用的那个（`:99.0` 记作 `:99`），否则任一不带 `-auth` 的 X 服务器，否则 `:99`。不能按 `/tmp/.X11-unix` 里第一个 socket 选：NapCat 的 `xvfb-run` 会留下已经死掉的 socket，QQ 连上去就退出。
-4. 在这个显示上开 QQ 图形界面（日志 `/root/snowluma-qq.log`），5 秒后用 `/root/snowluma-node/bin/node` 启动 SnowLuma（日志 `/root/snowluma.log`）。
-5. 启动这一步的 shell 偶尔会被报告失败，但两个进程其实都起来了；这时以进程为准，照常继续。
-
-注意：QQ 图形界面会记住登录过的账号（勾了「记住密码」时连密码一起），登录窗出现的可能是**快捷登录**某个旧账号。不要在她电脑的 QQ 上登录你自己的号；万一登上了，上面的「只认她的号」会断开。
-
-- **一个账号一个电脑端**：NapCat 和 SnowLuma 都是这个号的"电脑登录"，不能同时跑。`/qq start` 总会先停掉另一个。
-- **需要 ptrace**：`kernel.yama.ptrace_scope` 为 3 时 SnowLuma 注入不了，`/qq start` 会直接报错，请换回 `napcat`。
-- **配置**：`config/runtime.json`（WebUI 5099、自动加载钩子）和 `config/onebot.json`（回环 WS 服务器用 `wsPort` + 同一个 OneBot token；回环 HTTP 服务器 3000 给 MCP 用）。文档没说清配置目录是工作目录下的 `config/` 还是 `data/config/`，所以两处都写；`/qq start` 每次都重写，token/端口改动会生效。
-- **WebUI**：端口 5099，只在 VM 回环、网关不转发它。每次启动打印的一次性管理员密码在 `/qq log` 里（没改密码时每次重新生成）。
 - **早期软件**：SnowLuma 很新，QQ 版本一变钩子可能就失效（所以屏蔽了热更新）。出问题先 `/qq log`，不行就 `/qq backend napcat`。
 
 ### 219 个 action（MCP）

@@ -1,9 +1,9 @@
 // One settings file for every component: $DSH_HOME/dsh-dot.json (default ~/.dsh/dsh-dot.json).
 // It lives outside the plugin package, so upgrades never touch it, and the desktop app (which has no
 // shell environment) can still be configured. Each component reads its own section:
-//   { "phone": { "dataGb": 32 }, "computer": { "rootDisk": "32G" }, "dot": { "awakeHours": "09:00-01:00" } }
+//   { "phone": { "dataGb": 32 }, "computer": { "rootDisk": "32G" }, "dot": { "herEffort": "low" } }
 // Order, weakest first: component defaults → the component's older file (dsh-phone.json …) →
-// the bundled cordis.patch.yml → this file. Values set by commands (/phone size, /dot memory recall …)
+// the bundled cordis.patch.yml → this file. Values set by commands (/phone size, /qq owner …)
 // are applied by each component on top. Read once at startup: restart dsh after editing.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -31,13 +31,6 @@ export function sectionOf(name, warn) {
   if (!s || typeof s !== 'object' || Array.isArray(s)) return {};
   return Object.fromEntries(Object.entries(s).filter(([k, v]) => !k.startsWith('_') && v !== undefined));
 }
-
-/**
- * Which trunk runs: dot.trunk = "new" is the new one (src/trunk/: one conversation, the rest tools), anything else the
- * old one (src/dot/ with interlude and memory). Read from the file at start, like every setting here; the components
- * of the old trunk that the new one does not load (dot's body, interlude, memory) each ask this before they start.
- */
-export const newTrunk = (dot = sectionOf('dot')) => String(dot?.trunk ?? '').trim() === 'new';
 
 /** Patch config without the values that mean "not set" (undefined, '', and optionally []). */
 export const setValues = (config = {}, { dropEmptyArrays = false, keepEmpty = [] } = {}) =>

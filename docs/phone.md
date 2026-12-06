@@ -8,12 +8,11 @@ An Android phone the plugin installs and runs for the character, given to the mo
 2. **AVD**：`~/.dsh/phone/avd/dot.avd/config.ini` 由插件写（Pixel 6 尺寸、1080×2400、3 GB 内存、数据分区默认 16 GB、不带 Play）。数据分区大小在手机建好之前选：`/phone accept <GB>` 或 `/phone size <GB>`（8–256）；建好后模拟器不会扩大已有分区，`/phone size` 只显示当前大小。想改尺寸或内存，改配置后删掉这个目录重建（手机里的数据会没）。
 3. **开机**：`emulator -avd dot -port <端口> -no-boot-anim -gpu auto`，等 `sys.boot_completed`，然后常亮屏幕、关动画、解锁。上一次 dsh 留下的还在跑的模拟器会被直接接管，不会开两个——但只接管控制台报告 AVD 名是 `dot` 的那台（`adb emu avd name`）：MuMu、雷电、BlueStacks 等也会以 `emulator-5554` 出现在 adb 里，占着端口不等于是她的手机。端口从 `port`（5554）起找第一个 adb 没列出的（到 5584 为止）。模拟器自己退出会在 `restartDelayMs` 后重开。手机在 dsh 退出后继续运行。
 4. **工具**（`src/phone/tools.js`）：七个，前缀 `phone_`，没有设备参数，坐标只有一种（屏幕像素，元素中心）。`phone_look` 看屏幕（可带整屏截图 `image`，或 `zoom` 放大一块；图同时存成她电脑里的文件，结果里说路径）；`phone_tap` 点（`target` 填屏幕里的号、上面的字或 `[x,y]`；`hold` 长按、`twice` 连点）；`phone_type` 打字（`into` 先点哪个框，默认先清空，`append` 接着打，`enter` 打完回车）；`phone_swipe` 翻（`direction` 按内容走：看下面写 down；`distance` short/half/long；`until` 翻到出现某几个字为止；`on` + `to` 拖动）；`phone_key`（back/home/enter/delete/recent）；`phone_open`（`app` 名字或包名，名字找不到时列出装着的 App；`link` 网址或 App 链接；`fresh` 先关再开）；`phone_wait`（`appear` / `gone` / `seconds`）。每个动作回同一个样子：第一行前台 App 和这一步做了什么，读得出的字和上次一样时照实说只是字一样（图片、网页里的字读不出来，可能动了），下面一行一个元素 `[号] 类型「字」(x,y)`，最多 60 行，没列出来的合成一行。号和字在动手前对着新读的屏幕再找一次（按字和位置）；找不到、有几个一样的，就不做，带着现在的屏幕说一句。动作之后等屏幕两次读出来一样（最多 2 秒）再读。工具说明和返回的句子都在 `src/prompts/phone.*`。读屏用 mobilecli `dump ui`（不行时 uiautomator），点、滑、按键、开 App 用 mobilecli，打字用输入法（首次使用自动装 ADB Keyboard），截图用 adb `screencap`。mobile-mcp 自己的 MCP 服务器不再挂。
-5. **提示**：怎么用手机只在工具里讲，不进任何系统提示。她自己的对话里没有手机工具（她的手有），就绪后那里多一段 `phone.hers`：手机对她意味着什么、要用就交给手。
-6. **落在哪**：每个工具向 `src/lands.js` 登记一个函数，说这一次调用会落在哪（前台 App、号或字解析到的元素、要开的 App 或链接），一行字。新主干的闸（`src/trunk/gate.js`）只拿工具名、输入和这一行去比钱的名单。
-7. **通知叫醒她**：插件盯着系统的事件日志（`adb logcat -b events notification_enqueue`），每有 App 发通知就立刻读一次通知栏（`dumpsys notification`），另外每 `notifyPollMs` 兜底轮询一次——QQ 这类 App 在聊天窗口开着时会立刻撤回通知，光靠轮询会漏，新出现的通知（启动时已经在栏里的不算；系统包不算；`notifyApps` 可以只挑几个 App）交给 dot。**有人发来的才叫醒她**：聊天 App 和短信里认得出发信人的对话、她 QQ 上的人，或 App 自己标成消息 / 来电的；dot 往她的对话里追加一条 `[11-04 04:52 手机通知] QQ · [没有号码] 宽：……`（开头是收到的时间），去不去 App 里回由她定，不理就什么都不用做。App 自己的推送不叫醒她，留最近几条（dot 的 `pushesKept`），下次不管什么叫醒她时一起给她看一眼。所以她不需要定闹钟去看手机——有人找她，手机会响。**任何 App 都算**，包括她以后自己装的；像手机自己的通知设置一样可以按 App 静音——`/phone notify mute <包名>` / `wake <包名>`（持久化在 `dsh-phone.json`），`/phone notify` 看每个 App 发过多少条和当前策略。她在 Android 设置里关掉某个 App 的通知也一样生效（通知栏里没有就不会叫）。几秒内连来的多条合成一次叫醒（dot 的 `notifyBatchMs`）；她睡着以后来的通知留到她醒来一起给她（睡着是状态：过了 `awakeHours`、安静满 `sleepAfterQuietMinutes`）。`/phone notifications` 看最近 20 条。
+5. **提示**：怎么用手机只在工具里讲，不进她和手的系统提示。拿不到手机工具的会话（compat 藏起来的，如关了 `compat.ownerDevices` 的 qq-bridge 管理员私聊）就绪后多一段 `phone.hers`。
+6. **落在哪**：每个工具向 `src/lands.js` 登记一个函数，说这一次调用会落在哪（前台 App、号或字解析到的元素、要开的 App 或链接），一行字。阀门（`src/trunk/gate.js`）只拿工具名、输入和这一行去比钱的名单。
+7. **通知**：插件盯着系统的事件日志（`adb logcat -b events notification_enqueue`），每有 App 发通知就立刻读一次通知栏（`dumpsys notification`），另外每 `notifyPollMs` 兜底轮询一次。新出现的通知（启动时已经在栏里的不算；系统包不算；`notifyApps` 可以只挑几个 App）记进审计，最近 20 条 `/phone notifications` 看；可以按 App 静音——`/phone notify mute <包名>` / `wake <包名>`（持久化在 `dsh-phone.json`），`/phone notify` 看每个 App 发过多少条和当前策略。通知不进她的会话。
 8. **实时画面**：默认只有插件的网页（模拟器不弹自己的窗口；要它也弹出来设 `window: true`）。网页，挂在 **dsh 自己的 web server** 上：`<dsh 地址>/dsh-dot/phone/`——dsh 右侧栏的「手机」标签页就是它：画面跟着屏幕变（页面一帧一帧地要：画完上一帧才要下一帧，所以页面和 dsh 哪边都不会积压；有手机自己的屏幕流时用它，流畅，没有就退回 adb 截图，每几秒一帧），能直接点、滑、按返回/主页、输入文字，登录 App 就在这里做。**它不单独监听端口**：页面、每一帧画面和每一次点击都先过 dsh 的 `connection` 服务（dsh 自己的登录态 + Host/Origin 围栏，转发头一概不认），只有登录了这个 dsh 的人能看能点。想在别的设备上看，把 dsh 本身暴露出去（如 `tailscale serve` dsh 的端口，或 dsh 的远程访问），再把那个地址写进 `publicUrl`，审批提醒里的链接就是 `<publicUrl>/dsh-dot/phone/`。无头跑（服务器）时 `window: false` 只用网页。网页里的文字输入走 `adb shell input text`，只支持 ASCII（账号、验证码够用）；中文由她自己的工具输。
 9. **摄像头**：后置摄像头是模拟器的虚拟场景（`hw.camera.back=virtualscene`，前置没有）——一个有电视和书架的 3D 房间。场景里的 `wall` 海报每次开机前被挪到镜头正前方 1.5 米、1 米见方（插件改写模拟器的 `resources/Toren1BD.posters`，原文件存成 `.orig`，`table` 海报不动），所以往海报上放一张图，她打开相机或扫一扫看到的就是它。`dshPhone.showToCamera(png)` 负责放：先按 HOME 回桌面（有 App 开着摄像头时换图不生效），`adb emu virtualscene-image wall` 清空海报，再设成新写的 `resources/dsh-dot-poster-<毫秒>.png`（同一路径或不先清空，模拟器会一直显示这个进程里放的第一张），旧文件删掉。QQ 扫码登录电脑端就靠它（见 [qq.md](qq.md)）。0.10.8 之前开起来的手机要 `/phone restart` 一次海报才会挪过去；更早建的、没有摄像头的 AVD 会被自动补上 `virtualscene`，同样下次开机生效。
-10. **同一时间谁在用手机**：dot 管，一个地方一把锁（`dot/hands.js`）。她的手做一件手机上的事时，从开始占到结束；别的会话（qq-bridge 管理员私聊，没有 compat 时任何会话）直接用手机的工具时占住它，那一轮结束或 2 分钟不碰就放开。占着时别人的调用当场被拒、她交来的新事当场告诉她手机在忙什么，谁都不排队等。电脑、查资料、本机各有自己的锁，所以手机忙着时她照样可以在别处做事。以前的手机租约（`leaseIdleMs`、`leaseWaitMs`、她的对话优先）11-26 删了，这两个键不再读取。
 11. **表情包在相册里**：她电脑 QQ 那边存的表情包（`~/.dsh/stickers/`，见 qq.md）同步到手机 `/sdcard/Pictures/dot-stickers/<id>.<png|jpg|gif|webp>`（扩展名按文件头判断），推完发 `MEDIA_SCANNER_SCAN_FILE` 广播，相册里就有一个 dot-stickers 相册，任何 App 都能从相册选图发。手机就绪时、表情包有增减时各同步一次（按文件名 + 大小比，已经在的不重推；从收藏里挤掉的在手机上也删掉；文件夹里不是 `<id>.<ext>` 的文件不动）。手机提示词最后一段（`phone.stickers`）教她各 App 怎么把相册里的图加进自己的表情：QQ 长按 → 添加到表情、微信长按 → 添加表情、小黑盒评论配图从相册选；做成一次就记到 self。只教不催，用不用随她。`/qq stickers` 看同步了几张，`/qq stickers sync` 立刻推一次。
 
 `/phone` 看状态（含存储大小），子命令：`accept [GB]`、`size <GB>`、`retry`、`restart`、`screenshot`、`notifications`、`notify [mute|wake <包名>]`。
@@ -49,14 +48,14 @@ An Android phone the plugin installs and runs for the character, given to the mo
 ## 装 App 和登录
 
 - **她自己装。** 手机没有应用商店，和一个人拿到新手机一样：她用手机上的浏览器打开官网，下载安装包，点开安装。插件开机时已允许浏览器和文件管理器安装未知应用（`installers`），所以不用进设置。这是故意的——养一个会自己折腾手机的角色，而不是替她把一切装好。`adb install` 当然也能用，但那是你的事，不是她的。
-- 注册、登录她自己来（见下一节）；你也可以在手机画面（dot 页面的「看画面」）里亲手登录。验证码、人脸、短信验证都由你过；她遇到会停下来告诉你。
+- 注册、登录她的手自己来（见下一节）；你也可以在手机画面（dot 页面的「看画面」）里亲手登录。验证码、人脸、短信验证都由你过。
 - **用小号**：各平台条款都不允许自动化，模拟器也可能被检测。登录态在 AVD 里，重启不丢；`~/.dsh/phone/avd/` 整个目录就是这部手机，可以备份。
 
 ## 她的手机号和账号
 
-- **手机号**：`/phone number 13800138000`（`/phone number -` 清掉），或 `dsh-dot.json` 里 `phone.number`；命令设的优先，不用重启。设了以后她的系统提示词里多一句「你的手机号是 …」，验证码发到你那里，她点了发送就会停下来问你要。
+- **手机号**：`/phone number 13800138000`（`/phone number -` 清掉），或 `dsh-dot.json` 里 `phone.number`；命令设的优先，不用重启。设了以后 `phone.hers` 那段里多一句「你的手机号是 …」。
 - **账号**：存在 `~/.dsh/dsh-dot-accounts.json`（0600，原子写入），不进她的记忆——整理记忆本来就不记密码，记了也会丢。
-- 她用 `account` 工具：`get <app>` 取登录名和密码，没记过的给她手机号和默认密码去注册；`set <app>` 注册成功或被逼改密码后马上记下；`list` 只列 App 和登录名。
+- `account` 工具（compat 开着时没有会话拿得到它：她的会话、手、别的会话都不给；compat 关掉时所有会话都有）：`get <app>` 取登录名和密码，没记过的给她手机号和默认密码去注册；`set <app>` 注册成功或被逼改密码后马上记下；`list` 只列 App 和登录名。
 - **默认密码**：第一次用到时随机生成一个（12 位字母数字，不含 0/O/o/1/l/I），存在同一个文件的 `_default`，以后每个 App 都用它，除非 App 逼她换。
 - 想看、想改：直接编辑那个文件（JSON）。审计日志（`dsh-phone-audit.jsonl`）只记 `account-get` / `account-set` 和 App 名、登录名，不记密码。
 - `/phone` 的状态里有号码和记了几个 App 的账号，不显示密码。
@@ -74,7 +73,7 @@ An Android phone the plugin installs and runs for the character, given to the mo
 
 ## 已知限制
 
-- App 开在前台时不会发通知（QQ 的聊天窗口开着就收不到那个人的消息通知）。所以她在手机上的最后一步过后 `dot.phoneHomeAfterMs`（3 分钟）没有新的一步，代码按一次 HOME（App 不关）。
+- App 开在前台时不会发通知（QQ 的聊天窗口开着就收不到那个人的消息通知）。
 
 - 第一次下载约 2 GB，取决于到 `dl.google.com` 的速度。
 - 没有 Play 商店和 Google 服务；需要 GMS 的 App 不能用。

@@ -1,4 +1,4 @@
-# dsh-dot: one plugin, seven components. The character lives on her own devices.
+# dsh-dot: one plugin, its components. The character lives on her own devices.
 #   phone     — her phone: an Android emulator this plugin installs, boots and keeps alive;
 #               seven tools phone_* (mobilecli, which mobile-mcp ships, and adb). Headless: watched on dsh's own pages.
 #               DSH_DOT_PHONE=off turns it off.
@@ -9,20 +9,12 @@
 #               same account as the phone app; logged in by her phone scanning the code (/qq qr).
 #               Messages wake her instantly; what she says goes out through it. Needs the computer.
 #               DSH_DOT_QQ=off turns it off.
-#   dot       — her conversation (only the one the plugin makes for her), what wakes her (one way in,
-#               one clock), her hands (phone, computer, web, this machine: one thing a place, places at
-#               once), the book of things, what needs his yes (asked in her words, no approval cards),
-#               her words written from her card and sent one way, failures and a used-up account told
-#               in the plugin's name. Needs dsh-im and dsh's schedule service (see README).
-#               DSH_DOT_CONTACT=off turns it off.
-#   memory    — what she remembers (his and her words and recall, notes on him and her, people, diary). DSH_DOT_MEMORY=off.
+#   dot       — her one conversation (src/trunk/, docs/INTERFACES.md): what comes in goes in as one message, she
+#               speaks only by her send, her hands are the host's subagents, her memory is a file of her own,
+#               one valve before every call. DSH_DOT_CONTACT=off turns it off.
 #   compat    — living next to qq-bridge: per-session tool visibility, where its commands run, its bot
 #               accounts kept out of her QQ. DSH_DOT_COMPAT=off turns it off.
 #   web       — that the host's web_search / web_fetch land nowhere, for the valve on her hands (the tools stay the host's).
-#   interlude — her persona (the Canon / persona.md, HDSI presets by share code) as a prompt section,
-#               and 自己的时间: time of her own in her conversation, once after his quiet or the start
-#               of her day (and when she left herself a later).
-#               DSH_DOT_INTERLUDE=off turns it off.
 # Every component tolerates a sibling being off (services are looked up with ctx.get(...)?.).
 
 # 1. Replace the host subprocess provider with the VM-backed one.
@@ -42,62 +34,11 @@
     presets: !!js "process.env.DSH_DOT_COMPUTER === 'off' ? { 'read-only': { sandbox: 'read-only', approval: 'ask' }, 'workspace-write': { sandbox: 'workspace-write', approval: 'ask' }, 'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' } } : { 'computer': { sandbox: 'danger-full-access', approval: 'ask' }, 'computer-auto': { sandbox: 'danger-full-access', approval: 'never' } }"
     defaultPreset: !!js "process.env.DSH_DOT_COMPUTER === 'off' ? 'workspace-write' : (process.env.DSH_COMPUTER_PRESET ?? 'computer')"
 
-# Her conversation's own agent preset (dot.lean): the rows of dsh's `standard` preset she keeps — files of her own,
-# schedules, goals, compaction — and none of the rest (shell, jobs, file search, the web, skills, plan mode,
-# subagents and workflows, ask-user, todo, present, office, plugin manager): looking things up is her hands' work. Her other tools are this plugin's own.
-# A session's preset decides which host tools its requests list; nothing takes them out afterwards.
 - insert:
-    - id: preset-dot
-      name: '@deepseek-ai/dsh-agent-preset'
-      config:
-        id: dot
-        name: dot
-        description: dot 的对话：只带她自己的工具（dsh-dot）
-        order: 90
-        plugins:
-          - id: persona
-            name: '@deepseek-ai/dsh-persona'
-            config:
-              prefix: You are a coding agent powered by the {{model}} model.
-          - id: agent-instructions
-            name: '@deepseek-ai/dsh-agent-instructions'
-            config:
-              maxBytes: 65536
-          - id: time-context
-            name: '@deepseek-ai/dsh-time-context'
-          - id: tool-fs
-            name: '@deepseek-ai/dsh-tool-fs'
-            config:
-              applyPatch: false
-              readImage: false
-          - id: tool-schedule
-            name: '@deepseek-ai/dsh-tool-schedule'
-          - id: command-goal
-            name: '@deepseek-ai/dsh-command-goal'
-          - id: tool-goal
-            name: '@deepseek-ai/dsh-tool-goal'
-          - id: compaction
-            name: cordis:group
-            group: true
-            isolate:
-              compaction: true
-              toolResultPruner: true
-            config:
-              - id: compaction-basic
-                name: '@deepseek-ai/dsh-compaction-basic'
-              - id: command-compact
-                name: '@deepseek-ai/dsh-command-compact'
-              - id: tool-result-pruner
-                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
-                config:
-                  thresholdChars: 8192
-                  headChars: 4096
-                  tailChars: 1024
-    # The new trunk's conversation (dot.trunk = "new", src/trunk/, docs/TRUNK.md). Begun empty, not preset-dot cut
-    # down: what a session needs, her own files (read / write / edit; the plugin keeps them to <home>/her), long tool
-    # results cut short, and the host's compaction. No persona, agent instructions or time context — the plugin writes
-    # her whole system prompt as one complete section and suppresses the runtime context — and no goals, schedules,
-    # todo, ask-user or shell. send and ask are the plugin's, registered on her agent alone.
+    # Her conversation (src/trunk/, docs/INTERFACES.md). Begun empty: what a session needs, her own files (read /
+    # write / edit; the plugin keeps them to <home>/her), long tool results cut short, and the host's compaction. No
+    # persona, agent instructions or time context — the plugin writes her whole system prompt as one complete section
+    # and suppresses the runtime context — and no goals, schedules, todo, ask-user or shell. send and ask are the plugin's, registered on her agent alone.
     # Her hands are the host's own subagents (dsh-tool-subagent on the host's `spawn` provider, as Claude Code's): `hand`
     # starts one in the background with the one hands preset below (the default and the only one allowed, so she names
     # none) and its result comes back to her as the host's notice; `interrupt_agent` stops one. The control package also brings
@@ -107,7 +48,7 @@
       config:
         id: dot-chat
         name: dot-chat
-        description: dot 的新主干：一条会话，只有发消息、交给手、问外面的模型、给自己定提醒和她自己的文件（dsh-dot）
+        description: dot：一条会话，只有发消息、交给手、问外面的模型、给自己定提醒和她自己的文件（dsh-dot）
         order: 95
         plugins:
           - id: tool-fs
@@ -244,31 +185,14 @@
         # Live view + controls at <dsh>/dsh-dot/phone/, behind dsh's own login (no port of its own).
         # publicUrl: the public origin of this dsh if you expose it (tailscale serve, remote access).
         publicUrl: !!js "process.env.DSH_DOT_PUBLIC_URL ?? process.env.DSH_COMPUTER_PUBLIC_URL ?? ''"
-    # 6. The always-on glue (was the standalone dsh-dot plugin).
+    # 6. dot: her conversation (src/trunk/).
     - id: dot
       name: 'dsh-dot-life/dot'
       disabled: !!js "process.env.DSH_DOT_CONTACT === 'off'"
       config:
         # dot's home: her files live here. Her conversation is the one the plugin makes for her, not any session started here.
         home: !!js "process.env.DSH_DOT_HOME ?? ''"
-    # 6b. What she remembers (after Hermes and dsh-whale-inurqq): you, her own notes, the people she
-    #     meets in her apps, what happened. Her conversation is handed over to a fresh session past
-    #     handoffTokens (long before dsh's own compaction at 80% of the window). Files: <home>/memory/.
-    - id: dot-memory
-      name: 'dsh-dot-life/memory'
-      disabled: !!js "process.env.DSH_DOT_MEMORY === 'off'"
-      config:
-        home: !!js "process.env.DSH_DOT_HOME ?? ''"
-        # Next to another memory plugin: auto (people-only when one is found) · full · people-only.
-        coexist: !!js "process.env.DSH_DOT_MEMORY_COEXIST ?? 'auto'"
-        # handoffTokens: 200000
-    # 7. Her persona and her own time (the component keeps the name interlude). Shares dot's home: <home>/interlude/.
-    - id: dot-interlude
-      name: 'dsh-dot-life/interlude'
-      disabled: !!js "process.env.DSH_DOT_INTERLUDE === 'off'"
-      config:
-        home: !!js "process.env.DSH_INTERLUDE_HOME ?? process.env.DSH_DOT_HOME ?? ''"
-    # 8. Her QQ on the computer (NapCat in the VM). /qq install once, /qq account <number>, /qq qr to log in.
+    # 7. Her QQ on the computer (NapCat in the VM). /qq install once, /qq account <number>, /qq qr to log in.
     - id: dot-qq
       name: 'dsh-dot-life/qq'
       disabled: !!js "process.env.DSH_DOT_QQ === 'off' || process.env.DSH_DOT_COMPUTER === 'off'"

@@ -1,7 +1,7 @@
 // dsh-dot/doctor: before (and whenever) her phone and computer are installed, check what the host
 // has to give them — hardware virtualization, disk, memory (Windows: commit charge), the adb and
 // emulator ports, the download servers — and say in plain words what is wrong and the command that
-// fixes it. `/dot doctor` runs it; dot also runs it once on first start and tells him what failed.
+// fixes it. The dot page's check and `/phone doctor` run it.
 import { execFile } from 'node:child_process';
 import { accessSync, constants, existsSync, statfsSync } from 'node:fs';
 import { arch, freemem, platform, totalmem } from 'node:os';
@@ -199,7 +199,7 @@ export async function diagnose({ phone, computer, home }, deps = hostDeps()) {
 }
 
 const MARK = { ok: '✅', warn: '⚠️', bad: '❌' };
-/** Plain text for /dot doctor and the IM: problems first, each with its fix. */
+/** Plain text for /phone doctor and the diagnostics: problems first, each with its fix. */
 export function report(items, { onlyProblems = false } = {}) {
   const order = { bad: 0, warn: 1, ok: 2 };
   const shown = [...items].sort((a, b) => order[a.level] - order[b.level]).filter((i) => !onlyProblems || i.level !== 'ok');

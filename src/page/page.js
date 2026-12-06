@@ -72,7 +72,7 @@ async function api(method, path, body) {
   if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
   return j;
 }
-const NAMES = { phone: '手机', computer: '电脑', gate: '审批', qq: 'QQ', dot: 'dot', interlude: '幕间', compat: '兼容', llm: '模型请求' };
+const NAMES = { phone: '手机', computer: '电脑', gate: '审批', qq: 'QQ', dot: 'dot', compat: '兼容', llm: '模型请求' };
 const APPLY = { live: '即时生效', 'restart-phone': '重启手机生效', 'restart-dsh': '重启 dsh 生效', create: '只对新建生效' };
 function level(s) { if (!s || s.state === 'off') return ''; if (/ready|on/.test(s.state)) return 'ok'; if (s.state === 'error') return 'bad'; return 'warn'; }
 function stateText(name, s) {
@@ -312,7 +312,7 @@ function stepBody(x) {
   if (x.id === 'doctor') return x.state === 'done' ? '' : '<p class="mute">先看看这台电脑能不能跑她的手机和电脑：虚拟化、磁盘、内存、端口、下载源。有问题的项能一键修的直接修。</p><p class="row"><button class="btn primary" data-go="doctor">开始体检</button><button class="btn" data-ack="doctorAck">我看过了，继续</button></p>';
   if (x.id === 'components') return x.state === 'done' ? '' : '<p class="mute">dsh-dot 由几个组件组成，在 dsh 的「插件」页里 dsh-dot-life 下面开关，改完重启 dsh：</p><ul class="mute small">'
     + '<li><b>phone</b> 她的手机（安卓模拟器，约 2 GB 下载）</li><li><b>computer + subprocess + gate</b> 她的电脑（Linux 虚拟机）和审批；QQ 需要它。不要电脑请设环境变量 DSH_DOT_COMPUTER=off，<b>别只关 subprocess</b>（dsh 会没法执行命令）</li>'
-    + '<li><b>qq</b> 她自己的 QQ</li><li><b>dot / memory / interlude</b> 她这个人：对话、记忆、幕间生活。只想要手机和电脑（自己的 agent 用）可以关掉这三个</li></ul><p class="row"><button class="btn primary" data-ack="componentsAck">就这样，继续</button></p>';
+    + '<li><b>qq</b> 她自己的 QQ</li><li><b>dot</b> 她这个人：她的对话。只想要手机和电脑（自己的 agent 用）可以关掉它</li></ul><p class="row"><button class="btn primary" data-ack="componentsAck">就这样，继续</button></p>';
   if (x.id === 'phone') {
     if (x.state === 'todo') return '<p class="mute">要下载约 2 GB（模拟器 + 安卓 15 系统），常见 10–30 分钟。需要接受 <a href="https://developer.android.com/studio/terms" target="_blank">Android SDK 许可</a>。</p><p class="row">存储 <select id="phGb"><option>8</option><option selected>16</option><option>32</option><option>64</option></select> GB（建好后不能改）<button class="btn primary" id="phGo">接受许可并安装</button></p><div class="msg" id="phMsg"></div>';
     if (x.state === 'working') return '<p>' + esc(x.detail) + '</p><p class="mute small">装的过程中可以关掉这页，照常用 dsh。</p>';
@@ -324,7 +324,6 @@ function stepBody(x) {
     if (x.state === 'blocked') return '<pre class="fix" style="color:var(--bad)">' + esc(x.detail) + '</pre><p class="row"><button class="btn primary" id="cmCn">改用国内镜像</button><button class="btn" data-go="doctor">去体检</button></p><div class="msg" id="cmMsg"></div>';
     return '<p class="mute">' + esc(x.detail) + '</p>';
   }
-  if (x.id === 'persona') return x.state === 'done' ? '<p class="mute">' + esc(x.detail) + '</p>' : '<p class="mute">她是谁：从 <a href="https://typ0.space" target="_blank">HDSI 预设站</a> 挑一个角色，复制分享码粘到这里。</p><p class="row"><input type="text" id="pcCode" placeholder="分享码" style="width:180px"><button class="btn primary" id="pcGo">导入</button><button class="btn" data-ack="personaSkip">先用内置人设</button></p><div class="msg" id="pcMsg"></div>';
   if (x.id === 'qq') return x.state === 'done' ? '<p class="mute">' + esc(x.detail) + '</p>' : '<p class="mute">她用自己的 QQ 小号。先填号码，再安装并扫码登录（用她手机上的 QQ 扫，或你自己的手机）。</p>'
     + '<div class="set"><label>你的 QQ 号<br><span class="key">你的私聊算你本人说的话</span></label><div class="row"><input type="text" id="qqOwner" value="' + esc(x.owner) + '" style="width:140px"><button class="btn" id="qqOwnerGo">保存</button></div></div>'
     + '<div class="set"><label>她的 QQ 号</label><div class="row"><input type="text" id="qqAcc" value="' + esc(x.account) + '" style="width:140px"><button class="btn" id="qqAccGo">保存</button></div></div>'
@@ -352,7 +351,6 @@ async function loadSetup(force) {
   on('phGo', () => act('phone-accept', $('phMsg'), { gb: Number($('phGb').value) }).then(() => setTimeout(() => loadSetup(true), 800)));
   on('phRetry', () => act('phone-retry', $('phMsg')));
   on('cmCn', async () => { try { await api('POST', '/fix/computer-image-cn'); $('cmMsg').className = 'msg ok'; $('cmMsg').textContent = '已改成国内镜像。完全退出 dsh 再打开，电脑会重新下载。'; } catch (e) { $('cmMsg').className = 'msg err'; $('cmMsg').textContent = e.message; } });
-  on('pcGo', () => act('persona-import', $('pcMsg'), { code: $('pcCode').value }).then(() => setTimeout(() => loadSetup(true), 500)));
   on('qqOwnerGo', () => act('qq-owner', $('qqMsg'), { number: $('qqOwner').value.trim() }));
   on('qqAccGo', () => act('qq-account', $('qqMsg'), { number: $('qqAcc').value.trim() }));
   on('qqInst', () => act('qq-install', $('qqMsg'), { backend: $('qqBe').value }));

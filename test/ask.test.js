@@ -1,15 +1,12 @@
-// dsh-dot/ask: a model outside she can ask (dot.ask). The command is run here as the real thing is: spawn, no shell,
+// dsh-dot/trunk/ask: a model outside she can ask (dot.ask). The command is run here as the real thing is: spawn, no shell,
 // an empty temp folder, killed at its time — with `node -e` standing in for agy.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { apply } from '../src/dot/core.js';
-import { askSettings, createAsk, resolveCommand, ANSWER_MAX } from '../src/dot/ask.js';
+import { askSettings, createAsk, resolveCommand, ANSWER_MAX } from '../src/trunk/ask.js';
 import { prompt, raw } from '../src/prompts.js';
-import { DOT_TOOLS, HER_TOOLS } from '../src/tool-prefixes.js';
-import { hookTable } from './hooks.js';
 
 const node = (script, extra = {}) => ({ command: [process.execPath, '-e', script, '{question}'], name: 'Gemini', ...extra });
 /** A fake command that writes what it got (argv, cwd, what is in cwd, stdin) to `file` and answers. */
@@ -20,13 +17,12 @@ function asker(raw, { used = 0 } = {}) {
   return { a, audit, count: () => n };
 }
 
-test('ask: with no dot.ask.command there is no ask (askSettings null), and the tool names are classified as hers', () => {
+test('ask: with no dot.ask.command there is no ask (askSettings null)', () => {
   assert.equal(askSettings(undefined), null);
   assert.equal(askSettings({ name: 'Gemini' }), null);
   assert.equal(askSettings({ command: [] }), null);
   assert.equal(createAsk({ settings: null, used: () => 0, use() {} }), null);
   assert.deepEqual(askSettings({ command: ['agy', '-p', '{question}'] }), { command: ['agy', '-p', '{question}'], name: 'agy', timeoutMs: 90000, perDay: 50 });
-  assert.ok(DOT_TOOLS.includes('ask') && HER_TOOLS.includes('ask'));
 });
 
 test('ask: the question reaches the command as one argument, untouched — quotes, line breaks, $(), backticks, {question} — with only the frame before it; stdin closed; an empty temp folder, removed after', async () => {
@@ -100,56 +96,4 @@ test('ask: one at a time — a second question while one is out is told so at on
   assert.equal((await first).status, 'answered');
   assert.equal(count(), 1);
   assert.equal((await a.ask('三')).status, 'answered');
-});
-
-// The plugin as it is put together: the tool is there only with dot.ask.command, and today's count is in
-// dsh-dot-state.json (the day stats), so a restart does not start it again.
-function plugin(dsh, cfg) {
-  process.env.DSH_HOME = dsh;
-  const home = join(dsh, 'dot');
-  const { add: addHook } = hookTable();
-  const tools = {}, effects = [];
-  const services = { tools: { register: (t) => { tools[t.name] = t; return () => {}; } } };
-  const ctx = {
-    logger: () => ({ info() {}, warn() {}, error() {}, debug() {} }),
-    on: (name, fn, opts) => { if (name !== 'session/event') addHook(name, fn, opts); },
-    effect(fn) { effects.push(fn()); },
-    systemPrompt: { context() {}, section() { return () => {}; }, getSectionOrder: () => 0 },
-    inject(deps, fn) { if (deps.every((d) => this.get(d))) fn({ ...this, ...Object.fromEntries(deps.map((d) => [d, this.get(d)])) }); },
-    get: (name) => (name === 'systemPrompt' ? ctx.systemPrompt : services[name]),
-    provide: (name, v) => { services[name] = v; },
-  };
-  apply(ctx, { home, budgetPollSeconds: 0, awakeHours: '00:00-24:00', ...cfg });
-  return { tools, services, shown: (v) => tools.ask.output.render({}, v)[0].text, stop: () => { for (const d of effects) if (typeof d === 'function') d(); } };
-}
-
-test('ask in the plugin: no tool without dot.ask.command; with it, the description says the facts, results read as she sees them, and the day\'s count survives a restart', async () => {
-  const dsh = mkdtempSync(join(tmpdir(), 'dsh-ask-'));
-  writeFileSync(join(dsh, 'dsh-dot-state.json'), JSON.stringify({ lastSession: 's1' }));
-  const off = plugin(dsh, {});
-  assert.equal(off.tools.ask, undefined);
-  assert.ok(off.tools.hands && off.tools.say);
-  off.stop();
-
-  const on = plugin(dsh, { ask: node("process.stdout.write('猫的昵称。')", { perDay: 2 }) });
-  assert.equal(on.tools.ask.description, prompt('dot.ask-tool', { name: 'Gemini', limit: '一天最多问 2 次。' }));
-  assert.match(on.tools.ask.description, /问 Gemini/);
-  assert.match(on.tools.ask.description, /离开这台机器/);
-  assert.deepEqual(Object.keys(on.tools.ask.parameters.properties), ['question']);
-  const r = await on.tools.ask.execute({ question: '哈基米是什么' });
-  assert.equal(on.shown(r), '猫的昵称。\n（以上是 Gemini 说的，没核实。今天还能问 1 次。）');
-  assert.equal(on.services.dshDot.stats().asked, 1);
-  on.stop();
-
-  const again = plugin(dsh, { ask: node("process.stdout.write('又一个。')", { perDay: 2 }) });
-  assert.equal(again.shown(await again.tools.ask.execute({ question: '二' })), '又一个。\n（以上是 Gemini 说的，没核实。今天还能问 0 次。）');
-  const refused = await again.tools.ask.execute({ question: '三' });
-  assert.equal(again.shown(refused), '没问成：今天的 2 次已经问完了，明天再问。今天还能问 0 次。');
-  again.stop();
-  assert.equal(JSON.parse(readFileSync(join(dsh, 'dsh-dot-state.json'), 'utf8')).stats.asked, 2);
-
-  const nolimit = plugin(mkdtempSync(join(tmpdir(), 'dsh-ask-')), { ask: { command: ['no-such-ask-cmd'], name: 'Gemini', perDay: 0 } });
-  assert.doesNotMatch(nolimit.tools.ask.description, /一天最多/);
-  assert.match(nolimit.shown(await nolimit.tools.ask.execute({ question: 'x' })), /^没问成：找不到 no-such-ask-cmd（.*）。$/);
-  nolimit.stop();
 });

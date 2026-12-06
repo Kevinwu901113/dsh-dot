@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
-import { apply, selfMessage, segmentsToText, groupWanted, mentionedSelf, parseTarget, onebotConfig, imageSource, publicHttpUrl, urlRefusal, assertSafeQQ, assertSafePort, scorePrompt, parseScore, markerOf, typedImages, imageMarker, sentRef, imageType, notImage, sendGate, sendReport, inputStatus, parseIgnore, createLoopBreaker } from '../src/qq/qq.js';
+import { apply, selfMessage, segmentsToText, groupWanted, mentionedSelf, parseTarget, onebotConfig, imageSource, publicHttpUrl, urlRefusal, assertSafeQQ, assertSafePort, scorePrompt, parseScore, markerOf, typedImages, imageMarker, sentRef, imageType, notImage, sendGate, sendReport, parseIgnore, createLoopBreaker } from '../src/qq/qq.js';
 
 test('segmentsToText, groupWanted, parseTarget, onebotConfig', () => {
   assert.equal(segmentsToText([{ type: 'at', data: { qq: '111' } }, { type: 'text', data: { text: ' 在吗' } }, { type: 'image', data: {} }], '111'), '@我 在吗[图片]');
@@ -96,14 +96,12 @@ test('qq: boots with the computer — configures, starts NapCat, connects throug
   sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'group', group_id: 777, user_id: 20002, self_id: 10001, message: [{ type: 'text', data: { text: '随便聊聊' } }], sender: { card: '宽' } }));
   assert.equal(got.length, before);
   got.splice(1);
-  // own messages and un-mentioned group chatter are ignored; an @ wakes; every group message is told as seen, words left out
-  const seen = []; h.ctx.dshQq.onGroupSeen((e) => seen.push(e));
+  // own messages and un-mentioned group chatter are ignored; an @ wakes
   sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'private', user_id: 10001, self_id: 10001, message: [{ type: 'text', data: { text: 'me' } }] }));
   sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'group', group_id: 777, user_id: 30003, self_id: 10001, message: [{ type: 'text', data: { text: 'noise' } }], sender: { card: '路人' } }));
   sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'group', group_id: 777, user_id: 30003, self_id: 10001, message: [{ type: 'at', data: { qq: '10001' } }, { type: 'text', data: { text: ' 来看这个' } }], sender: { card: '路人' } }));
   assert.equal(got.length, 2);
   assert.deepEqual([got[1].kind, got[1].groupId, got[1].text], ['group', '777', '@我 来看这个']);
-  assert.deepEqual(seen.map((e) => [e.groupId, e.userId, e.mentioned, Object.keys(e).sort().join()]), [['777', '30003', false, 'at,groupId,mentioned,userId'], ['777', '30003', true, 'at,groupId,mentioned,userId']]);
   // sending: the tool → OneBot action with echo; bubbles split
   const tool = h.tools.find((t) => t.name === 'qq_send');
   const p = tool.execute({ to: 'owner', text: '在\n刚看到' });
@@ -136,7 +134,6 @@ test('qq: boots with the computer — configures, starts NapCat, connects throug
   assert.deepEqual(h.fetched, ['https://multimedia.nt.qq.com.cn/download?fileid=1&rkey=x'], 'downloaded once');
   assert.equal(readFileSync(join(process.env.DSH_HOME, 'stickers', `${id}.img`)).toString(), 'GIF89a', 'kept on disk');
   assert.match(h.sections[0].text(), new RegExp(`说话时会自己挑着用.*${id}`), 'listed in her prompt');
-  assert.deepEqual(h.ctx.get?.('dshQq')?.stickerList?.().map((s) => s.id) ?? [id], [id], 'and for the call that writes her words');
   const ps = tool.execute({ to: 'owner', images: [`sticker:${id}`, 'face:179'] });
   await tick(5);
   assert.deepEqual(sock.sent[4].params.message, [{ type: 'image', data: { file: `base64://${Buffer.from('GIF89a').toString('base64')}`, sub_type: 1 } }]);
@@ -151,7 +148,7 @@ test('qq: boots with the computer — configures, starts NapCat, connects throug
   assert.equal(k1.isNew, true);
   assert.equal((await keep.execute({ image: '/sdcard/Pictures/x.jpg' })).id, k1.id);
   assert.match(h.sections[0].text(), new RegExp(`${k1.id}（无语）`));
-  assert.equal(h.ctx.dshQq.stickerCount(), 2);
+  assert.match((await h.cmd().handler({ rawInput: 'stickers' })).text, /stickers: 2 saved/);
   h.ctx.get = get0; delete h.ctx.dshPhone;
   // /qq qr pushes the QR to the phone album when the phone is up
   const pushed = [];
@@ -556,30 +553,6 @@ test('qq_send to him stops between bubbles once he speaks: the rest is not sent 
   h.stop();
 });
 
-test('input_status: NapCat\'s "正在输入" notice for his private chat reaches onTyping; anything else is ignored', async () => {
-  const ev = (o) => ({ post_type: 'notice', notice_type: 'notify', sub_type: 'input_status', user_id: 20002, ...o });
-  assert.deepEqual(inputStatus(ev({ status_text: '对方正在输入...', event_type: 1 }), '20002'), { typing: true });
-  assert.deepEqual(inputStatus(ev({ status_text: '', event_type: 2 }), '20002'), { typing: false });
-  assert.deepEqual(inputStatus(ev({ event_type: 1 }), '20002'), { typing: true });
-  assert.equal(inputStatus(ev({ status_text: '对方正在输入...' }), '30003'), null, 'someone else');
-  assert.equal(inputStatus(ev({ status_text: '对方正在输入...', group_id: 9 }), '20002'), null, 'a group');
-  assert.equal(inputStatus(ev({ sub_type: 'poke' }), '20002'), null);
-  assert.equal(inputStatus({ post_type: 'message', sub_type: 'input_status', user_id: 20002 }, '20002'), null);
-  assert.equal(inputStatus(ev({ status_text: '对方正在输入...' }), ''), null, 'no owner set');
-  const h = harness();
-  h.ctx.dshQq.setOwner('20002');
-  h.ready(); await tick(30);
-  const seen = [], heard = [];
-  h.ctx.dshQq.onTyping((t) => seen.push(t));
-  h.ctx.dshQq.onMessage((m) => heard.push(m));
-  FakeSocket.last.emit('message', JSON.stringify(ev({ self_id: 10001, status_text: '对方正在输入...', event_type: 1 })));
-  FakeSocket.last.emit('message', JSON.stringify(ev({ self_id: 10001, user_id: 30003, status_text: '对方正在输入...' })));
-  FakeSocket.last.emit('message', JSON.stringify(ev({ self_id: 10001, status_text: '' , event_type: 2 })));
-  assert.deepEqual(seen, [{ userId: '20002', fromOwner: true, typing: true }, { userId: '20002', fromOwner: true, typing: false }]);
-  assert.equal(heard.length, 0, 'a notice is not a message');
-  h.stop();
-});
-
 test('transcript notation typed as words is not sent: [图片] is dropped, [表情包 sticker:id] and [图 <ref>] become that image', () => {
   assert.deepEqual(markerOf('[图片]'), { image: '' });
   assert.deepEqual(markerOf('[图片×2]'), { image: '' });
@@ -673,7 +646,6 @@ test('qq: ignore list — hers to skip: the setting, and qq-bridge\'s bot from c
   const compat = { ignoredUins: () => ['30003'] };
   const get = h.ctx.get; h.ctx.get = (n) => (n === 'dshDotCompat' ? compat : get(n));
   const got = []; h.ctx.dshQq.onMessage((m) => got.push(m));
-  const seen = []; h.ctx.dshQq.onGroupSeen((e) => seen.push(e));
   h.ready(); await tick(30);
   const sock = FakeSocket.last;
   sock.emit('message', JSON.stringify({ post_type: 'meta_event', meta_event_type: 'lifecycle', sub_type: 'connect', self_id: 10001 }));
@@ -683,7 +655,6 @@ test('qq: ignore list — hers to skip: the setting, and qq-bridge\'s bot from c
   at(40004, 'a person');
   sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'private', user_id: 30003, self_id: 10001, message: [{ type: 'text', data: { text: 'pm' } }] }));
   assert.deepEqual(got.map((m) => m.userId), ['40004']);
-  assert.deepEqual(seen.map((e) => e.userId), ['40004'], 'an ignored number is not counted as seen either');
   const status = await h.cmd().handler({ rawInput: '' });
   assert.match(status.text, /not answered: 30003 \(30003: qq-bridge's bot\)/);
   h.stop();
@@ -766,34 +737,6 @@ test('a send that fails after some bubbles went out says which reached them and 
   h.stop();
 });
 
-test('what she said is told once, when it has gone out — her tool and a relay alike, only the bubbles that arrived; a notice of the plugin is not her words', async () => {
-  const h = harness();
-  h.ctx.dshQq.setOwner('20002');
-  h.ready(); await tick(30);
-  const sock = FakeSocket.last;
-  let fail = 0, n = 0;
-  sock.send = (s) => { const m = JSON.parse(s); sock.sent.push(m); const ok = !(fail && ++n >= fail); setTimeout(() => sock.emit('message', JSON.stringify(ok ? { status: 'ok', retcode: 0, data: { message_id: 1 }, echo: m.echo } : { status: 'failed', retcode: 120, message: '发送超时', echo: m.echo })), 0); };
-  const sent = [];
-  const off = h.ctx.dshQq.onSent((m) => sent.push(m));
-  const t0 = Date.now();
-  await h.ctx.dshQq.send('owner', '那就去睡一会');
-  const tool = h.tools.find((t) => t.name === 'qq_send');
-  await tool.execute({ to: 'user:30003', text: '在的' });
-  await h.ctx.dshQq.send('owner', '有个操作等你确认', [], { hers: false });
-  assert.deepEqual(sent.map((m) => [m.toOwner, m.said]), [[true, ['那就去睡一会']], [false, ['在的']]]);
-  assert.ok(sent[0].at >= t0 && sent[0].at <= sent[1].at, 'stamped when she began saying it');
-  fail = 2; n = 0;
-  await tool.execute({ to: 'owner', text: '到家了\n今天好累' });
-  assert.deepEqual(sent[2].said, ['到家了'], 'the bubble that reached him, not what she wrote');
-  n = 1;
-  await assert.rejects(tool.execute({ to: 'owner', text: '在吗' }));
-  assert.equal(sent.length, 3, 'nothing went out: nothing said');
-  off(); fail = 0;
-  await h.ctx.dshQq.send('owner', '晚安');
-  assert.equal(sent.length, 3);
-  h.stop();
-});
-
 test('sends to one conversation go out one after another: the bubbles of two sends never interleave', async () => {
   const h = harness({}, { typingMsPerChar: 3 });
   h.ctx.dshQq.setOwner('20002');
@@ -808,14 +751,14 @@ test('sends to one conversation go out one after another: the bubbles of two sen
   h.stop();
 });
 
-test('qq: her own messages as the backend reports them — what this plugin sent is not news, what went out another way is told', async () => {
+test('qq: her own messages as the backend reports them — what this plugin sent is not news, what went out another way is audited', async () => {
   assert.deepEqual(selfMessage({ post_type: 'message_sent', message_type: 'private', user_id: 10001, target_id: 20002, self_id: 10001, message_id: 9, message: [{ type: 'text', data: { text: '在' } }] }), { to: 'user:20002', text: '在', messageId: 9 });
   assert.deepEqual(selfMessage({ post_type: 'message', message_type: 'group', group_id: 777, user_id: 10001, self_id: 10001, message: 'hi' }), { to: 'group:777', text: 'hi', messageId: undefined });
   assert.equal(selfMessage({ post_type: 'message', message_type: 'private', user_id: 20002, self_id: 10001, message: 'x' }), null, 'someone else');
   const h = harness({}, { selfSettleMs: 20 });
-  const got = [], heard = [];
+  const heard = [];
   h.ctx.dshQq.onMessage((m) => heard.push(m));
-  h.ctx.dshQq.onSelf((m) => got.push(m));
+  const got = () => readFileSync(join(process.env.DSH_HOME, 'dsh-qq-audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.kind === 'self-message');
   h.ready(); await tick(30);
   const sock = FakeSocket.last;
   sock.emit('message', JSON.stringify({ post_type: 'meta_event', meta_event_type: 'lifecycle', sub_type: 'connect', self_id: 10001 }));
@@ -823,7 +766,7 @@ test('qq: her own messages as the backend reports them — what this plugin sent
   sock.emit('message', JSON.stringify({ post_type: 'message_sent', message_type: 'private', user_id: 10001, target_id: 20002, self_id: 10001, message_id: 71, message: [{ type: 'text', data: { text: '手机上回的' } }] }));
   sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'private', user_id: 10001, target_id: 20002, self_id: 10001, message_id: 71, message: [{ type: 'text', data: { text: '手机上回的' } }] }));
   await tick(60);
-  assert.deepEqual(got.map((m) => [m.to, m.text]), [['user:20002', '手机上回的']], 'once, though reported twice');
+  assert.deepEqual(got().map((m) => [m.to, m.chars]), [['user:20002', 5]], 'once, though reported twice');
   assert.equal(heard.length, 0, 'her own words never wake her');
   // sent by this plugin: its report (before or after the call returns) is not news
   const sending = h.ctx.dshQq.send('user:20002', '插件发的');
@@ -831,7 +774,7 @@ test('qq: her own messages as the backend reports them — what this plugin sent
   sock.emit('message', JSON.stringify({ post_type: 'message_sent', message_type: 'private', user_id: 10001, target_id: 20002, self_id: 10001, message_id: 72, message: [{ type: 'text', data: { text: '插件发的' } }] }));
   sock.emit('message', JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 72 }, echo: sock.sent.at(-1).echo }));
   await sending; await tick(60);
-  assert.equal(got.length, 1);
+  assert.equal(got().length, 1);
   h.stop();
 });
 

@@ -10,15 +10,10 @@
 //
 //   request                                        where                         class
 //   ─────────────────────────────────────────────  ────────────────────────────  ──────────
-//   memory consolidation, diary, fact lines          memory/memory.js complete()   background
 //   QQ group scoring (groupPolicy 'score')          qq/qq.js (marked)             background
-//   know-how reflection after a thing (howto)       dot/hands-wiring.js reflectOnce()  background
-//   the nightly check of her notes (nightcheck)     dot/hands-wiring.js (marked)  background
-//   a kept request sent again (/dot replay)         dot/replay.js (marked)        background
-//   her hands on her own business (her own time):   dot/core.js backgroundSessions background
-//     a thing for him is foreground
-//   her conversation: his words, QQ and app         —                             foreground
-//     notifications, her own time
+//   a request marked with background(), or of a     the caller                    background
+//     session registered with backgroundSessions
+//   her conversation, her hands                     —                             foreground
 //   anything else (other plugins, sessions we do   —                             foreground
 //     not know, compaction, titles)
 //
@@ -33,8 +28,8 @@
 //     (≤ 10 min), or the provider's retry-after — and halves the background cap (≥ 1) once per
 //     incident (refusals within 60 s of the counted one, e.g. dsh's retries, are the same incident);
 //     after 3 min without a 429 the cap grows back by 1 a minute (AIMD);
-//   - a background request never waits longer than `maxBackgroundWaitSeconds` (≤ 270 s, below dot's
-//     turnStallMs, so a step of her hands waiting here is never taken for a stalled turn), and stops waiting at once
+//   - a background request never waits longer than `maxBackgroundWaitSeconds` (≤ 270 s, so an agent step waiting
+//     here is never taken for a stalled turn), and stops waiting at once
 //     when its signal aborts (the adapter then ends it with dsh's own aborted finish);
 //   - `holdRetries`: see holdFor() — the one case a foreground request is touched;
 //   - the account run out (quota) or unusable (auth), by any request's finish: background requests are not sent at all
@@ -42,7 +37,6 @@
 //     the provider's retry-after has passed (the next one is then let through to try); whoever listens (onAccount)
 //     is told when it starts and ends;
 //   - nothing in here may break a model call: any error in the bookkeeping lets the request through.
-import { createHash } from 'node:crypto';
 import { sectionOf } from './settings.js';
 
 export const defaults = {
@@ -64,7 +58,7 @@ const COOLDOWN_MAX_MS = 600000;
 const RECOVER_AFTER_MS = 180000; // no 429 for this long: the cap grows again, repeated-hit count resets
 const RAISE_EVERY_MS = 60000;
 const FG_STALE_MS = 600000;      // a foreground request "in flight" this long is taken as abandoned (never iterated / dropped)
-// dot's turnStallMs is 300 s: a background agent step held longer would make her hands' turn look stalled.
+// A background agent step held longer than this would look stalled.
 const MAX_WAIT_CAP_SECONDS = 270;
 const JITTER = 0.25;
 
@@ -92,11 +86,10 @@ function normalize(c = {}) {
 // ── the reasoning effort of her background work ──
 // dsh has one model selector: changing the effort in any conversation also becomes the default every
 // hand-built request reads (currentSelection). Turning thinking off for a chat that should sound like a
-// person therefore turned it off for memory consolidation and the howto reflection as well — the work
-// where it matters. So background work has its own setting (`llm.workEffort`), and the selector is left
+// person therefore turned it off for background work as well — the work where it matters. So background work has its own setting (`llm.workEffort`), and the selector is left
 // to mean what he set it for: the conversation in front of him.
 //
-//   hand-built requests (memory, howto reflection): the caller asks here;
+//   hand-built requests: the caller asks here;
 //   QQ group scoring (one digit out): always 'off';
 //   her conversation, her hands, and everything that is not ours: untouched.
 //
@@ -123,7 +116,7 @@ export async function effortFor(ctx, route, want) {
     if (wanted === follow) return { effort: follow, why: 'same' };
     const key = `${route.provider}\0${route.model}\0${wanted}`;
     if (!effortOk.has(key)) {
-      // A component that did not inject `llm` (dot) may not read ctx.llm at all: each way is tried on its own.
+      // A component that did not inject `llm` may not read ctx.llm at all: each way is tried on its own.
       let llm;
       try { llm = ctx?.get?.('llm'); } catch { /* next */ }
       if (!llm) { try { llm = ctx?.llm; } catch { /* none */ } }
@@ -194,8 +187,6 @@ export function outcomeOf(reason, { text = '', calls = [] } = {}) {
   return { kind: 'ok', code: '', message: '', retryable: false };
 }
 
-/** A failed outcome as one short line (an audit field, a line for him): "quota (QUOTA): Insufficient Balance". */
-export const outcomeText = (o) => (o ? `${o.kind}${o.code && o.code !== o.kind ? ` (${o.code})` : ''}${o.message ? `: ${o.message}` : ''}` : '');
 
 /**
  * The gate's logic, clock-injectable. `config`: the `llm` settings section; `now`/`setTimer`/
@@ -334,7 +325,7 @@ export function createGate({ config = {}, now = Date.now, setTimer = setTimeout,
     const p = P(String(options?.provider ?? '?'));
     refresh(p, t);
     const rec = { p, cls: classify(options), session: options?.sessionId ? String(options.sessionId) : '', started: false, signal: options?.signal };
-    p.effort[rec.cls] = options?.reasoningEffort ? String(options.reasoningEffort) : 'default'; // what was really sent: shown on /dot
+    p.effort[rec.cls] = options?.reasoningEffort ? String(options.reasoningEffort) : 'default'; // what was really sent: shown in its status
     // An already aborted request is not counted: the adapter ends it at once without a provider call.
     if (rec.signal?.aborted) return { rec, wait: null };
     if (rec.cls === 'foreground') {
@@ -444,14 +435,6 @@ export function createGate({ config = {}, now = Date.now, setTimer = setTimeout,
     config: cfg,
     /** The `llm/stream` listener body: delays (when it must) and observes one request. */
     wrap(options, next) {
-      // What reaches the model when dot's voice writes her words (dot/say.js), as this listener sees it: the system's
-      // length and fingerprint, how many tools, which roles — to check that nothing is put in front of her card.
-      try {
-        if (options?.messages?.[0]?.source?.form === 'say') {
-          const sys = String(options.system ?? '');
-          note('say-request', { systemChars: sys.length, systemSha: createHash('sha256').update(sys).digest('hex').slice(0, 12), tools: Array.isArray(options.tools) ? options.tools.length : 0, roles: options.messages.map((m) => m.role).join(','), userChars: options.messages.reduce((n, m) => n + (Array.isArray(m.content) ? m.content.reduce((k, c) => k + String(c?.text ?? '').length, 0) : String(m.content ?? '').length), 0) });
-        }
-      } catch { /* never in the way */ }
       try { const refused = refuse(options); if (refused) return refused; } catch (err) { debug(`llm gate: ${err.message}; request let through`); }
       let booked;
       try { booked = begin(options); } catch (err) { debug(`llm gate: ${err.message}; request let through`); return next(); }
@@ -499,7 +482,7 @@ export function createGate({ config = {}, now = Date.now, setTimer = setTimeout,
   };
 }
 
-/** One line for /dot. */
+/** One line on the gate's state. */
 export function statusLine(st) {
   if (!st) return 'model requests: gate not installed';
   const head = st.pacing ? `background ≤${st.backgroundRpm}/min, waits ${st.quietSeconds} s after yours, ≤${st.maxWaitSeconds} s` : 'pacing off (llm.backgroundRpm 0)';

@@ -2,10 +2,10 @@
 
 # ◎ dsh-dot
 
-**Turn your [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) into dot · a character with a persona, a memory and a life of her own**
+**Turn your [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) into dot · a character with a persona and a memory**
 
 Once installed, you are no longer talking to an agent. You are talking to her.<br>
-She remembers you, keeps living between your conversations, and has her own phone and computer.
+She remembers you, and has her own QQ, phone and computer.
 
 [![npm](https://img.shields.io/npm/v/dsh-dot-life?style=flat-square&color=4f46e5&label=npm)](https://www.npmjs.com/package/dsh-dot-life)
 [![license](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
@@ -31,21 +31,19 @@ She remembers you, keeps living between your conversations, and has her own phon
 
 ## ✨ What makes her different
 
-- 🎭 **She sounds like herself.** The step that writes her words reads only her persona card and your recent conversation: no tools, and none of dsh's own agent prompt. The card is a Markdown file; import a community preset or write your own, and she speaks by the new one as soon as you save it.
-- 📒 **Things have an outcome.** Everything you ask of her goes into a book: under way, done, stuck, not done, stopped by whom, whose reply it is waiting for, what it cost. She reports progress only from that book. If it didn't work, she says so. She doesn't make progress up.
-- 🛠️ **She gets better at her phone and computer.** Each app, the phone itself and the computer have a know-how book. Pitfalls become lessons; a route that worked becomes a shortcut, with a count of how many times it has worked. The same task gets faster, more accurate and cheaper.
-- 🔒 **Nothing behind your back.** Money is off-limits. Steps only you can take (paying, codes, QR sign-ins, face checks) are left for you. Installing apps, calling, deleting, signing up and the like are asked about in the chat first, and done only once you say yes. Code decides which is which from the screen, not from what she says. There is no approve button.
-- 🌙 **She has a life between conversations.** She keeps hours: past her usual time and after a quiet spell she falls asleep, writes the day's diary and tidies her notes. Your message wakes her; anything else waits until she is up. When things have been quiet on your side for a while (half an hour by default), or her day has just begun, she gets time of her own, with no task and a folder that is hers alone; once used, the next one waits until you have talked to her again or a new day starts, and during it she can set herself a "come back in a while". She remembers what you said and the people around you, and the people she meets herself.
+- 🎭 **She is one conversation.** The persona card you write is her system prompt as it is; dsh's own agent preamble and runtime context are not given to her. She speaks only through `send` (one to three messages at a time); anything else she writes in her conversation is read by no one.
+- 📝 **She keeps her own memory.** Her memory is one file, `~/dot/her/记忆.md`, which she writes herself with `write` and `edit`; it has a length limit, and when it is full she tidies it before writing more.
+- 🤲 **Her hands.** What needs doing she hands to her hands (dsh's own subagents): her phone, her computer (shell and browser), looking things up. Several can work at once; each comes back with one message, and whether and how to tell you is hers.
+- 🔒 **One valve: no money.** Before every call of hers and of her hands there is one check: payment links, money apps and sites, the words on pay buttons. A call that touches money is not made, and she is told why.
+- ⏰ **Reminders, and a chance.** She can set herself reminders; after a quiet spell on both sides, a system message now and then tells her the time and when you last talked. Whether to write to you is hers.
 
 ## 🧰 What she has
 
-- 📱 **A phone.** The plugin downloads and builds an Android emulator (no Java or Android Studio); you watch it inside dsh. She installs her own apps (asking you first) and stays signed in. Messages from people wake her; apps' own pushes don't, and are shown to her the next time she is up.
-- 🖥️ **A computer.** A bundled microVM (no Docker needed): shell, browser, desktop, live view. Her commands on this computer run inside it, not on your machine. Scheduled jobs push to your IM when there is a result, and stay quiet when there isn't.
-- 💬 **A QQ account.** QQ runs on her computer, the same account as on her phone. Your message wakes her in 1–2 seconds; she replies in several short messages (or one message with line breaks when you want the whole thing in one piece), sends stickers and saves pictures people send. You choose when group chats wake her. In a group she knows you by your QQ number, so someone who takes your name does not pass as you. She knows the groups she is in, and what you tell her about a group or a person she can keep in your own words, in front of her whenever she speaks there.
+- 📱 **A phone.** The plugin downloads and builds an Android emulator (no Java or Android Studio); you watch it inside dsh. Her hands install her apps, and she stays signed in.
+- 🖥️ **A computer.** A bundled microVM (no Docker needed): shell, browser, desktop, live view. Her hands' commands run inside it, not on your machine.
+- 💬 **A QQ account.** QQ runs on her computer, the same account as on her phone. Messages from one place go into her conversation as one, after 2 seconds of quiet (8 at most); she answers with `send`, pictures and stickers included. You choose when group chats wake her. In a group she knows you by your QQ number, so someone who takes your name does not pass as you.
 
-She can do things in different places at once: browsing on the phone, working on the computer, looking something up on the web, without one holding up the other. Each place does one thing at a time; if it is busy, a new thing doesn't quietly join a queue: she is told right away what is going on there and decides herself whether to wait, add a word to it, use another place, or stop it first.
-
-With `dot.ask` set, she can take a meme, a word or a fact she doesn't know to a model outside (for instance Gemini through the Antigravity CLI, run as a command on your machine): only the question she writes goes out, the answer comes back to her as it is and marked unchecked, and whether to remember it is hers to decide ([how](docs/USAGE.md#问外面的模型)).
+With `dot.ask` set, she can take a meme, a word or a fact she doesn't know to a model outside (for instance Gemini through the Antigravity CLI, run as a command on your machine): only the question she writes goes out, and the answer comes back to her as it is and marked unchecked ([how](docs/USAGE.md#问外面的模型)).
 
 The phone and the computer each have a power switch (`/phone off`, `/computer off`, or the top of the dot settings page); off stays off across restarts.
 
@@ -56,7 +54,7 @@ The phone and the computer each have a power switch (`/phone off`, `/computer of
 | You want | Do this |
 |---|---|
 | **All of her**: persona, memory, phone, computer, QQ | Install below, then walk through "dot 设置" |
-| **Just a phone and a computer**, no character | After installing, turn off the dot / memory / interlude / qq components on the plugin page; the tools stay `mcp__dot-phone__*` / `browser_*` and `bash` |
+| **Just a phone and a computer**, no character | After installing, turn off the dot / qq components on the plugin page; the tools stay `phone_*` / `browser_*` and `bash` |
 | **Already using [qq-bridge](https://github.com/Derpyu520/qq-bridge)** | Just install; the plugin keeps the two apart on its own. See [docs/qq-bridge.md](docs/qq-bridge.md) |
 
 ### Install
@@ -76,7 +74,7 @@ dsh plugin --profile web add dshmarket
 
 ```bash
 "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add \
-  dsh-dot-life @xmanrui/dsh-im
+  dsh-dot-life
 open -a "DeepSeek Harness"
 ```
 </details>
@@ -86,7 +84,7 @@ open -a "DeepSeek Harness"
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd" plugin --profile desktop add `
-  dsh-dot-life @xmanrui/dsh-im
+  dsh-dot-life
 ```
 </details>
 
@@ -101,21 +99,20 @@ dsh plugin --profile desktop add github:Kevinwu901113/dsh-dot   # from source
 
 ### First setup
 
-Reopen dsh and click **"dot 设置"** in the left sidebar, then go step by step: check this computer → pick components → phone → computer → persona → QQ. Settings, the health check (with one-click fixes) and the diagnostics bundle are on the same page.
+Reopen dsh and click **"dot 设置"** in the left sidebar, then go step by step: check this computer → pick components → phone → computer → QQ. Settings, the health check (with one-click fixes) and the diagnostics bundle are on the same page.
 
 <details>
 <summary><b>What each step does</b></summary>
 
-1. **Persona**: she reads the persona card `~/dot/persona.md`. Generate it from a community preset with `/interlude preset <share code>` ([typ0.space](https://typ0.space)), or write it yourself. The card is split by its `## ` headings; which part goes to whom is in `~/dot/persona/parts.json`.
+1. **Persona**: she reads the persona card `~/dot/persona.md`, which you write; it goes into her system prompt as it is.
 2. **Phone**: once you accept the Android SDK license, the plugin downloads the emulator and system image (about 2 GB, usually 10–30 minutes) and boots it. Keep chatting meanwhile. Storage size can only be set before it is built.
-3. **Apps and sign-ins**: use the phone view like a real phone, or let her install apps herself. She signs in from her own account book; codes, QR scans and face checks need you, and she stops and asks.
-4. **QQ**: she signs in to QQ on her computer by scanning with the phone camera; see [docs/qq.md](docs/qq.md). Or connect WeChat, Feishu or an official bot through dsh-im.
+3. **Apps and sign-ins**: use the phone view like a real phone, or let her hands install apps.
+4. **QQ**: she signs in to QQ on her computer by scanning with the phone camera; see [docs/qq.md](docs/qq.md).
 5. **Computer**: on by default; set `DSH_DOT_COMPUTER=off` to skip it. Watching the live view from outside: [docs/computer.md](docs/computer.md).
 
 The same in commands:
 
 ```text
-/interlude preset 6QA0-1PD6 # import a persona; use any share code you like
 /phone doctor               # health check: virtualization, disk, memory, ports, mirrors; fixable ones via /phone doctor fix <id>
 /phone accept               # accept the Android SDK license; the phone installs itself (/phone accept 32 for 32 GB storage)
 /qq install → /qq account <spare account> → /qq start → /qq qr
@@ -144,76 +141,56 @@ Yes, it is possible. Platforms' terms forbid automation. **Give her spare accoun
 <details>
 <summary><b>Will she touch my stuff?</b></summary>
 
-Her commands run in her own VM and emulator, not on your computer, except folders you share with her. When you ask her for something on this computer of yours, she can do it from the command line too: looking-only commands run directly, anything that changes, installs or connects out is asked about first; in her own time she doesn't touch your computer. On her own devices, anything with consequences falls into four tiers: money is never touched; what only you can do (paying, codes, QR, face) waits for you; installing apps, calling, texting, deleting, signing up, messaging strangers, connecting out from the computer or changing your shared files are asked about in the chat first; the rest is hers. A "yes" covers that one thing; "from now on, fine" makes it standing. Every step she takes is in the audit log.
-
-</details>
-
-<details>
-<summary><b>Will she burn through tokens?</b></summary>
-
-Her daily spend is shown in the dot panel on the right. A thing that costs more than its cap stops and asks you whether to go on; her own time has a per-session and a daily cap; the same error over and over gets the thing stopped by code. All caps are in [docs/SETTINGS.md](docs/SETTINGS.md).
-
-</details>
-
-<details>
-<summary><b>She suddenly stopped answering?</b></summary>
-
-If the model account has run out of quota or balance, or its sign-in / API key no longer works, you get a message from the plugin (not from her) saying which it is and what to do, instead of a vague "something went wrong"; her background work such as tidying her memory pauses and stops retrying meanwhile. Once you have topped up or fixed it, send her a line: she answers normally again and the background work picks up by itself. If one of her turns fails for another reason, or a message of yours never reached her, the plugin tells you too.
+Her hands' commands run in her own VM and emulator, not on your computer, except folders you share with her; her own files are read and written only under `~/dot/her`. Before every call of hers and of her hands there is one valve: anything that touches money (payment links, money apps and sites, pay buttons) is not done. When you use her computer from your own dsh sessions, risky commands and browser actions that touch money are asked about first. Every step is in the audit log.
 
 </details>
 
 <details>
 <summary><b>I get 429s while chatting</b></summary>
 
-Her background requests (memory upkeep, operating the phone and computer) queue behind your conversation and don't take your quota. If you still hit 429, lower `llm.backgroundRpm`.
+With group messages rated (`/qq group score`), the rating requests queue behind your conversation and don't take your quota. If you still hit 429, lower `llm.backgroundRpm`.
 
 </details>
 
 <details>
 <summary><b>How do I change what she says or her prompts?</b></summary>
 
-Edit `~/dot/persona.md` for the persona. Every prompt the plugin gives her is editable too: send `/dot prompts` in dsh and open the local address it returns; edits are saved to `~/dot/prompts/` and override the built-in ones.
+Edit `~/dot/persona.md` for the persona. Every prompt the plugin gives her is editable too: run `npm run prompts` in the plugin's folder and open the local address it prints; edits are saved to `~/dot/prompts/` and override the built-in ones.
 
 </details>
 
 ## 🧩 How it works
 
-dsh runs the conversation, calls the tools and carries the IM. dsh-dot decides **who is in that conversation**. In her sessions, dsh's own agent preamble is replaced with her persona, her memory and the days she has just lived; in other workspaces dsh is still dsh. Her conversation is only the one the plugin opens for her: a session you start by hand in the dot workspace is an ordinary dsh session, not her.
+dsh runs the conversation and calls the tools; dsh-dot decides **who is in that conversation**. Her conversation is only the one the plugin opens for her: a session you start by hand in her folder is an ordinary dsh session, not her.
 
 ```mermaid
 flowchart LR
-    you(["👤 You<br/>QQ / WeChat / Feishu"])
-    decide["She decides<br/>persona · memory · book"]
-    hands["Her hands<br/>one session per thing"]
-    voice["She speaks<br/>persona card only"]
-    book[("Book of things")]
+    you(["👤 You<br/>QQ"])
+    her["Her conversation<br/>persona card · memory file"]
+    hands["Her hands<br/>dsh subagents"]
     phone["📱 Phone"]
     computer["🖥️ Computer"]
 
-    you -->|message| decide
-    decide -->|hand over a thing| hands
+    you -->|messages, as one| her
+    her -->|send| you
+    her -->|hand| hands
     hands --> phone & computer
-    hands -->|done / not done / needs a decision| book
-    book --> decide
-    book --> voice
-    decide -->|what she wants to say| voice
-    voice -->|one way out| you
+    hands -->|one message when done| her
 ```
 
-- **Deciding**: her conversation reads her persona, memory and the book, and decides what to do and what to say.
-- **Doing**: each thing goes to a session of its own that only operates the phone and computer or looks things up, with no persona. Things in different places run at once; each comes back only when it is done, not done, or waiting on a decision.
-- **Speaking**: a separate call with only her persona card writes the words for you, and they leave by a single way out.
+- **In**: QQ messages, reminders due, her hands' results and what you type into dsh itself all reach her conversation in the same envelope.
+- **Out**: only `send`.
+- **Hands**: one subagent a thing, with the phone, computer and lookup tools only, no persona.
 
-There are seven components (persona and her own time, memory, the contact layer, phone, computer, QQ, and coexistence with other plugins), each of which can be turned off. Details in [docs/USAGE.md](docs/USAGE.md) (Chinese).
+Interfaces and details in [docs/INTERFACES.md](docs/INTERFACES.md) (Chinese); usage in [docs/USAGE.md](docs/USAGE.md) (Chinese).
 
 ## 💡 Design principles
 
-- **She is the subject.** Persona, memory and days come first; devices come after. Getting things done is a by-product.
-- **What code can decide, the model doesn't.** Which step needs you, whether a thing was done, how many times the same error came up: code counts and decides.
-- **One account of each thing.** Results come only from the book; neither she nor the step that speaks for her makes up another.
-- **Don't do for her what is hers to do.** She installs her own apps and lives her own days.
-- **The best code is no code.** Google's emulator + mobile-mcp for the phone, microsandbox for the computer, dsh-im for IM, dsh's own scheduler.
-- **Auditable.** Every tool call and every token spent is on record.
+- **She is the subject.** Persona and memory come first; devices come after. Getting things done is a by-product.
+- **What code can decide, the model doesn't.** Whether a call touches money, whether a message went out: code looks and says.
+- **Tools tell the truth.** Every call's result says what happened, so she can find causes herself.
+- **The best code is no code.** Google's emulator + mobile-mcp for the phone, microsandbox for the computer, dsh's own subagents for her hands and its own scheduler for reminders.
+- **Auditable.** Every tool call is on record.
 
 ## 🙏 Acknowledgements
 

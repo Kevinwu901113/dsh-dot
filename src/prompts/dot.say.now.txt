@@ -1,2 +1,0 @@
-line=（现在 {now}{since}）
-since=，在这之前你们 {ago}没说话

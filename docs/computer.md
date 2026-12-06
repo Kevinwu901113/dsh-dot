@@ -44,7 +44,7 @@ Status: v0.5.0, verified on dsh desktop 0.2.0-rc.2 (macOS, Apple silicon). Want 
 - agent 的浏览器在虚拟机里，登录态长期保留。它是三个工具：`browser_open`（打开网址、后退前进、换标签页）、`browser_look`（页面的字和能操作的东西，一行一个 `[ref] 类型「字」`；`find` 找一段字；`image` 附截图）、`browser_act`（`do`：click / type / select / press / hover / scroll / upload / wait，对象写 ref 或上面的字）。底下是 playwright-core 经网关（带密钥）连虚拟机里现成的 Chromium（CDP），页面用 Playwright 给 AI 的无障碍快照读；虚拟机里不另装东西。每个动作回新页面；ref 和字在动手前对着新读的页面再认一次，认不准不做。下载存在虚拟机的 `/home/gem/Downloads`，上传只收虚拟机里的路径。虚拟机镜像自带的 MCP 服务（两套 shell、文件工具、二十来个按序号点的浏览器工具）不再挂载。
 - 你随时可以打开实时画面观看或接手操作（扫码、验证码）。
 - shell（dsh 的 `bash`，在虚拟机里跑）**按地盘判**，审批信息附实时画面链接：虚拟机是她自己的电脑，在里面正常用电脑的都不问（`python -c`、`node -e`、`eval`、`nohup`、`chmod +x`、`crontab`、`systemctl`、在她自己目录里 `rm -rf`）；问的是离开这台机器或拿远程代码来跑（`curl | sh`、`curl | python`、`base64 -d | sh`、`ssh`、`scp`、`git push`）、毁盘（`dd if=`、`mkfs`、`shred`/`wipe`、`> /dev/sd*`）、`sudo`，以及对**和你的电脑共享的文件夹**的破坏性操作——`rm`、`mv`、`truncate`、`chmod`/`chown`、`find -delete`、`>` 覆盖写（`>>` 追加不算），按当时真实的共享路径判（换绑后新加的文件夹立刻算），跟着 `cd` 走；dsh 的 `bash` 在会话文件夹里跑（就是共享的那个），所以相对路径也算你的文件；一下删掉她整个家目录（`rm -rf ~`）或 `/` 也问；命令里出现受保护位置（`~/.ssh`、浏览器 profile/Cookies、`.aws`、`.env`、`/etc/shadow`、NapCat 配置等）**总是问**。浏览器的调用按「落在哪」判钱（`src/trunk/gate.js`：页面的域名、要点的按钮上的字、要开的网址），碰到钱就问；`browser` 模式下每个打开、操作都问，看页面不问。
-- dot 的手在这台电脑上做事时，不走上面的审批：浏览器的三个工具和手机一样只拦钱（`src/trunk/gate.js`，看工具自己说的「这一步落在哪」）；`bash` 仍是旧主干的四档闸门（`src/dot/gates.js` 的 `classifyComputer`）。
+- dot 和她的手在这台电脑上做事时，不走上面的审批：每次调用和手机一样只过一道阀门、只拦钱（`src/trunk/gate.js`，看工具自己说的「这一步落在哪」）。
 - 只共享 `mounts` 里列的文件夹，路径不变（没列：dsh 启动所在的文件夹能共享就共享它，否则 `~/dsh-computer/workspace`）。`autoShare: true` 时才按会话的工作区自动共享。
 - dsh 退出后虚拟机继续运行；下次启动自动连回同一台。
 

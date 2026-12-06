@@ -337,10 +337,10 @@ export function channelText({ qq, owner, groupPolicy, stickers }) {
   });
 }
 
-export function scorePrompt({ who, recent, message, group }) {
+export function scorePrompt({ recent, message, group }) {
   const fence = (s) => String(s ?? '').replace(/<<<|>>>/g, '‹‹');
   return {
-    system: prompt('qq.score.system', { who: who || prompt('qq.score.who') }),
+    system: prompt('qq.score.system', { who: prompt('qq.score.who') }),
     user: prompt('qq.score.user', { group, recent: fence(recent) || '（无）', message: fence(message) }),
   };
 }
@@ -454,22 +454,6 @@ export function qqToolGate(name, args = {}, cfg = {}, helpers = {}) {
 }
 
 /**
- * What a call says on QQ and to whom — her own qq_send, or one of the QQ backend's send actions: { to, text }
- * (to: "owner" | "user:<n>" | "group:<n>"), or null when the call sends no message.
- */
-export function qqSpoken(name, args = {}) {
-  if (name === 'qq_send') return { to: String(args?.to ?? ''), text: typeof args?.text === 'string' ? args.text : '' };
-  if (!String(name ?? '').startsWith(QQ_TOOL_PREFIX)) return null;
-  const action = typeof args?.action === 'string' ? args.action.trim() : '';
-  if (!QQ_SEND_ACTIONS.has(action)) return null;
-  let params = args.params ?? args.input ?? args.args ?? args.arguments ?? {};
-  if (typeof params === 'string') { try { params = JSON.parse(params); } catch { params = {}; } }
-  const msg = params?.message ?? params?.messages ?? '';
-  const text = typeof msg === 'string' ? msg : Array.isArray(msg) ? segmentsToText(msg.map((s) => (s?.type === 'node' ? { type: 'text', data: { text: segmentsToText(s.data?.content ?? []) } } : s))) : '';
-  return { to: params?.group_id ? `group:${params.group_id}` : params?.user_id ? `user:${params.user_id}` : '', text };
-}
-
-/**
  * A message of her own account as the backend reports it (sent from anywhere: this plugin, the backend's own tools,
  * her phone's QQ): { to, text, messageId }, or null for any other event. go-cqhttp style backends post
  * `message_sent`; others post an ordinary `message` whose user_id is her own. In a private chat the other side is
@@ -485,20 +469,6 @@ export function selfMessage(ev, selfId) {
   return { to, text: String(text ?? '').trim(), messageId: ev.message_id };
 }
 
-/**
- * A "he is typing" notice from the QQ backend, for his private chat only: `{ typing }`, or null when the
- * event is anything else. NapCat sends `{ post_type: 'notice', notice_type: 'notify', sub_type:
- * 'input_status', user_id, status_text: '对方正在输入...', event_type }` (an empty status_text when he
- * stops); SnowLuma may send nothing like it, and then nothing changes.
- */
-export function inputStatus(ev, owner) {
-  if (ev?.post_type !== 'notice' || ev.sub_type !== 'input_status') return null;
-  if (ev.notice_type !== undefined && ev.notice_type !== 'notify') return null;
-  if (!owner || String(ev.user_id ?? '') !== String(owner) || (ev.group_id && Number(ev.group_id) !== 0)) return null;
-  const text = String(ev.status_text ?? '');
-  return { typing: text ? /正在输入|typing/i.test(text) : Number(ev.event_type) === 1 };
-}
-
 /** Parse a `to` the model or dot gives: "user:123", "group:456", "owner", or a bare number (user). */
 export function parseTarget(to, owner) {
   const s = String(to ?? '').trim();
@@ -507,9 +477,6 @@ export function parseTarget(to, owner) {
   if (!m) return null;
   return /group|群/i.test(m[1] ?? '') ? { group_id: Number(m[2]) } : { user_id: Number(m[2]) };
 }
-
-/** A QQ target ("group:<n>", "user:<n>", a bare number) as the handle of its card ("qq:group:<n>", "qq:<n>"); '' for none. */
-export const handleOfTarget = (to) => { const t = parseTarget(to, ''); return t?.group_id ? `qq:group:${t.group_id}` : t?.user_id ? `qq:${t.user_id}` : ''; };
 
 function withFileLog(logger) {
   const file = join(dshHome(), 'dsh-qq.log');
@@ -598,9 +565,7 @@ export function apply(ctx, config = {}, deps = {}) {
   qq.onMessage = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
   // Her own messages as the backend reports them: what this plugin sent itself is known (by message id, or a send
   // to that conversation under way) and is not news; anything else went out some other way — the backend's own
-  // tools, her phone — and is told to the listeners, so it is on record as said wherever it was said.
-  const selfListeners = new Set();
-  qq.onSelf = (fn) => { selfListeners.add(fn); return () => selfListeners.delete(fn); };
+  // tools, her phone — and is audited, so it is on record as said wherever it was said.
   const ownIds = new Set(), sendingTo = new Map(), selfSeen = new Set();
   const cap = (set, n) => { while (set.size > n) set.delete(set.values().next().value); };
   const own = (id) => { if (id !== undefined && id !== null) { ownIds.add(String(id)); cap(ownIds, 400); } return id; };
@@ -616,17 +581,9 @@ export function apply(ctx, config = {}, deps = {}) {
     const timer = setTimeout(() => {
       if ((id && ownIds.has(id)) || busy || (sendingTo.get(m.to) ?? 0) > 0) return;
       audit({ kind: 'self-message', to: m.to, chars: m.text.length });
-      for (const fn of selfListeners) { try { fn({ to: m.to, text: m.text, at: new Date().toISOString(), messageId: m.messageId }); } catch (err) { logger.warn(`qq self listener: ${err.message}`); } }
     }, cfg.selfSettleMs);
     timer.unref?.();
   };
-  // Every group message that gets past the ignore list and the loop breaker, woken for or not: { groupId, userId,
-  // mentioned, at } — what memory counts on the group's card. No words: what is said there is not kept unless it wakes her.
-  const seenListeners = new Set();
-  qq.onGroupSeen = (fn) => { seenListeners.add(fn); return () => seenListeners.delete(fn); };
-  // "He is typing" (NapCat input_status notices, his private chat only): { userId, fromOwner, typing }.
-  const typingListeners = new Set();
-  qq.onTyping = (fn) => { typingListeners.add(fn); return () => typingListeners.delete(fn); };
   // When he last said something: a send to him stops between bubbles once he has spoken since it began.
   let lastOwnerAt = 0;
   qq.ownerSaidSince = (ts) => lastOwnerAt > ts;
@@ -1040,11 +997,7 @@ export function apply(ctx, config = {}, deps = {}) {
       if (ev.meta_event_type === 'heartbeat') { qq.connected = true; qq.selfId ||= String(ev.self_id ?? ''); if (qq.state !== 'connected') setState('connected'); }
       return;
     }
-    if (ev.post_type === 'notice') {
-      const st = inputStatus(ev, qq.owner);
-      if (st) for (const fn of typingListeners) { try { fn({ userId: String(ev.user_id), fromOwner: true, ...st }); } catch (err) { logger.warn(`qq typing listener: ${err.message}`); } }
-      return;
-    }
+    if (ev.post_type === 'notice') return;
     const selfId = String(ev.self_id ?? qq.selfId);
     const mine = selfMessage(ev, selfId);
     if (mine) { heardSelf(mine); return; }
@@ -1077,7 +1030,6 @@ export function apply(ctx, config = {}, deps = {}) {
       const g = groupLines.get(String(ev.group_id)) ?? [];
       g.push(`${who}：${text.slice(0, 120)}`); while (g.length > 8) g.shift(); groupLines.set(String(ev.group_id), g);
     }
-    if (isGroup) for (const fn of seenListeners) { try { fn({ groupId: String(ev.group_id), userId: String(ev.user_id), mentioned: mentionedSelf(ev, selfId), at: Date.now() }); } catch (err) { logger.warn(`qq group-seen listener: ${err.message}`); } }
     if (!wanted) return;
     // `fromOwner`: his words in her main line (private only). `owner`: the number is his, wherever it was said — in a
     // group it stays a group message, marked as his.
@@ -1186,8 +1138,7 @@ export function apply(ctx, config = {}, deps = {}) {
     const [provider, model] = cfg.scoreModel ? [cfg.scoreModel.split('/')[0], cfg.scoreModel.split('/').slice(1).join('/')] : [sel?.provider, sel?.model];
     if (!provider || !model) return;
     const lines = (groupLines.get(msg.groupId) ?? []).slice(0, -1).join('\n');
-    const who = (() => { try { return String(ctx.get?.('dshInterlude')?.who?.() ?? '').slice(0, 300); } catch { return ''; } })();
-    const { system, user } = scorePrompt({ who, recent: lines, message: `${msg.who}：${msg.text.slice(0, 300)}`, group: msg.groupId });
+    const { system, user } = scorePrompt({ recent: lines, message: `${msg.who}：${msg.text.slice(0, 300)}`, group: msg.groupId });
     let text = '';
     try {
       const effort = await workEffort(ctx, { provider, model }, 'off'); // one digit out: nothing to think about (and 8 tokens leave no room to)
@@ -1336,10 +1287,8 @@ export function apply(ctx, config = {}, deps = {}) {
     audit({ kind: 'sticker-kept', id: got.id, from: 'self', note: String(note).slice(0, 40), isNew: got.isNew });
     return got;
   };
-  qq.stickerCount = () => stickers.count();
-  /** At most this many pictures per message she is woken with (dot caps a whole wake the same). */
+  /** At most this many pictures per message she is woken with (the trunk caps a message by it too). */
   qq.imageSeeMax = cfg.imageSeeMax;
-  qq.stickerSync = stickerSync;
   /**
    * Send to "user:123" | "group:456" | "owner" | a number: text (one bubble per line or <sep/>, paced) and/or images, in that order.
    * Every image is resolved before anything goes out, so a bad one fails the call with nothing sent. If
@@ -1350,15 +1299,10 @@ export function apply(ctx, config = {}, deps = {}) {
    */
   // Sends to one conversation go out one after another: the bubbles of two sends never interleave.
   const lanes = new Map(); // "user:<n>" / "group:<n>" → the last send to it
-  // What she said on QQ is on record from here, the moment it has gone out — whoever called: her qq_send, the relay
-  // of a turn's answer. A notice of the plugin's own (an approval waiting, a device down) is sent with hers: false.
-  const sentListeners = new Set();
-  qq.onSent = (fn) => { sentListeners.add(fn); return () => sentListeners.delete(fn); };
-  qq.send = (to, text = '', images = [], { hers = true } = {}) => {
+  qq.send = (to, text = '', images = []) => {
     const target = parseTarget(to, qq.owner);
     if (!target) return Promise.reject(new Error(`bad target "${to}" (user:<number> | group:<number> | owner)`));
     const key = target.group_id ? `group:${target.group_id}` : `user:${target.user_id}`;
-    const began = Date.now(); // when she started saying it: what he says meanwhile comes after it in her record
     sendingTo.set(`${key}`, (sendingTo.get(key) ?? 0) + 1);
     const done = () => { const t = setTimeout(() => { const n = (sendingTo.get(key) ?? 1) - 1; if (n > 0) sendingTo.set(key, n); else sendingTo.delete(key); }, 3000); t.unref?.(); };
     // A send that delivered nothing is on record too, with why: the audit never has only the sends that went.
@@ -1367,10 +1311,6 @@ export function apply(ctx, config = {}, deps = {}) {
       throw err;
     }).then((r) => {
       for (const id of r?.messageIds ?? []) own(id);
-      if (hers && ((r?.said?.length ?? 0) || (r?.images?.length ?? 0))) {
-        const m = { to: key, toOwner: Boolean(qq.owner) && target.user_id === Number(qq.owner), said: r.said ?? [], images: r.images ?? [], at: began };
-        for (const fn of sentListeners) { try { fn(m); } catch (err) { logger.warn(`qq sent listener: ${err.message}`); } }
-      }
       return r;
     }).finally(done);
     const tail = mine.catch(() => {}); lanes.set(key, tail);
@@ -1380,7 +1320,7 @@ export function apply(ctx, config = {}, deps = {}) {
   const sendNow = async (target, to, text, images) => {
     const action = target.group_id ? 'send_group_msg' : 'send_private_msg';
     // What she wrote goes out as she wrote it, a line a bubble: how she sounds is her card's business, not this file's.
-    // (Lines she meant as one message come here joined by U+2028 — dot/say.js WITHIN — and are one bubble.)
+    // (Lines meant as one message come here joined by U+2028 — trunk/channel.js — and are one bubble.)
     let parts = String(text ?? '').split(/<sep\s*\/>|\n/i).map((t) => t.trim()).filter(Boolean);
     // Transcript notation typed as words ("[图片]", "[图片×2]", "[表情包 sticker:ab12]", "[图 phone:latest]"):
     // not chat. A marker that names an image becomes that image; a bare picture marker is dropped.
@@ -1424,10 +1364,8 @@ export function apply(ctx, config = {}, deps = {}) {
     audit({ kind: 'sent', to: target, text: parts.join(' / ').slice(0, 200), images: went.map((r) => (String(r).startsWith('http') ? r : String(r).slice(0, 80))), ids, ...(failed.length ? { failed } : {}) });
     return { sent: n, messageIds: ids, said: parts, imagesSent: went.length, images: went, ...(failed.length ? { failed, textSent: parts.length } : {}) };
   };
-  /** Her friend list: [{ uid, nickname, remark }] (OneBot get_friend_list). */
   /** The groups she is in: [{ gid, name }] (OneBot get_group_list). */
   qq.groups = async () => ((await call('get_group_list', {})) ?? []).map((g) => ({ gid: String(g.group_id ?? ''), name: String(g.group_name ?? '') })).filter((g) => g.gid);
-  qq.friends = async () => ((await call('get_friend_list', {})) ?? []).map((f) => ({ uid: String(f.user_id ?? ''), nickname: String(f.nickname ?? ''), remark: String(f.remark ?? '') })).filter((f) => f.uid);
   /** One message by its id (OneBot get_msg) → { userId, who, text, self } (self: hers) — the words someone quoted. */
   qq.getMessage = async (id) => {
     const d = await call('get_msg', { message_id: /^-?\d+$/.test(String(id)) ? Number(id) : id });
@@ -1437,9 +1375,6 @@ export function apply(ctx, config = {}, deps = {}) {
   };
   qq.setAccount = (n) => { cfg.qq = assertSafeQQ(n); qq.qq = cfg.qq; writeSettings({ qq: cfg.qq }); };
   qq.setOwner = (n) => { qq.owner = assertSafeQQ(n, 'owner QQ number'); writeSettings({ owner: qq.owner }); };
-
-  /** The stickers she has, newest last: [{ id, note }]. */
-  qq.stickerList = (n) => stickers.saved(n);
   ctx.provide('dshQq', qq);
 
   // The computer may come up after us; start when it is ready.

@@ -1,5 +1,5 @@
 // dsh-computer/gate: risk gate in front of the shell and the browser of the VM, for sessions that are neither hers nor
-// her hands' (theirs meet only the new trunk's valve, trunk/gate.js; the old trunk's, its own gates). Risky calls become `ask`, so dsh routes them
+// her hands' (theirs meet only the valve, trunk/gate.js). Risky calls become `ask`, so dsh routes them
 // through `ctx.approval` to whatever answerer is connected (web UI, an IM plugin, …). The reason carries the live-view
 // link, so the person can watch or take over first.
 //
@@ -241,12 +241,9 @@ export function apply(ctx, config = {}) {
     const g = money({ input, line });
     return g ? `dsh-computer: the browser would touch money (${g.what})` : null;
   };
-  // Her calls and her hands' are not asked about here: the new trunk's valve marks them (dotGated), the old trunk's
-  // gates judge them with what this file finds about the shell (riskOf, handsOf).
-  vm.gate = { riskOf };
-  ctx.effect?.(() => () => { if (vm.gate?.riskOf === riskOf) delete vm.gate; }, 'dsh-dot/gate: shared');
+  // Her calls and her hands' are not asked about here: the valve marks them (dotGated).
   ctx.on('tools/pre-execute', async (exec, next) => {
-    if (exec.dotGated || vm.handsOf?.(exec)) return next();
+    if (exec.dotGated) return next();
     const reason = isComputerTool(exec.name) ? await browserWhy(exec) : riskOf(exec)?.reason;
     if (!reason) return next();
     audit({ kind: 'approval-asked', tool: exec.name, session: sessionOf(exec), args: clip(exec.arguments, 300), reason });

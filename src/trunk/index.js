@@ -1,5 +1,5 @@
-// dsh-dot/trunk: the new trunk (dot.trunk = "new"; docs/TRUNK.md, docs/INTERFACES.md), after Claude Code: she is one
-// dsh conversation, and this file is what is around it, written out:
+// dsh-dot/trunk: the dot component (docs/TRUNK.md, docs/INTERFACES.md), after Claude Code: she is one dsh conversation,
+// and this file is what is around it, written out:
 //   in       — deliver(event): the one way anything goes into her conversation, as one message in the envelope (text.js):
 //              a turn of its own when she is idle, her next step when she is in one (the host's steering). QQ's batches
 //              (channel.js) and the chance (clock.js) come in this way; what the host puts into her conversation itself
@@ -16,21 +16,20 @@
 //              hand's, her memory's check after it.
 // Her memory is the one thing behind an interface (docs/MEMORY-PROTOCOL.md): a box, called at the points marked "her
 // memory" below; what goes wrong in it is audited and never in her way.
-// Also here: /dot (status, the probe — probe.js — and a chance by hand), and the dshDotTrunk service compat asks.
-// Nothing of the old trunk (src/dot/*, interlude, memory) is loaded with this one but dot/ask.js;
-// what the two share is the floor under both: the QQ service, cut.js, the prompt files, settings, fsstore, the model gate.
+// Also here: /dot (status, the probe — probe.js — and a chance by hand), the dshDotTrunk service compat asks, and the
+// component's entry (name, defaults, apply).
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { createJsonStore } from '../fsstore.js';
-import { dshHome } from '../settings.js';
+import { dshHome, sectionOf, setValues } from '../settings.js';
+import { runPendingReset } from '../reset.js';
 import { configure as configurePrompts, prompt } from '../prompts.js';
 import { effortFor } from '../llm-gate.js';
 import { buildText } from '../build.js';
 import { head } from '../cut.js';
-import { deny } from '../refusals.js';
 import { readCard } from '../persona/card.js';
 import { envelope, MESSAGE_SOURCE, withImages, withRecall } from './text.js';
 import { createProbe, textOf } from './probe.js';
@@ -43,7 +42,7 @@ import { askTool, askUsage } from './ask.js';
 import { pathRefusal, FILE_TOOLS } from './files.js';
 import { createMemory } from '../memory-box/index.js';
 
-/** Her conversation's agent preset (cordis.patch.yml: preset-dot-chat). Not `dot`, the old trunk's. */
+/** Her conversation's agent preset (cordis.patch.yml: preset-dot-chat). */
 export const TRUNK_PRESET = 'dot-chat';
 /** The name of her one complete prompt section. */
 export const TRUNK_SECTION = 'dot-trunk:system';
@@ -54,6 +53,8 @@ const AS_IS = ['runtime-context', 'compact-checkpoint'];
 const RANK = { us: 0, him: 1, her: 2 };
 
 const argsOf = (exec) => exec?.input ?? exec?.args ?? exec?.arguments ?? {};
+/** The answer of a `tools/pre-execute` hook that refuses the call. */
+const deny = (reason) => ({ kind: 'deny', reason });
 const chars = (s) => [...String(s ?? '')].length, thousands = (n) => n.toLocaleString('en-US');
 /** How much of a block's limit is used, after its title — for her blocks only (MEMORY-PROTOCOL.md C2). */
 const usage = ({ used, limit }) => ` [${Math.round((used / limit) * 100)}% — ${thousands(used)}/${thousands(limit)} 字]`;
@@ -89,8 +90,39 @@ export async function loadMemoryBox(cfg, logger) {
   } catch (err) { logger?.warn?.(`trunk: memory box ${box}: ${err.message}; using the built-in one`); return null; }
 }
 
+export const name = 'dsh-dot';
+export const inject = [];
+
+/** dot's settings (dsh-dot.json "dot"), read at start. */
+export const defaults = {
+  home: '',             // default ~/dot; her folder is <home>/her
+  // The reasoning effort her conversation thinks at ('' or false = whatever dsh's model selector says), set on the
+  // session before anything is sent in; an effort the model does not offer is not sent.
+  herEffort: 'low',
+  // A model outside she can ask (ask.js): { command: [...args, with "{question}" where the text goes], name, timeoutSec,
+  // perDay }. Run on this machine, no shell, in an empty temp folder. null (no command): there is no ask tool.
+  ask: null,
+  // The chance (clock.js, which holds the defaults): { off, quietMin, everyMin, perDay, hours }.
+  chance: null,
+  // Her memory (memory-box/): { limit } — her memory file's limit in characters (default 3600); { box } — another memory box's module.
+  memory: null,
+  // recall below: { timeoutMs, maxChars } — how long a part's recall is waited for (default 400) and how much of what it
+  // found goes under a message (default 1200).
+  recall: null,
+};
+
+export function apply(ctx, config = {}) {
+  const logger = ctx.logger('dsh-dot');
+  runPendingReset({ logger }); // a reset scheduled on the dot page: before any state is read (src/reset.js)
+  const cfg = { ...defaults, ...setValues(config), ...sectionOf('dot', (m) => logger.warn(m)) };
+  if (cfg.enabled === false) { logger.info('off (dsh-dot.json: dot.enabled = false)'); return; }
+  // Another memory box (dot.memory.box) is loaded first; without one the trunk starts at once.
+  if (!cfg.memory?.box) applyTrunk(ctx, cfg, { logger });
+  else loadMemoryBox(cfg, logger).then((createMemory) => applyTrunk(ctx, cfg, { logger, deps: createMemory ? { createMemory } : {} }));
+}
+
 /**
- * @param cfg   dot's settings (core.js defaults + dsh-dot.json "dot")
+ * @param cfg   dot's settings (defaults + dsh-dot.json "dot")
  * @param deps  for tests: { quietMs, maxMs, sleep, now, tickMs, createMemory }
  */
 export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
@@ -161,7 +193,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     const found = await ctx.get('sessionController')?.resolveAgent?.(id);
     return found && !('error' in found) ? (ctx.get('agents')?.get?.(id) ?? found.agent) : null;
   }
-  // Her conversation thinks at dot.herEffort (as the old one did), set on the session before anything is sent in.
+  // Her conversation thinks at dot.herEffort, set on the session before anything is sent in.
   const thought = new WeakSet();
   async function thinkAt(agent) {
     if (!cfg.herEffort || thought.has(agent)) return;
@@ -418,7 +450,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     let memoryLine = '';
     try { memoryLine = memory.status?.() ?? ''; } catch { /* a line less */ }
     return [
-      `dot · 新主干（dot.trunk = "new"） · ${buildText()}`,
+      `dot · ${buildText()}`,
       `会话：${sessionId || '还没有（第一条 QQ 消息来时开）'}`,
       `预设：${snap.preset.sessionHeader ?? snap.preset.answered ?? '还不知道'}（要的是 ${TRUNK_PRESET}${snap.preset.accepted === false ? `，被拒：${snap.preset.why}` : ''}）`,
       `工具：${snap.request.tools ? `${snap.request.tools.join(', ')}（她最近一次请求里列的）` : `${[...allowed].join(', ')}（插件给的；她的请求里实际列了什么，等一次请求后再看）`}`,
@@ -432,19 +464,19 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   };
   ctx.inject(['commands'], (c) => c.effect(() => c.commands.register({
     name: 'dot',
-    description: 'dot (new trunk): status; "trunk probe" writes and shows what the host really did with her conversation',
+    description: 'dot: status; "trunk probe" writes and shows what the host really did with her conversation',
     input: { hint: '[status | trunk probe]' },
     handler: async ({ rawInput }) => {
       const arg = String(rawInput ?? '').trim();
       if (arg === 'trunk probe') { const s = probe.write(); return { kind: 'success', text: `${join(dshHome(), PROBE_FILE)}\n${JSON.stringify(s, null, 2).slice(0, 8000)}` }; }
       if (!arg || arg === 'status') return { kind: 'success', text: status() };
       if (arg === 'trunk chance') return { kind: 'success', text: `主动机会：${await chance.chance(true)}` };
-      return { kind: 'success', text: `新主干下 /dot 认得 status、trunk probe，别的命令见 /dot status（"${arg}" 不认得；是旧主干的命令的话，dsh-dot.json 里 dot.trunk 改回 "old" 再重启就回去）` };
+      return { kind: 'success', text: `/dot 认得 status、trunk probe，别的命令见 /dot status（"${arg}" 不认得）` };
     },
   }), 'dsh-dot/trunk: /dot command'));
 
   probe.note('hands.subagents', typeof ctx.get('subagents')?.startActivation === 'function');
   probe.write();
-  logger.info(`dot ready — new trunk — ${buildText()} — her folder ${herDir}${sessionId ? `, conversation ${sessionId}` : ''}`);
+  logger.info(`dot ready — ${buildText()} — her folder ${herDir}${sessionId ? `, conversation ${sessionId}` : ''}`);
   return { probe, status, systemNow, refusal, hands, deliver, chance: chance.chance, session: () => sessionId, replyTo: () => replyTo };
 }

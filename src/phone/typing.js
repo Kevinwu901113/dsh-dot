@@ -1,4 +1,3 @@
-import { head } from '../cut.js';
 // dsh-dot/phone typing: text goes into the focused field through an input method, and is checked.
 //
 // mobile-mcp's own typing puts non-ASCII text on the clipboard and sends a paste key, and says "typed" whether or
@@ -55,19 +54,6 @@ export function itemsFromElements(elements) {
 const UI_DUMP = 'uiautomator dump /data/local/tmp/dot-ui.xml >/dev/null 2>&1; cat /data/local/tmp/dot-ui.xml 2>/dev/null; rm -f /data/local/tmp/dot-ui.xml';
 export async function dumpUi(shell) { try { const xml = String(await shell(UI_DUMP)); return xml.includes('<hierarchy') ? itemsFromXml(xml) : []; } catch { return []; } }
 
-/** The screen as lines for her hands: 「words」(x, y), top to bottom, the same words at the same place once, at most `max`. */
-export function screenLines(items, { max = 70, chars = 60, top = 100 } = {}) {
-  const out = [], seen = new Set();
-  for (const it of items ?? []) {
-    if (!it.words || it.y < top) continue; // the status bar (signal, battery, clock) is not what she is looking at
-    const key = `${it.words}@${Math.round(it.x / 20)},${Math.round(it.y / 20)}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ ...it, line: `「${it.words.length > chars ? `${head(it.words, chars)}…` : it.words}」(${it.x}, ${it.y})${it.focused ? ' ←光标在这' : ''}` });
-  }
-  out.sort((p, q) => p.y - q.y || p.x - q.x);
-  return out.slice(0, max).map((o) => o.line).join('\n');
-}
 const squash = (s) => String(s ?? '').replace(/\s+/g, '');
 
 /**

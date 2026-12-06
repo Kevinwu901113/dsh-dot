@@ -1,10 +1,10 @@
 // dsh-dot/fsstore: a write is whole or not at all; a file that cannot be read is copied aside before anything is written over it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createJsonStore, readJson, readJsonl, writeJson } from '../src/fsstore.js';
+import { createJsonStore, readJson, writeJson } from '../src/fsstore.js';
 
 const dir = () => mkdtempSync(join(tmpdir(), 'fsstore-'));
 
@@ -39,12 +39,4 @@ test('a state file that cannot be read nor copied aside is not written at all', 
     s.set('x', 1); assert.equal(s.get('x'), 1);
   } finally { chmodSync(d, 0o700); }
   assert.equal(readFileSync(f, 'utf8'), 'not json');
-});
-
-test('JSON lines: a bad line is skipped and counted, the rest is read', () => {
-  const d = dir(), f = join(d, 't.jsonl');
-  writeFileSync(f, '{"a":1}\n{"a":\n\n{"a":3}\n');
-  assert.deepEqual(readJsonl(f), { rows: [{ a: 1 }, { a: 3 }], bad: 1 });
-  assert.deepEqual(readJsonl(join(d, 'none.jsonl')), { rows: [], bad: 0 });
-  assert.equal(existsSync(join(d, 'none.jsonl')), false);
 });

@@ -1,4 +1,4 @@
-// dsh-dot/trunk/text: the new trunk's envelope — every word of layout she reads around what comes in, and what she is
+// dsh-dot/trunk/text: the trunk's envelope — every word of layout she reads around what comes in, and what she is
 // told a send did. No state and no host here: index.js and the files beside it call these.
 //
 // One thing that comes in (docs/INTERFACES.md §1) is one message: a first line with the time and where it is from, then
@@ -63,7 +63,7 @@ export function messageText(items, quotes = new Map()) {
 /**
  * The text with the pictures in it: cut right after each picture's words, one image block there (the attachment
  * refs dsh-dot/qq saved). A picture whose words are not in the text, or past `max` / `maxBytes`, is left out (its
- * words stay). The same rule as the old trunk's (dot/text.js withImages), kept here so the two do not share code.
+ * words stay).
  */
 export function withImages(text, images = [], { max = Infinity, maxBytes = Infinity } = {}) {
   const content = [];

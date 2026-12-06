@@ -36,7 +36,7 @@ function writeSetup(patch) {
 
 function services(ctx) {
   const get = (n) => { try { return ctx.get(n); } catch { return undefined; } };
-  return { phone: get('dshPhone'), computer: get('dshComputer'), qq: get('dshQq'), dot: get('dshDot'), interlude: get('dshInterlude'), compat: get('dshDotCompat') };
+  return { phone: get('dshPhone'), computer: get('dshComputer'), qq: get('dshQq'), dot: get('dshDotTrunk'), compat: get('dshDotCompat') };
 }
 
 /** Each component's status (null = component off). */
@@ -45,7 +45,7 @@ export function statusOf(ctx) {
   const st = (svc) => { try { return svc?.status?.() ?? (svc ? {} : null); } catch (err) { return { state: 'error', error: err.message }; } };
   // The model-request gate (src/llm-gate.js) is listed only when a component installed it.
   const llm = (() => { try { const g = gateFor(ctx)?.status(); return g ? { state: g.providers.some((p) => p.coolingUntil) ? 'cooling' : 'on', ...g } : undefined; } catch { return undefined; } })();
-  return { phone: st(s.phone), computer: st(s.computer), qq: st(s.qq), dot: s.dot ? { state: 'on' } : null, interlude: s.interlude ? { state: 'on' } : null, compat: s.compat ? { state: 'on', qqBridge: (() => { try { const b = s.compat.bridge(); return b ? { root: b.root, mode: b.mode, bots: b.botUins } : null; } catch { return null; } })() } : null, ...(llm ? { llm } : {}) };
+  return { phone: st(s.phone), computer: st(s.computer), qq: st(s.qq), dot: s.dot ? { state: 'on' } : null, compat: s.compat ? { state: 'on', qqBridge: (() => { try { const b = s.compat.bridge(); return b ? { root: b.root, mode: b.mode, bots: b.botUins } : null; } catch { return null; } })() } : null, ...(llm ? { llm } : {}) };
 }
 
 const need = (svc, what) => { if (!svc) throw new Error(`${what}组件没开（在 dsh 的插件页打开）`); return svc; };
@@ -72,10 +72,6 @@ const ACTIONS = {
     return `开始安装 ${backend}（在电脑里，要几分钟）`;
   },
   'qq-start': async ({ qq }) => { await need(qq, 'QQ').start(); return 'QQ 启动中'; },
-  'persona-import': async ({ interlude }, body) => {
-    const r = await need(interlude, '幕间').importPreset(String(body?.code ?? '').trim());
-    return `已导入：${r.name}（${r.title}，作者 @${r.author}，${r.license}）`;
-  },
   'phone-accept': async ({ phone }, body) => { need(phone, '手机'); if (body?.gb) phone.setStorage(String(body.gb)); phone.accept(); return '已接受许可，开始安装'; },
   'phone-power': async ({ phone }, body) => { await need(phone, '手机').power(body?.on === true); return body?.on === true ? '手机开机中' : '手机已关机（重启 dsh 也保持关着）'; },
   'computer-power': async ({ computer }, body) => { await need(computer, '电脑').power(body?.on === true); return body?.on === true ? '电脑开机中' : '电脑已关机（重启 dsh 也保持关着）'; },
@@ -85,7 +81,7 @@ const ACTIONS = {
 
 /**
  * The first-run steps as they stand: each { id, title, state: done|todo|working|blocked|skip, detail }.
- * Live facts (phone ready, persona imported, QQ connected) decide; the stored file only remembers
+ * Live facts (phone ready, QQ connected) decide; the stored file only remembers
  * the steps that are acknowledgements (the doctor read, the components chosen).
  */
 export function setupSteps(ctx, stored = readSetup()) {
@@ -96,14 +92,12 @@ export function setupSteps(ctx, stored = readSetup()) {
         : x?.state === 'off' ? { state: 'skip', detail: '已关机（页面顶部可以开机）' }
         : x?.state === 'needs-license' ? { state: 'todo', detail: '还没装' }
           : { state: 'working', detail: x?.progress?.text ?? x?.stage ?? x?.state ?? '' };
-  const canon = (() => { try { return s.interlude?.canon?.(); } catch { return null; } })();
   const q = st.qq;
   const steps = [
     { id: 'doctor', title: '检查这台电脑', ...(stored.doctorAck ? { state: 'done', detail: '已看过体检结果' } : { state: 'todo', detail: '' }) },
     { id: 'components', title: '选组件', ...(stored.componentsAck ? { state: 'done', detail: '' } : { state: 'todo', detail: '' }) },
     { id: 'phone', title: '她的手机', ...dev(s.phone, st.phone, ['ready']) },
     { id: 'computer', title: '她的电脑', ...dev(s.computer, st.computer, ['ready']) },
-    { id: 'persona', title: '人设', ...(!s.interlude ? { state: 'skip', detail: '幕间组件没开' } : canon?.title ? { state: 'done', detail: `${canon.name}（${canon.title}）` } : stored.personaSkip ? { state: 'done', detail: '用内置人设' } : { state: 'todo', detail: '' }) },
     { id: 'qq', title: 'QQ', ...(!s.qq ? { state: 'skip', detail: 'QQ 组件没开' } : q?.connected ? { state: 'done', detail: `已登录 ${q.selfId ?? q.qq ?? ''}` } : stored.qqSkip ? { state: 'done', detail: '先不接 QQ' } : { state: q?.state === 'error' ? 'blocked' : 'todo', detail: q?.error ?? (q?.owner ? '' : '还没填你的 QQ 号'), owner: q?.owner ?? '', account: q?.qq ?? '', qqState: q?.state ?? '' }) },
   ];
   return { steps, done: steps.every((x) => x.state === 'done' || x.state === 'skip'), dismissed: Boolean(stored.dismissed) };
@@ -149,7 +143,7 @@ export function createApi(ctx, logger) {
       if (route === 'GET /setup') return json(res, 200, setupSteps(ctx));
       if (route === 'PUT /setup') {
         const body = await readJson(req);
-        const allowed = Object.fromEntries(Object.entries(body).filter(([k, v]) => ['doctorAck', 'componentsAck', 'personaSkip', 'qqSkip', 'dismissed'].includes(k) && typeof v === 'boolean'));
+        const allowed = Object.fromEntries(Object.entries(body).filter(([k, v]) => ['doctorAck', 'componentsAck', 'qqSkip', 'dismissed'].includes(k) && typeof v === 'boolean'));
         writeSetup(allowed);
         return json(res, 200, setupSteps(ctx));
       }

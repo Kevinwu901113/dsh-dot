@@ -10,7 +10,6 @@ import { promisify } from 'node:util';
 import { LocalSubprocessRuntime } from '@deepseek-ai/dsh-subprocess-local';
 import { SubprocessExecutableNotFoundError } from '@deepseek-ai/dsh-subprocess';
 import { clip } from './audit.js';
-import { boxed, commandOf, sandboxAvailable, takeLetThrough } from './host-sandbox.js';
 
 const run = promisify(execFile);
 const PROC_DIR = '/tmp/.dsh-computer-procs';
@@ -42,14 +41,13 @@ export default class DshComputerSubprocess extends LocalSubprocessRuntime {
    * Where a command from this cwd goes: 'vm' (hers and everyone else's: into her computer),
    * 'vm-noshare' (a qq-bridge session: into the VM, but its folder is never shared in — sharing
    * re-creates the VM and her QQ inside it would drop, and nothing under qq-bridge's state/ belongs
-   * in there), or 'host' (a qq-bridge owner chat with compat.ownerComputer 'host', or a thing her hands
-   * were given on this machine itself: dsh's own local runner, as if this plugin were not installed).
+   * in there), or 'host' (a qq-bridge owner chat with compat.ownerComputer 'host': dsh's own local
+   * runner, as if this plugin were not installed).
    */
   routeFor(cwd) {
     const c = this.compat();
     const owner = c?.ownerOfCwd?.(cwd) ?? 'other';
     if (owner === 'qqb-owner' && c.ownerComputer === 'host') return 'host';
-    if (owner === 'hands:host') return 'host'; // a thing her hands do on this machine itself (dot/core.js: the hands' host folder)
     return owner === 'qqb-owner' || owner === 'qqb-sandbox' ? 'vm-noshare' : 'vm';
   }
 
@@ -146,29 +144,15 @@ export default class DshComputerSubprocess extends LocalSubprocessRuntime {
     return isAbsolute(cmd) && !existsSync(cmd) ? [basename(cmd), ...rest] : argv;
   }
 
-  /**
-   * What runs on this machine for her hands goes into the read-only, offline box (host-sandbox.js) unless he said
-   * yes to that very command; a qq-bridge owner chat routed here runs as dsh would run it without this plugin.
-   */
-  onHost(spec) {
-    const argv = this.hostArgv(spec.argv);
-    const hands = this.compat()?.ownerOfCwd?.(spec.cwd) === 'hands:host';
-    if (!hands) return { ...spec, argv, how: 'host' };
-    if (takeLetThrough(commandOf(argv))) return { ...spec, argv, how: 'his-yes' };
-    if (!sandboxAvailable()) return { ...spec, argv, how: 'unboxed' }; // no box here: the gate asked him about every command
-    const b = boxed(argv);
-    return { ...spec, argv: b.argv, env: { ...(spec.env ?? process.env), ...b.env }, how: 'boxed' };
-  }
-
   spawnOnHost(spec) {
-    const { how, ...run } = this.onHost(spec);
-    this.vm.audit?.({ kind: 'exec-host', argv: clip(spec.argv.join(' ')), cwd: spec.cwd, how });
-    return super.spawn(run);
+    const argv = this.hostArgv(spec.argv);
+    this.vm.audit?.({ kind: 'exec-host', argv: clip(spec.argv.join(' ')), cwd: spec.cwd });
+    return super.spawn({ ...spec, argv });
   }
 
   async spawnTerminal(spec) {
     const route = this.routeFor(spec.cwd);
-    if (route === 'host') { const { how, ...run } = this.onHost(spec); void how; return super.spawnTerminal(run); }
+    if (route === 'host') return super.spawnTerminal({ ...spec, argv: this.hostArgv(spec.argv) });
     this.usable();
     const shared = route !== 'vm' || this.vm.isShared(spec.cwd) ? null : this.vm.ensureShared?.(spec.cwd);
     if (shared) await shared;

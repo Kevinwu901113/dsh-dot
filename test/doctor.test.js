@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { diagnose, report, hostDeps } from '../src/doctor.js';
-import { setupText } from '../src/dot/core.js';
 import { progressView } from '../src/phone/phone.js';
 import DshComputerSubprocess, { notReady } from '../src/computer/subprocess.js';
 
@@ -58,16 +57,6 @@ test('doctor: nothing left to install means no download or disk demands; phone o
 test('doctor: Linux without /dev/kvm', async () => {
   const items = await diagnose({ phone, computer: null, home: '/h' }, hostDeps({ os: 'linux', exists: () => false, totalmem: () => 64 * GB, statfs: () => ({ bavail: 1e9, bsize: 4096 }), exec: async () => ({ stdout: '200' }), proxyEnv: () => ({}) }));
   assert.equal(levels(items)['硬件虚拟化'], 'bad');
-});
-
-test('setup context: says what is being installed and not to wait; empty once both are up', () => {
-  const t = setupText({ state: 'downloading', progress: { text: '下载系统镜像 820/1450 MB，约 6 分钟' } }, { state: 'starting', stage: 'downloading' });
-  assert.match(t, /手机：下载系统镜像 820\/1450 MB/);
-  assert.match(t, /电脑：下载镜像中/);
-  assert.match(t, /不用等/);
-  assert.match(setupText({ state: 'needs-license' }, null), /\/phone accept/);
-  assert.equal(setupText({ state: 'ready' }, { state: 'ready' }), '');
-  assert.equal(setupText({ state: 'ready' }, { state: 'shell-only' }), '');
 });
 
 test('phone download progress: MB, percent and a rough ETA', () => {

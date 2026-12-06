@@ -11,7 +11,7 @@ function harness(config = {}) {
   };
   apply(ctx, config);
   const gate = (name, input, cwd) => (handlers['tools/pre-execute'] ?? ((_e, next) => next()))({ name, input, agent: { session: { id: 's', header: cwd ? { cwd } : {} } } }, async () => 'ran');
-  return { gate, vm: ctx.dshComputer };
+  return { gate, vm: ctx.dshComputer, handlers };
 }
 
 test('risky shell commands are gated', async () => {
@@ -88,18 +88,11 @@ test('protected locations ask; tools that are not the shell or the browser are n
   assert.equal(await gate('mcp__dot-vm__sandbox_execute_bash', { command: 'sudo rm -rf /' }), 'ran', 'nothing registers the old VM tools');
 });
 
-test('her hands\' calls are left to dsh-dot\'s gates (handsOf); the rules here are shared with them as structured risks', async () => {
-  const { gate, vm } = harness();
-  vm.handsOf = () => true;
-  assert.equal(await gate('bash', { command: 'git push origin main' }), 'ran', 'nothing asked here for her hands');
-  delete vm.handsOf;
+test('a call the valve has taken (dotGated: hers and her hands\') is not asked about here; the same call from anyone else is', async () => {
+  const { gate, handlers } = harness();
+  const exec = { name: 'bash', input: { command: 'git push origin main' }, agent: { session: { id: 's', header: {} } }, dotGated: true };
+  assert.equal(await handlers['tools/pre-execute'](exec, async () => 'ran'), 'ran', 'nothing asked here for her or her hands');
   assert.equal((await gate('bash', { command: 'git push origin main' })).kind, 'ask');
-  const exec = (name, input, cwd) => ({ name, input, agent: { session: { id: 's', header: cwd ? { cwd } : {} } } });
-  assert.deepEqual(vm.gate.riskOf(exec('bash', { command: 'git push origin main' })), { cat: 'shell', command: 'git push origin main', reason: 'dsh-computer: risky shell command in the VM' });
-  assert.equal(vm.gate.riskOf(exec('bash', { command: 'rm -rf /Users/k/dot/x' })).cat, 'shared');
-  assert.equal(vm.gate.riskOf(exec('bash', { command: 'cat ~/.ssh/id_rsa' })).cat, 'protected');
-  assert.equal(vm.gate.riskOf(exec('bash', { command: 'ls' })), null);
-  assert.equal(vm.gate.riskOf(exec('browser_act', { do: 'click', target: 'e1' })), null, 'the shell only');
 });
 
 test('the shell\'s and the browser\'s calls are audited with how long they took; a shell command whole', async () => {

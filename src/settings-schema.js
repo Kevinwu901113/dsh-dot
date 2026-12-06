@@ -12,7 +12,7 @@ import { defaults as phoneDefaults } from './phone/phone.js';
 import { defaults as computerDefaults } from './computer/vm.js';
 import { defaults as gateDefaults } from './computer/gate.js';
 import { defaults as qqDefaults } from './qq/qq.js';
-import { defaults as dotDefaults } from './dot/core.js';
+import { defaults as dotDefaults } from './trunk/index.js';
 import { defaults as compatDefaults } from './compat/qq-bridge.js';
 import { defaults as llmDefaults } from './llm-gate.js';
 
@@ -66,25 +66,9 @@ export const SCHEMA = [
   e('qq', 'loopCooldownMinutes', 'QQ', 'int', 'live', '防互刷：停多少分钟', { min: 1, max: 1440 }),
   e('qq', 'token', 'QQ', 'text', 'restart-dsh', 'OneBot 令牌', { secret: true, hidden: true }),
   // dot
-  e('dot', 'trunk', 'dot', choice('old', 'new'), 'restart-dsh', '用哪套主干：old 是现在的（手、记忆、说、自己的时间都在）；new 是 12-04 起在 dev 上试的新主干——她只是一条会话，QQ 消息合批送进去，只靠 send 发话，记忆是她自己写的一份文件，暂时只会聊天和 ask'),
-  e('dot', 'phoneHomeAfterMs', 'dot', 'int', 'restart-dsh', '她在手机上的最后一步过后多久，手机自己回到桌面（毫秒，0 = 不回）', { min: 0, max: 3600000 }),
-  e('dot', 'awakeHours', 'dot', 'text', 'restart-dsh', '她平时的作息：醒着的时段（如 08:00-23:00，可跨午夜）。过了点、安静下来她才睡着；睡着后别人的通知留到她醒来，你找她能叫醒；睡着后写日记、整理记忆'),
-  e('dot', 'sleepAfterQuietMinutes', 'dot', 'int', 'restart-dsh', '过了平时的点，安静多久算睡着（分钟）', { min: 1, max: 240 }),
-  e('dot', 'replyCheck', 'dot', 'bool', 'restart-dsh', '她发给你的话先过一遍代码：去掉括号写的动作；话里有 persona.checks.txt 列的说法时退回让她改一次（直接写的和用 qq_send 发的都一样）'),
-  e('dot', 'lean', 'dot', 'bool', 'restart-dsh', '她的新对话用自带的 dot 预设来建：只带她自己的工具（交代手、QQ、记忆、定时、目标、自己的文件；查资料也交给手），DSH 其余的工具不给她。已有的对话不变，新的一段才生效'),
-  e('dot', 'howto', 'dot', 'bool', 'restart-dsh', '手艺簿：记下她的手在手机本身、各个 App、电脑上做事的经验，下次到那里时给它'),
-  e('dot', 'thingCostCap', 'dot', 'int', 'restart-dsh', '一件事花到这么多折算 token 就停下问你要不要接着做（以 DeepSeek 空闲时段的未命中输入为 1：缓存命中 0.02、输出 4；100 万 ≈ 空闲 1 元、高峰 2 元；0 = 不管）', { min: 0 }),
-  e('dot', 'ackHoldMs', 'dot', 'int', 'restart-dsh', '你的话让她去做一件事时，回你之前等多久：这之前做完的，只回一次、带着结果（毫秒，0 = 马上回）', { min: 0, max: 120000 }),
-  e('dot', 'sayDetailChars', 'dot', 'int', 'restart-dsh', '一件事做完，替她说话那次调用拿到的细节最多多少字（结果只从事情簿来）', { min: 0, max: 4000 }),
-  e('dot', 'sayPast', 'dot', 'int', 'restart-dsh', '替她说话那次调用看几段以前聊到差不多的事时她是怎么回的（按他最后一句话找；0 = 不看）', { min: 0, max: 12 }),
-  e('dot', 'sayPastWaitMs', 'dot', 'int', 'restart-dsh', '找以前那几段最多等多久（毫秒），到点没找到就不带', { min: 0, max: 10000 }),
-  e('dot', 'sameErrorNudge', 'dot', 'int', 'restart-dsh', '她的手连着碰到同一个错这么多次，提醒它换办法或照实收尾（没做到）；0 = 不提醒', { min: 0, max: 50 }),
-  e('dot', 'sameErrorStop', 'dot', 'int', 'restart-dsh', '连着碰到同一个错这么多次，这件事由代码停下、记为没做成；0 = 不停', { min: 0, max: 100 }),
-  e('dot', 'replayKeep', 'dot', 'int', 'restart-dsh', '留下她对话最近几次发给模型的完整请求，供 /dot replay 重放（存在 ~/.dsh/dot-replay/decide/；含对话全文；0 = 不留）', { min: 0, max: 500 }),
-  e('dot', 'chance', 'dot', 'object', 'restart-dsh', '新主干：安静一阵后偶尔告诉她现在可以找你（{ off, quietMin, everyMin, perDay, hours }；对象，手改文件）', { hidden: true }),
-  e('dot', 'memory', 'dot', 'object', 'restart-dsh', '新主干：她的记忆（{ limit, box }）：limit 是记忆文件的字数上限，默认 3600，写入会超过时被拒；box 是换用的记忆盒子（一个导出 createMemory 的模块，绝对路径或相对 dot 的家），不写就用自带的（对象，手改文件）', { hidden: true }),
-  e('dot', 'recall', 'dot', 'object', 'restart-dsh', '新主干：给进来的消息附记忆里翻到的东西时等多久、附多少（{ timeoutMs, maxChars }，默认 400 毫秒、1200 字；现在没有部件会附）', { hidden: true }),
-  e('dot', 'pushesKept', 'dot', 'int', 'restart-dsh', 'App 自己的推送（不是人发来的）不叫醒她：留最近几条，下次她醒着有事时一起给她看', { min: 0, max: 50 }),
+  e('dot', 'chance', 'dot', 'object', 'restart-dsh', '安静一阵后偶尔告诉她现在可以找你（{ off, quietMin, everyMin, perDay, hours }；对象，手改文件）', { hidden: true }),
+  e('dot', 'memory', 'dot', 'object', 'restart-dsh', '她的记忆（{ limit, box }）：limit 是记忆文件的字数上限，默认 3600，写入会超过时被拒；box 是换用的记忆盒子（一个导出 createMemory 的模块，绝对路径或相对 dot 的家），不写就用自带的（对象，手改文件）', { hidden: true }),
+  e('dot', 'recall', 'dot', 'object', 'restart-dsh', '给进来的消息附记忆里翻到的东西时等多久、附多少（{ timeoutMs, maxChars }，默认 400 毫秒、1200 字；现在没有部件会附）', { hidden: true }),
   // llm (the model-request gate, src/llm-gate.js: one per dsh, whichever components are on)
   e('llm', 'workEffort', '模型请求', choice('', 'off', 'low', 'high', 'max'), 'restart-dsh', '她后台干活时的思考强度（整理记忆、用法笔记；她的手用 dot.handsEffort）。和对话分开：你在对话里把思考关掉，不影响这里。空 = 跟随 dsh 的模型选择；模型不支持所选强度时也跟随'),
   e('llm', 'backgroundRpm', '模型请求', 'int', 'restart-dsh', '她后台的请求每分钟最多几次（整理记忆、她的手、群聊评分；和你的对话不限；0 = 不限速）', { min: 0, max: 600 }),

@@ -150,20 +150,16 @@ test('page: served with its script intact; diag/save writes under ~/.dsh/diag', 
 test('setup steps: live facts decide, acknowledgements are stored, off components are skipped', async () => {
   const { setupSteps } = await import('../src/page/api.js');
   writeFileSync(join(home, 'dsh-dot-setup.json'), '{}');
-  let canon = null;
   const ctx = (phoneState) => ({ get: (n) => ({
     dshPhone: { status: () => ({ state: phoneState, progress: { text: '下载 1/2 MB' } }) },
-    dshInterlude: { canon: () => canon },
     dshQq: { status: () => ({ state: 'stopped', connected: false, owner: '' }) },
   })[n] });
   let r = setupSteps(ctx('downloading'));
   const by = (id) => r.steps.find((x) => x.id === id);
   assert.equal(by('phone').state, 'working'); assert.equal(by('phone').detail, '下载 1/2 MB');
   assert.equal(by('computer').state, 'skip');
-  assert.equal(by('persona').state, 'todo');
   assert.equal(by('qq').detail, '还没填你的 QQ 号');
   assert.equal(r.done, false);
-  canon = { name: 'a', title: 't' };
   r = setupSteps(ctx('ready'), { doctorAck: true, componentsAck: true, qqSkip: true });
   assert.ok(r.done, JSON.stringify(r.steps));
   assert.equal(setupSteps(ctx('error')).steps.find((x) => x.id === 'phone').state, 'blocked');

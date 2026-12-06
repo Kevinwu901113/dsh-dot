@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { background, createGate, effortFor, gateFor, installLlmGate, statusLine, workEffort } from '../src/llm-gate.js';
+import { background, createGate, effortFor, gateFor, installLlmGate, outcomeOf, statusLine, workEffort } from '../src/llm-gate.js';
 import { statusOf } from '../src/page/api.js';
 import { validatePatch } from '../src/settings-schema.js';
 
@@ -417,18 +417,6 @@ test('workEffort: her background work has its own reasoning effort; an effort th
   assert.throws(() => validatePatch({ llm: { workEffort: 'medium' } }));
 });
 
-test('llm gate: a request of dot\'s voice is recorded as it reaches the listener — system length and fingerprint, tools, roles', async () => {
-  const events = [];
-  const gate = createGate({ config: { backgroundRpm: 0 }, audit: (event, data) => events.push({ event, ...data }) });
-  const options = { system: '# 你是 木槿', messages: [{ role: 'user', source: { kind: 'dsh-dot', form: 'say' }, content: [{ type: 'text', text: '（下面写你这次发给他的消息）' }] }] };
-  for await (const _ of gate.wrap(options, () => (async function* () { yield { type: 'finish', reason: { kind: 'stop' } }; })())) { void _; }
-  const e = events.find((x) => x.event === 'say-request');
-  assert.deepEqual([e.systemChars, e.systemSha.length, e.tools, e.roles, e.userChars], [options.system.length, 12, 0, 'user', options.messages[0].content[0].text.length]);
-  events.length = 0;
-  for await (const _ of gate.wrap({ ...options, messages: [{ role: 'user', content: 'hi' }] }, () => (async function* () {})())) { void _; }
-  assert.ok(!events.some((x) => x.event === 'say-request'), 'other requests are not recorded');
-});
-
 test('account run out or unusable: background requests are not sent, never once a minute, until a foreground request goes through (or the retry-after passes); listeners told once each way', async () => {
   const c = clock(), audit = [], told = [];
   const gate = gateWith(c, { backgroundRpm: 0 }, { audit: (e, d) => audit.push({ e, ...d }) });
@@ -466,4 +454,28 @@ test('account run out or unusable: background requests are not sent, never once 
   const rl = request(gate, background({ provider: 'r', model: 'm' })); rl.release(RATE_LIMIT()); await rl.promise;
   assert.equal(prov(gate, 'r').held, null);
   gate.stop();
+});
+
+// How a model call ended (outcomeOf).
+const err = (code, extra = {}) => ({ kind: 'error', failure: { code, message: `m ${code}`, ...extra } });
+
+test('outcome: every failure code dsh names, every finish kind, and an empty stop', () => {
+  const kinds = {
+    RATE_LIMIT: 'rate-limit', QUOTA: 'quota', ACCOUNT_QUOTA: 'quota',
+    AUTH: 'auth', INVALID_CREDENTIAL: 'auth', MISSING_CREDENTIAL: 'auth', ACCOUNT_SIGN_IN_REQUIRED: 'auth', ACCOUNT_TOKEN_INVALID: 'auth',
+    CONTEXT_WINDOW_EXCEEDED: 'context', EMPTY_RESPONSE: 'empty',
+    SERVER: 'transient', TIMEOUT: 'transient', TRANSPORT: 'transient', STREAM_CLOSED: 'transient', MALFORMED_RESPONSE: 'transient', HTTP_502: 'transient',
+    INVALID_REQUEST: 'other', NO_ADAPTER: 'other', UNKNOWN: 'other', HTTP_404: 'other',
+  };
+  for (const [code, kind] of Object.entries(kinds)) assert.equal(outcomeOf(err(code)).kind, kind, code);
+  assert.deepEqual(outcomeOf(err('RATE_LIMIT', { providerRetryAfterMs: 5000 })), { kind: 'rate-limit', code: 'RATE_LIMIT', message: 'm RATE_LIMIT', retryable: true, retryAfterMs: 5000 });
+  assert.equal(outcomeOf(err('QUOTA')).retryable, false);
+  assert.equal(outcomeOf({ kind: 'aborted', failure: { code: 'ABORTED', message: 'x' } }).kind, 'aborted');
+  assert.equal(outcomeOf({ kind: 'max-tokens' }, { text: '{"a":' }).kind, 'truncated');
+  assert.equal(outcomeOf({ kind: 'stop' }, { text: '  \n' }).kind, 'empty', 'no words is not a reply');
+  assert.equal(outcomeOf({ kind: 'tool-calls' }, { calls: [{ name: 'howto', args: '{}' }] }).kind, 'ok');
+  assert.equal(outcomeOf({ kind: 'stop' }, { text: '好' }).kind, 'ok');
+  // a turn that ended carries the same failure under `error`
+  assert.equal(outcomeOf({ kind: 'error', error: { code: 'QUOTA', message: 'Insufficient Balance' } }).kind, 'quota');
+  assert.equal(outcomeOf({ kind: 'completed' }, { text: 'x' }).kind, 'ok');
 });

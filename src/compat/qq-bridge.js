@@ -13,22 +13,22 @@
 //     — the link target is the repo, which is how this module finds its config.json and state/.
 //
 // What this component does, all of it on our side (qq-bridge is never modified):
-//   1. `owner(session)`: whose session is this — hers ('dot'), a qq-bridge chat on a whitelist preset
+//   1. `owner(session)`: whose session is this — hers ('dot'), a hand of hers ('hand'), a qq-bridge chat on a whitelist preset
 //      ('qqb-sandbox'), the qq-bridge owner's full private chat ('qqb-owner'), or anybody else ('other').
 //      Every other component asks here instead of guessing.
-//   2. Tool visibility, one `agent/created` hook: dot's own tools (memory, recall, account, qq_send …)
-//      only in her sessions; her phone and computer tools only in hers and in qq-bridge's owner chat
-//      (which is what a qq-bridge user wants from this plugin); nothing of ours in a sandboxed
-//      qq-bridge session (its whitelist would refuse them anyway, but they cost tokens on every message
-//      and break its "no local capability in the schema" rule). qq-bridge's own MCP tools are hidden
-//      from her sessions in return. Backed by a guard so the restriction holds even for a tool
-//      registered after the agent was created.
+//   2. Tool visibility, one `agent/created` hook: dot's own tools (account, qq_send, her SnowLuma actions) in no
+//      session that is not hers and in no hand's; her phone and computer tools not in her own conversation (her hands
+//      use them), and in qq-bridge's owner chat unless ownerDevices is off; nothing of ours in a sandboxed qq-bridge
+//      session (its whitelist would refuse them anyway, but they cost tokens on every message and break its "no local
+//      capability in the schema" rule). qq-bridge's own MCP tools are hidden from her sessions in return. A hand of
+//      hers gets only what some package said its calls land on (src/lands.js). Backed by a guard so the restriction
+//      holds even for a tool registered after the agent was created.
 //   3. The computer: a qq-bridge session's cwd (its state/ dir) is never shared into her VM (sharing
 //      restarts the VM: her QQ inside it would drop); its commands run in the VM's own home, or on
-//      the host when `computer: 'host'` is chosen.
+//      the host when `ownerComputer: 'host'` is chosen.
 //   4. QQ: the bridge's bot accounts are read from its SnowLuma home (config/onebot_<uin>.json) so
-//      she never answers them (two bots in one group would otherwise talk forever); `/dot doctor`
-//      checks the two are not the same account and not in the same groups.
+//      she never answers them (two bots in one group would otherwise talk forever); the dot page's
+//      check says when the two are the same account or in the same groups.
 //
 // Settings (~/.dsh/dsh-dot.json, section "compat"): see `defaults`.
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
@@ -36,7 +36,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { sectionOf, dshHome } from '../settings.js';
 import { hasLands } from '../lands.js';
-import { DOT_TOOLS, DOT_TOOL_PREFIXES, isPhoneTool, isComputerTool, HER_TOOLS, HANDS_ASK_TOOL, HANDS_DONE_TOOL, HANDS_HOST_TOOLS, HANDS_COMPUTER_HOST_TOOLS, HANDS_WEB_TOOLS, HANDS_WAIT_TOOL } from '../tool-prefixes.js';
+import { DOT_TOOLS, DOT_TOOL_PREFIXES, isPhoneTool, isComputerTool } from '../tool-prefixes.js';
 
 export const name = 'dsh-dot/compat';
 export const inject = [];
@@ -136,8 +136,8 @@ export function readBridge(root, env = process.env) {
 }
 
 /**
- * Whose session is this. `hers(id, cwd)` is dot's own test (ctx.dshDot.hers) when the dot
- * component is on. Returns 'hand' (the new trunk's) | 'hands[:<place>]' (the old trunk's) | 'dot' | 'qqb-sandbox' | 'qqb-owner' | 'other'.
+ * Whose session is this. `hers(id, cwd)` is dot's own test (ctx.dshDotTrunk.hers), and `hers.hand(id, cwd, header)`
+ * whether it is a hand of hers, when the dot component is on. Returns 'hand' | 'dot' | 'qqb-sandbox' | 'qqb-owner' | 'other'.
  *   qqb-owner:   qq-bridge in closed-agent mode, the id is a private chat (`qqb-p-`) — the owner's
  *                full-tool session (only the owner gets a session in that mode).
  *   qqb-sandbox: any other qq-bridge session: a group, a whitelisted private chat on a qq-chat
@@ -146,7 +146,6 @@ export function readBridge(root, env = process.env) {
 export function classify({ id = '', cwd = '', preset, header } = {}, bridge, hers) {
   const m = BRIDGE_ID_RE.exec(String(id));
   if (!m && hers?.hand?.(id, cwd, header)) return 'hand';
-  if (!m && hers?.hands?.(id, cwd, header)) { const device = String(hers.handsDevice?.(id, cwd, preset, header) ?? ''); return ['phone', 'computer', 'web', 'host'].includes(device) ? `hands:${device}` : 'hands'; }
   if (!m && hers?.(id, cwd)) return 'dot';
   if (m) {
     if (m[1] !== 'p') return 'qqb-sandbox';
@@ -167,7 +166,7 @@ export function classify({ id = '', cwd = '', preset, header } = {}, bridge, her
   return 'other';
 }
 
-/** Is this tool one of dot's own (hers to use, nobody else's): memory, account, qq_send, her SnowLuma actions …? */
+/** Is this tool one of dot's own (hers, nobody else's): account, qq_send, her SnowLuma actions …? */
 export const isDotTool = (n) => DOT_TOOLS.includes(n) || DOT_TOOL_PREFIXES.some((p) => n.startsWith(p));
 /** Is this tool her phone's or her computer's browser (phone_*, browser_*)? */
 export const isDeviceTool = (n) => isPhoneTool(n) || isComputerTool(n);
@@ -183,40 +182,13 @@ export const isBridgeTool = (n) => BRIDGE_TOOL_PREFIXES.some((p) => n.startsWith
 export function hiddenFor(owner, names, { ownerDevices = true, hideBridgeTools = true } = {}) {
   const out = [];
   for (const n of names) {
-    // Her conversation: she does not touch the devices herself — her hands do (dot/hands.js) — so their tools are not there to call.
+    // Her conversation: she does not touch the devices herself — her hands do — so their tools are not there to call.
     // (`bash` is the host's shell tool, which runs in her computer: operating the computer all the same.)
-    // Her conversation, lean: only what is hers (HER_TOOLS) and her QQ's own actions — whatever else is registered, now or later.
-    if (owner === 'dot-lean') { if (!HER_TOOLS.includes(n) && !DOT_TOOL_PREFIXES.some((p) => n.startsWith(p))) out.push(n); continue; }
-    if (owner === 'dot') { if ((hideBridgeTools && isBridgeTool(n)) || isDeviceTool(n) || n === 'bash' || n === HANDS_ASK_TOOL || n === HANDS_DONE_TOOL || n === HANDS_WAIT_TOOL || n === 'qq_send') out.push(n); continue; }
-    // A hand of the new trunk (a subagent of her conversation): only a tool some package has said what its calls land on
+    if (owner === 'dot') { if ((hideBridgeTools && isBridgeTool(n)) || isDeviceTool(n) || n === 'bash' || n === 'qq_send') out.push(n); continue; }
+    // A hand of hers (a subagent of her conversation): only a tool some package has said what its calls land on
     // (src/lands.js) — her devices', and the host's rows of its preset as their packages register them — and of those
-    // nothing that is hers alone (memory, QQ, handing off) or the bridge's. Whatever else the host or another plugin
-    // offers everyone is not a hand's.
+    // nothing that is hers alone or the bridge's. Whatever else the host or another plugin offers everyone is not a hand's.
     if (owner === 'hand') { if (!hasLands(n) || isDotTool(n) || isBridgeTool(n)) out.push(n); continue; }
-    // Her hands: her devices and her accounts, nothing else of hers (no memory, no QQ, no handing off) and no bridge tools.
-    // Her hands: her devices, her accounts, asking her, and the few host tools that are doing (HANDS_HOST_TOOLS) —
-    // nothing else, whatever is registered now or later (no memory, no QQ, no subagents, no schedules, no bridge tools).
-    // Each thing is in one place ('hands:phone' / 'hands:computer' / 'hands:web' / 'hands:host'): they are offered that place's tools
-    // and not the other's — every step resends the tool list, and a thing on her phone has no use for her computer's
-    // browser. Her phone is its seven tools (PHONE_TOOLS). 'hands' alone (the place not known —
-    // a session not made with one of the places' presets): nothing but asking her, saying it is done and waiting.
-    if (owner === 'hands' || owner.startsWith('hands:')) {
-      const device = owner.slice(6);
-      if (!device) { if (n !== HANDS_ASK_TOOL && n !== HANDS_DONE_TOOL && n !== HANDS_WAIT_TOOL) out.push(n); continue; }
-      const phone = isPhoneTool(n);
-      // The shell, its jobs and reading files: where they run is the thing's place (her computer, or — 'hands:host' —
-      // the machine dsh runs on: computer/subprocess.js routes by the session's folder).
-      const shell = HANDS_HOST_TOOLS.includes(n) && HANDS_COMPUTER_HOST_TOOLS.includes(n);
-      const pc = isComputerTool(n) || shell;
-      // Looking things up: everywhere but this machine itself, whose files must not leave by a lookup (gates.js HOST_FREE_TOOLS).
-      const ok = n === HANDS_ASK_TOOL || n === HANDS_DONE_TOOL || n === HANDS_WAIT_TOOL || (HANDS_WEB_TOOLS.includes(n) && device !== 'host')
-        || ((device === 'phone' || device === 'computer') && n === 'account')
-        || (device === 'phone' && phone)
-        || (device === 'computer' && pc)
-        || (device === 'host' && shell);
-      if (!ok) out.push(n);
-      continue;
-    }
     if (isDotTool(n)) { out.push(n); continue; }
     if (isDeviceTool(n) && (owner === 'qqb-sandbox' || (owner === 'qqb-owner' && !ownerDevices))) out.push(n);
   }
@@ -226,22 +198,19 @@ export function hiddenFor(owner, names, { ownerDevices = true, hideBridgeTools =
 /**
  * The compat service, `ctx.dshDotCompat`:
  *   bridge()            → the qq-bridge facts (readBridge) or null when it is not here / turned off
- *   owner(id, cwd, preset) → 'dot' | 'qqb-sandbox' | 'qqb-owner' | 'other' (preset: session.header.agentPreset)
+ *   owner(id, cwd, preset, header) → 'hand' | 'dot' | 'qqb-sandbox' | 'qqb-owner' | 'other' (preset: session.header.agentPreset)
  *   ownerOf(c)          → the same, for a system-prompt context `c` (c.agent.session)
  *   ownerOfCwd(cwd)     → the same, from the cwd alone (what the subprocess provider sees)
  *   ignoredUins()       → qq-bridge's bot accounts (strings)
  *   ownerComputer       → 'vm' | 'host' (where a qqb-owner command runs)
- *   doctor()            → Promise<[{ name, level, detail, fix }]> for /dot doctor
+ *   doctor()            → Promise<[{ name, level, detail, fix }]> for the dot page's check (doctor.js)
  */
 export function apply(ctx, config = {}) {
   const logger = ctx.logger('dsh-dot/compat');
   const cfg = { ...defaults, ...config, ...sectionOf('compat', (m) => logger.warn(m)) };
-  // Hers in either trunk: the old one's dshDot, or the new one's dshDotTrunk (src/trunk/), whichever is running.
-  const hers = (id, cwd) => { try { return Boolean(ctx.get('dshDot')?.hers?.(id, cwd) || ctx.get('dshDotTrunk')?.hers?.(id, cwd)); } catch { return false; } };
-  // A hand of the new trunk: a subagent of her conversation (the session header). The old trunk's hands, by its own records, at a place.
+  // Hers: dot's own test (src/trunk/); a hand of hers: a subagent of her conversation (the session header).
+  const hers = (id, cwd) => { try { return Boolean(ctx.get('dshDotTrunk')?.hers?.(id, cwd)); } catch { return false; } };
   hers.hand = (id, cwd, header) => { try { return Boolean(ctx.get('dshDotTrunk')?.isHand?.(id, cwd, header)); } catch { return false; } };
-  hers.hands = (id, cwd) => { try { return Boolean(ctx.get('dshDot')?.isHands?.(id, cwd)); } catch { return false; } };
-  hers.handsDevice = (id, cwd, preset) => { try { return ctx.get('dshDot')?.handsDevice?.(id, cwd, preset) ?? ''; } catch { return ''; } };
 
   let cached = null, cachedAt = 0, root = '', announced = false;
   const bridge = () => {
@@ -259,7 +228,7 @@ export function apply(ctx, config = {}) {
     return cached;
   };
   const owner = (id, cwd, preset, header) => classify({ id, cwd, preset, header }, bridge(), hers);
-  const byCwd = Object.assign((i, c) => hers('', c), { hand: (i, c) => hers.hand('', c), hands: (i, c) => hers.hands('', c), handsDevice: (i, c) => hers.handsDevice('', c, '') });
+  const byCwd = Object.assign((i, c) => hers('', c), { hand: (i, c) => hers.hand('', c) });
   const ownerOfCwd = (cwd) => classify({ cwd }, bridge(), byCwd);
 
   /** Whose session is the one a system-prompt `text: (c) => …` is being built for. */
@@ -296,11 +265,7 @@ export function apply(ctx, config = {}) {
     scope.effect(() => scope.on('agent/created', ({ agent }) => {
       const s = agent?.session;
       if (!agent?.id || !agent.ctx?.tools) return;
-      const base = owner(agent.id, s?.header?.cwd, s?.header?.agentPreset, s?.header);
-      // A conversation of hers made with her own preset is lean: of the shared layer too it sees only what is hers.
-      let lean = false;
-      try { lean = base === 'dot' && Boolean(ctx.get('dshDot')?.lean?.(agent.id, s?.header?.agentPreset)); } catch { lean = false; }
-      const o = lean ? 'dot-lean' : base;
+      const o = owner(agent.id, s?.header?.cwd, s?.header?.agentPreset, s?.header);
       const entry = { agent, owner: o, dispose: null, key: undefined };
       live.set(agent.id, entry);
       applyTo(entry);
@@ -318,7 +283,7 @@ export function apply(ctx, config = {}) {
   return api;
 }
 
-/** The /dot doctor items about living next to qq-bridge. `qq` is ctx.dshQq (her QQ) when on. */
+/** The dot page's check items about living next to qq-bridge. `qq` is ctx.dshQq (her QQ) when on. */
 export function doctor({ bridge, qq, groupsOf } = {}) {
   if (!bridge) return [];
   const items = [];

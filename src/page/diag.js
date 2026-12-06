@@ -90,7 +90,7 @@ export function bundle({ home = dshHome(), dotHome, status = {}, doctor = [], in
   add('state/dsh-computer-state.json', tail(join(home, 'dsh-computer-state.json'), 64 * 1024));
   if (withPrivate) {
     add('private/dsh-qq-audit.jsonl', lastLines(tail(join(home, 'dsh-qq-audit.jsonl')), 1000));
-    if (dotHome) for (const f of ['memory/memory.md']) {
+    if (dotHome) for (const f of ['her/记忆.md']) {
       const p = join(dotHome, f);
       if (existsSync(p)) add(`private/${f}`, tail(p, 256 * 1024));
     }

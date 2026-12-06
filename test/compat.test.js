@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { apply, classify, hiddenFor, findRoot, readBridge, botUins, doctor, isDotTool, isDeviceTool, BRIDGE_ID_RE, BRIDGE_TOOL_PREFIXES } from '../src/compat/qq-bridge.js';
-import { DOT_TOOLS, DOT_TOOL_PREFIXES, COMPUTER_TOOLS, PHONE_TOOLS, HANDS_PRESETS, handsPlaceOf } from '../src/tool-prefixes.js';
+import { DOT_TOOLS, DOT_TOOL_PREFIXES, COMPUTER_TOOLS, PHONE_TOOLS } from '../src/tool-prefixes.js';
 import { toolDefs } from '../src/phone/tools.js';
 import { toolDefs as browserDefs } from '../src/computer/browser.js';
 import DshComputerSubprocess from '../src/computer/subprocess.js';
@@ -38,11 +38,6 @@ test('tool-prefixes: every tool src/ registers is classified as dot\'s own or a 
   const walk = (dir) => { for (const f of readdirSync(dir, { withFileTypes: true })) { const p = join(dir, f.name); if (f.isDirectory()) walk(p); else if (f.name.endsWith('.js')) for (const m of readFileSync(p, 'utf8').matchAll(/tools\.register\(\{\s*name:\s*(?:'([^']+)'|([A-Z_]+))/g)) names.add(m[1] ?? m[2]); } };
   walk('src');
   for (const d of [...toolDefs(), ...browserDefs()]) names.add(d.name); // the phone's seven and the browser's three, registered from their definitions (phone.js, vm.js)
-  names.delete('HANDS_ASK_TOOL'); names.add('ask_her');
-  names.delete('SAY_TOOL'); names.add('say');
-  names.delete('HIS_OK_TOOL'); names.add('his_ok');
-  names.delete('HANDS_DONE_TOOL'); names.add('done');
-  names.delete('HANDS_WAIT_TOOL'); names.add('wait_for');
   assert.ok(names.size >= 8, `found ${[...names]}`);
   assert.deepEqual(toolDefs().map((d) => d.name), PHONE_TOOLS);
   for (const n of names) assert.ok(isDotTool(n) || isDeviceTool(n), `${n} is in neither DOT_TOOLS nor a device prefix (src/tool-prefixes.js)`);
@@ -109,11 +104,6 @@ test('classify: hers, qq-bridge sandbox, qq-bridge owner chat, everyone else', (
   assert.equal(classify({ id: 'qqb-g-1', cwd: '/x' }, null, hers), 'qqb-sandbox');
   assert.equal(classify({ id: 'qqb-p-1', cwd: '/x', preset: 'standard' }, null, hers), 'qqb-owner');
   assert.equal(classify({ id: 's3', cwd: '/x' }, null, hers), 'other');
-  // her hands: told apart before anything else of hers
-  const withHands = Object.assign((id, cwd) => hers(id, cwd), { hands: (id) => id === 'h1' });
-  assert.equal(classify({ id: 'h1', cwd: '/x' }, null, withHands), 'hands');
-  assert.deepEqual(hiddenFor('hands:phone', ['memory', 'recall', 'account', 'qq_send', 'hands', 'mcp__dot-phone__mobile_type_keys', 'mcp__dot-vm__browser_click', 'mcp__dot-qq__invoke_action', 'bash']), ['memory', 'recall', 'qq_send', 'hands', 'mcp__dot-phone__mobile_type_keys', 'mcp__dot-vm__browser_click', 'mcp__dot-qq__invoke_action', 'bash'], 'a tool of the old phone server, were one mounted, is not theirs');
-  assert.deepEqual(hiddenFor('hands:phone', PHONE_TOOLS), [], 'her phone is its seven tools');
 });
 
 test('hiddenFor: what each kind of session does not see', () => {
@@ -121,13 +111,13 @@ test('hiddenFor: what each kind of session does not see', () => {
   assert.deepEqual(hiddenFor('dot', TOOLS, { hideBridgeTools: false }), ['bash', 'qq_send', 'phone_tap', 'phone_look', 'browser_act'], 'her conversation never has the device tools: her hands do');
   const sandbox = hiddenFor('qqb-sandbox', TOOLS);
   assert.ok(!sandbox.includes('bash') && !sandbox.includes('todo_write') && !sandbox.includes('mcp__snowluma__send_private_msg'), 'only ours are touched');
-  for (const n of ['memory', 'recall', 'account', 'qq_send', 'qq_sticker_keep', 'phone_tap', 'phone_look', 'browser_act', 'mcp__dot-qq__send_group_msg']) assert.ok(sandbox.includes(n), `${n} hidden from a sandbox session`);
+  for (const n of ['account', 'qq_send', 'qq_sticker_keep', 'phone_tap', 'phone_look', 'browser_act', 'mcp__dot-qq__send_group_msg']) assert.ok(sandbox.includes(n), `${n} hidden from a sandbox session`);
   const owner = hiddenFor('qqb-owner', TOOLS);
   assert.ok(owner.includes('account') && owner.includes('qq_send') && owner.includes('mcp__dot-qq__send_group_msg'), 'her account store and her QQ stay hers');
   assert.ok(!owner.includes('phone_tap') && !owner.includes('phone_look') && !owner.includes('browser_act'), 'the owner chat gets her phone and computer');
   assert.ok(hiddenFor('qqb-owner', TOOLS, { ownerDevices: false }).includes('browser_act'));
   const other = hiddenFor('other', TOOLS);
-  assert.ok(other.includes('account') && other.includes('memory') && !other.includes('phone_look'), 'another plugin\'s session: her tools no, her devices as before');
+  assert.ok(other.includes('account') && other.includes('qq_send') && !other.includes('phone_look'), 'another plugin\'s session: her tools no, her devices as before');
   for (const p of BRIDGE_TOOL_PREFIXES) assert.ok(other.every((n) => !n.startsWith(p)));
 });
 
@@ -142,7 +132,7 @@ function harness({ names = TOOLS, bridge = {}, config = {} } = {}) {
     on: (n, fn) => { handlers[n] = fn; return () => {}; },
     provide: (n, v) => { ctx[n] = v; },
     inject: (deps, fn) => fn({ ...ctx, tools }),
-    get: (n) => ({ dshDot: { hers: (id, cwd) => String(cwd ?? '').startsWith('/home/me/dot') }, tools })[n],
+    get: (n) => ({ dshDotTrunk: { hers: (id, cwd) => String(cwd ?? '').startsWith('/home/me/dot') }, tools })[n],
   };
   const api = apply(ctx, { refreshMs: 0, ...config });
   const create = (id, cwd, agentPreset) => {
@@ -235,43 +225,6 @@ test('doctor: same account, owner account, shared groups, missing bot number', (
   assert.deepEqual(doctor({ bridge: null }), []);
 });
 
-test('hiddenFor: a lean conversation of hers sees only her own tools and her QQ actions, whatever else is registered', () => {
-  const names = ['hands', 'say', 'qq_send', 'memory', 'recall', 'qq_sticker_keep', 'schedule_create', 'create_goal', 'web_search', 'read', 'write',
-    'account', 'bash', 'glob', 'grep', 'subagent', 'workflow', 'todo_write', 'plugin_manager', 'present', 'ask_user_question', 'job_list', 'some_tool_added_later',
-    'mcp__dot-qq__invoke_action', 'phone_swipe', 'mcp__dot-vm__browser_click', 'phone_type', 'mcp__snowluma__x'];
-  const hidden = hiddenFor('dot-lean', names);
-  assert.deepEqual(names.filter((n) => !hidden.includes(n)), ['hands', 'say', 'memory', 'recall', 'qq_sticker_keep', 'schedule_create', 'create_goal', 'read', 'write', 'mcp__dot-qq__invoke_action']);
-  assert.ok(hiddenFor('dot', names).length < hidden.length, 'a conversation begun before keeps what its history was written with');
-});
-
-test('hiddenFor: her hands are offered the tools of the device the thing is on: of her phone its seven tools, of her computer the shell and the browser\'s three', () => {
-  const V = 'mcp__dot-vm__';
-  const all = ['account', 'ask_her', 'done', 'web_search', 'web_fetch', 'bash', 'job_output', 'job_kill', 'job_list', 'read', 'read_image', 'write', 'edit', ...PHONE_TOOLS,
-    'mcp__dot-phone__mobile_click_on_screen_at_coordinates', 'phone_zoom', `${V}browser_click`, `${V}sandbox_execute_bash`, ...COMPUTER_TOOLS, 'memory', 'hands', 'say'];
-  const seen = (owner) => all.filter((n) => !hiddenFor(owner, all).includes(n));
-  assert.deepEqual(seen('hands:phone'), ['account', 'ask_her', 'done', 'web_search', 'web_fetch', ...PHONE_TOOLS]);
-  assert.deepEqual(seen('hands:computer'), ['account', 'ask_her', 'done', 'web_search', 'web_fetch', 'bash', 'job_output', 'job_kill', 'read', 'read_image', ...COMPUTER_TOOLS], 'her computer is the shell and the browser\'s three tools; a tool of the old VM server, were one mounted, is not theirs');
-  assert.deepEqual(seen('hands:web'), ['ask_her', 'done', 'web_search', 'web_fetch']);
-  // on the machine dsh runs on: the shell and reading, none of her devices and none of her accounts
-  assert.deepEqual(seen('hands:host'), ['ask_her', 'done', 'bash', 'job_output', 'job_kill', 'read', 'read_image']);
-  // the place not known (a session not made with one of the places' presets): no device, no shell, no accounts — fail closed
-  assert.deepEqual(seen('hands'), ['ask_her', 'done']);
-  assert.equal(classify({ id: 'h9', cwd: '/x', preset: 'dot-hands' }, null, Object.assign(() => false, { hand: () => true, hands: () => true })), 'hand', 'the new trunk\'s hand before the old trunk\'s hands');
-  // which place: what the session was made with (dsh keeps the preset on the session), asked of dot
-  const hers = Object.assign(() => false, { hands: () => true, handsDevice: (id, cwd, preset) => ({ 'dot-hands-phone': 'phone', 'dot-hands-web': 'web' })[preset] ?? '' });
-  assert.equal(classify({ id: 'h1', cwd: '/x', preset: 'dot-hands-phone' }, null, hers), 'hands:phone');
-  assert.equal(classify({ id: 'h2', cwd: '/x', preset: 'dot-hands-web' }, null, hers), 'hands:web');
-  assert.equal(classify({ id: 'h3', cwd: '/x', preset: 'dot-hands' }, null, hers), 'hands');
-  // a thing on this machine is known by its folder alone (all the subprocess provider sees), and runs here
-  const byCwd = Object.assign(() => false, { hands: (i, c) => c.startsWith('/h'), handsDevice: (i, c) => (c.startsWith('/h/host') ? 'host' : '') });
-  assert.equal(classify({ cwd: '/h/host' }, null, byCwd), 'hands:host');
-  assert.equal(classify({ cwd: '/h' }, null, byCwd), 'hands');
-  const sp = Object.create(DshComputerSubprocess.prototype);
-  sp.compat = () => ({ ownerOfCwd: (cwd) => classify({ cwd }, null, byCwd), ownerComputer: 'vm' });
-  assert.equal(sp.routeFor('/h/host'), 'host');
-  assert.equal(sp.routeFor('/h'), 'vm');
-});
-
 test('her hands\' one preset: every tool package installed — the shell, its jobs, the web; no host file tools (they read any path on his machine); no place presets', () => {
   const yml = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8');
   const at = yml.indexOf('        id: dot-hands\n');
@@ -279,12 +232,10 @@ test('her hands\' one preset: every tool package installed — the shell, its jo
   const block = yml.slice(at, yml.indexOf('\n- insert:', at));
   assert.deepEqual([...block.matchAll(/^ {10}- id: ([\w-]+)$/gm)].map((m) => m[1]), ['persona', 'time-context', 'tool-bash', 'tool-pwsh', 'tool-jobs', 'tool-web', 'compaction']);
   assert.doesNotMatch(block, /dsh-tool-fs/, 'a hand reads files with the shell, inside her computer');
-  for (const p of Object.values(HANDS_PRESETS)) assert.equal(yml.includes(`id: ${p}\n`), false, `${p}: the old trunk's, no longer declared`);
-  assert.equal(handsPlaceOf('dot-hands-web'), 'web', 'the old trunk still reads its names');
-  assert.equal(handsPlaceOf('dot-hands'), '');
+  assert.doesNotMatch(yml, /dot-hands-(phone|computer|web|host)/);
 });
 
-test('a hand of the new trunk gets a tool only if a package said what its calls land on: the dot-hands preset\'s host rows (her computer\'s package and the web package register them), her phone\'s and her browser\'s; a global tool of the host or of another plugin is hidden and refused, and so is a tool whose package is gone', async () => {
+test('a hand gets a tool only if a package said what its calls land on: the dot-hands preset\'s host rows (her computer\'s package and the web package register them), her phone\'s and her browser\'s; a global tool of the host or of another plugin is hidden and refused, and so is a tool whose package is gone', async () => {
   const { apply: applyVm } = await import('../src/computer/vm.js');
   const { apply: applyWeb } = await import('../src/web/web.js');
   const old = process.env.DSH_HOME;

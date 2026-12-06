@@ -4,7 +4,7 @@
 // emulator, platform-tools and one system image from Google's repository (after the SDK license is
 // accepted), writes the AVD itself (no Java, no sdkmanager) and boots it. She runs headless and is
 // watched (and operated by hand) on dsh's own pages; state (apps, logins) lives in the AVD's data partition and survives dsh restarts.
-import { PHONE_TOOLS, PHONE_TYPE_TOOL } from '../tool-prefixes.js';
+import { PHONE_TOOLS } from '../tool-prefixes.js';
 import { KEYBOARD, createTyping, dumpUi, itemsFromElements } from './typing.js';
 import { createPhoneTools, toolDefs, said as phoneSaid } from './tools.js';
 import { registerLands } from '../lands.js';
@@ -185,11 +185,6 @@ export function avdConfig({ avd, api, tag, abi, device, ramMb, dataGb }) {
   };
   return `${Object.entries(lines).map(([k, v]) => `${k}=${v}`).join('\n')}\n`;
 }
-
-/** A phone call that would type or send in the foreground app: typing, Enter. */
-export const typesText = (tool, input) => tool === PHONE_TYPE_TOOL || (tool === 'phone_key' && input?.key === 'enter');
-/** The text a phone call types, '' when it types none. */
-export const typedText = (tool, input) => (tool === PHONE_TYPE_TOOL ? String(input?.text ?? '') : '');
 
 function withFileLog(logger) {
   const file = join(dshHome(), 'dsh-phone.log');
@@ -406,7 +401,7 @@ export function apply(ctx, config = {}, deps = {}) {
   const cliDevice = () => String(cfg.avd).replace(/_/g, ' ');
   phone.status = () => ({ state: phone.state, ...(phone.slowBoot && phone.state === 'booting' ? { slowBoot: true } : {}), device: cliDevice(), ...(phone.progress && phone.state === 'downloading' ? { progress: progressView(phone.progress) } : {}), serial, error: phone.error, api: cfg.api, abi, window: cfg.window, home, liveViewUrl: phone.liveViewUrl, publicLiveViewUrl: phone.publicLiveViewUrl });
   phone.onStatus = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
-  /** For /dot doctor: what is configured, and what is already on disk / running. */
+  /** For the check (doctor.js): what is configured, and what is already on disk / running. */
   phone.doctorInfo = () => ({ installed: installed(), running: Boolean(child) || phone.isReady, ramMb: cfg.ramMb, dataGb: phone.storage().gb, port, adbPort: cfg.adbPort || 5037, gpu: gpuMode(cfg.gpu), crashed: lastCrash, paths: { emulator: paths.emulator } });
   /** Android's own verdict on its network: validated | partial | none (null when it cannot be read). */
   /** The machine check (src/doctor.js) for the phone and, when it is on, the computer. */
@@ -505,14 +500,12 @@ export function apply(ctx, config = {}, deps = {}) {
     return file;
   };
   phone.clearCamera = async () => { try { await phone.adbExec(['emu', 'virtualscene-image', 'wall']); } catch {} };
-  // Notifications: what her phone shows her (see notifications.js). Listeners get posted and
-  // updated ones once each; the policy decides which apps count.
-  const notifyListeners = new Set();
+  // Notifications: what her phone shows her (see notifications.js): posted and updated ones are kept (the last 20, for
+  // /phone notifications) and audited once each; the policy decides which apps count.
   const recent = [];
   const policy = createPolicy({ only: cfg.notifyApps, muted: [...(cfg.notifyMuted ?? []), ...(settings.notifyMuted ?? [])] });
   phone.notifyPolicy = () => ({ muted: policy.muted(), apps: policy.apps() });
   phone.setNotifyPolicy = (pkg, p) => { policy.set(pkg, p); writeSettings({ notifyMuted: policy.muted() }); audit({ kind: 'notify-policy', pkg, policy: p }); };
-  phone.onNotification = (fn) => { notifyListeners.add(fn); return () => notifyListeners.delete(fn); };
   phone.notifications = () => [...recent];
   const shade = createShadeWatch({
     // Not while she is booting or down: every poll would fail and fill the log (one line per 4 s).
@@ -539,7 +532,6 @@ export function apply(ctx, config = {}, deps = {}) {
       if (kind === 'removed') return;
       recent.push(n); if (recent.length > 20) recent.shift();
       audit({ kind: 'notification', change: kind, pkg: n.pkg, title: n.title, text: n.text.slice(0, 200), postedAt: n.postedAt ? new Date(n.postedAt).toISOString() : undefined, lagMs: n.lagMs });
-      for (const fn of notifyListeners) { try { fn(n); } catch (err) { logger.warn(`notification listener: ${err.message}`); } }
     },
     logger,
   });
@@ -895,9 +887,6 @@ export function apply(ctx, config = {}, deps = {}) {
       return () => { view.close(); phone.liveViewUrl = undefined; };
     }, 'dsh-dot/phone: live view'));
   }
-
-  // Who may drive the phone right now is not decided here: dsh-dot has one lock a place (dot/hands.js holder), the
-  // phone's among them — a thing of hers holds it from start to end, any other session while it uses it.
 
   // Her phone as the tools see it (tools.js): reading and pressing through mobilecli, typing through the input method,
   // pictures through adb's screencap.

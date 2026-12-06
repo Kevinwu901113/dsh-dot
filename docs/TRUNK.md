@@ -116,7 +116,7 @@
 4. **问、钟**。
 5. 清掉没用到的旧代码，更新文档。
 
-新旧两套在 dev 上并存到第 5 步：设置里一个开关选哪一套，他 Mac 上切换只要改一行再重启。
+新旧两套在 dev 上并存到第 5 步：设置里一个开关选哪一套，他 Mac 上切换只要改一行再重启。（12-06：旧的那套删了，开关也删了，只剩这一套。）
 
 ## 10. 代价和风险
 
@@ -158,6 +158,6 @@
 
 ## 14. 12-05：按接口文档归位（A–D）
 
-规格是两份文档：[INTERFACES.md](INTERFACES.md)（新主干直接做的事）和 [MEMORY-PROTOCOL.md](MEMORY-PROTOCOL.md)（核心与记忆之间的六个调用）。这一轮做了 INTERFACES v1 §8 的 A–D，E–H 没做。当天先把一切能力都做成「部件」、核心经五个口和它们打交道，随后收回（INTERFACES v2）：只有记忆留在接口后面，其余是主干直接写的代码。
+规格是两份文档：[INTERFACES.md](INTERFACES.md)（主干直接做的事）和 [MEMORY-PROTOCOL.md](MEMORY-PROTOCOL.md)（核心与记忆之间的六个调用）。这一轮做了 INTERFACES v1 §8 的 A–D，E–H 没做。当天先把一切能力都做成「部件」、核心经五个口和它们打交道，随后收回（INTERFACES v2）：只有记忆留在接口后面，其余是主干直接写的代码。
 
 代码的样子：`src/trunk/index.js` 是主干——开、续她的会话，`deliver(event)` 是送事进会话的唯一入口，拼她的系统提示，挂她的工具，按固定顺序拦她的和她手的调用，改写宿主送进来的消息，在固定的几处调记忆盒子。`src/trunk/text.js` 是信封：她读到的每一行排版都在这里。`channel.js`（QQ）、`hands.js`（手）、`clock.js`（定时与主动）、`ask.js`（问老师）、`files.js`（她的文件夹）是普通的函数，由 `index.js` 直接调。记忆是 `src/memory-box/`。

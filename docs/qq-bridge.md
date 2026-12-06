@@ -7,7 +7,7 @@
 | 你要的 | 做法 |
 |---|---|
 | qq-bridge 照常跑，她的组件一个都别碰它 | 什么都不用设。装了 qq-bridge 就自动认出（`compat.qqBridge: auto`）：它的会话里不会出现 dot 的任何工具，它的目录不会被共享进她的虚拟机，它的机器人号她不回 |
-| **只要手机和虚拟机，给 qq-bridge 的管理员私聊用** | qq-bridge 切到 **closed-agent 模式**（它的控制台或 `state/mode.json`）。这个模式下只有管理员私聊能建会话，用的是 dsh 默认 preset、全工具面；dsh-dot 把她的手机（`phone_*`）和电脑（`browser_*`、`bash` 进虚拟机）给这个会话，其他的（记忆、她的 QQ、账号库）不给。dot / 记忆 / 幕间 / QQ 组件可以在 dsh 插件页关掉，只留 phone + computer |
+| **只要手机和虚拟机，给 qq-bridge 的管理员私聊用** | qq-bridge 切到 **closed-agent 模式**（它的控制台或 `state/mode.json`）。这个模式下只有管理员私聊能建会话，用的是 dsh 默认 preset、全工具面；dsh-dot 把她的手机（`phone_*`）和电脑（`browser_*`、`bash` 进虚拟机）给这个会话，其他的（她的 QQ、账号库）不给。dot / QQ 组件可以在 dsh 插件页关掉，只留 phone + computer |
 | 她和 qq-bridge 的机器人在同一个群 | 她自动不回它（号从它的 SnowLuma 配置里读）；它会不会回她看它自己的黑名单（`deny.private` / `deny.groups`）。`/dot doctor` 会列出共同的群 |
 
 ## 它在 dsh 里长什么样
@@ -24,8 +24,8 @@
 
 | 判定 | 条件 |
 |---|---|
-| `dot` | 她的：插件为她开的那一个对话和她换下来的（dot 组件的 `dshDot.hers`；在 `~/dot` 里手动开的会话不算）。lean 的那个记作 `dot-lean` |
-| `hands:<地方>` | 她的手的会话（`hands:phone` / `hands:computer` / `hands:web` / `hands:host`，按建会话的预设认；认不出地方的是 `hands`） |
+| `hand` | 她的手：她会话的子代理（会话头 `origin: subagent`，`parentSession` 是她的会话；dot 组件的 `dshDotTrunk.isHand`） |
+| `dot` | 她的：插件为她开的那一个会话（dot 组件的 `dshDotTrunk.hers`；在 `~/dot` 里手动开的会话不算） |
 | `qqb-sandbox` | `qqb-g-*`；`qqb-p-*` 且会话 preset 是 `qq-chat*`（dsh 记在会话头里；没记的看它的 `state/mode.json`，不是 closed-agent 就算沙箱）；工作目录在它 `state/` 下的其他会话 |
 | `qqb-owner` | `qqb-p-*` 且 preset 不是 `qq-chat*`（或模式是 closed-agent） |
 | `other` | 其他所有会话 |
@@ -36,14 +36,13 @@
 
 | 会话 | 藏掉 |
 |---|---|
-| `dot` | qq-bridge 的 `mcp__snowluma__*`、`mcp__snowluma-host__*`、`mcp__web-search-safe__*`（`compat.hideBridgeTools`）；她的手机和电脑的工具、`bash`、手的 `ask_her` `done` `wait_for`、`qq_send`（设备是手的事） |
-| `dot-lean` | 除了她自己的（`HER_TOOLS`）和她 QQ 的 action 以外的一切 |
-| `hands:<地方>` | 只留 `ask_her` `done` `wait_for`，加上那个地方的：手机——手机的工具（`PHONE_HANDS_TOOLS`）、`account`、查资料；电脑——浏览器的三个 `browser_*`、命令行和读文件、`account`、查资料；查资料——查资料；本机——命令行和读文件。其余全藏 |
-| `qqb-sandbox` | dsh-dot 的全部：`memory` `recall` `account` `hands` `qq_send` `qq_sticker_keep`、`phone_*`、`browser_*`、`mcp__dot-qq__*` |
-| `qqb-owner` | 她自己的：`memory` `recall` `account` `hands` `qq_send` `qq_sticker_keep`、`mcp__dot-qq__*`；手机和电脑给（`compat.ownerDevices`） |
+| `dot` | qq-bridge 的 `mcp__snowluma__*`、`mcp__snowluma-host__*`、`mcp__web-search-safe__*`（`compat.hideBridgeTools`）；她的手机和电脑的工具、`bash`、`qq_send`（设备是手的事）。她的会话自己还把不是她的全局工具都藏起来（src/trunk/） |
+| `hand` | 只留在 `src/lands.js` 登记过「落在哪」的工具（手机、浏览器、`bash` 和它的 job、查资料），其中她自己的（`account` `qq_send` `qq_sticker_keep`、`mcp__dot-qq__*`）和 qq-bridge 的也不给 |
+| `qqb-sandbox` | dsh-dot 的全部：`account` `qq_send` `qq_sticker_keep`、`phone_*`、`browser_*`、`mcp__dot-qq__*` |
+| `qqb-owner` | 她自己的：`account` `qq_send` `qq_sticker_keep`、`mcp__dot-qq__*`；手机和电脑给（`compat.ownerDevices`） |
 | `other` | 她自己的那些（`account` 里存着她 App 的密码，不给任何第三方会话）；手机电脑照旧 |
 
-名单在 `src/tool-prefixes.js`（`DOT_TOOLS` / `DEVICE_TOOL_PREFIXES`），测试会把它和源码里所有 `tools.register` 对账，加工具忘了归类会直接红。
+名单在 `src/tool-prefixes.js`（`DOT_TOOLS` / `DOT_TOOL_PREFIXES`、`PHONE_TOOLS`、`COMPUTER_TOOLS`），测试会把它和源码里所有 `tools.register` 对账，加工具忘了归类会直接红。
 
 **3. 电脑。** subprocess provider 只看得到命令的 cwd：
 
@@ -57,7 +56,7 @@
 - 防互刷熔断：一个聊天里和同一个号一来一回 `qq.loopMax`（默认 4）轮、中间没别人说话，她就 `qq.loopCooldownMinutes`（默认 10）分钟不理那个号。不依赖 qq-bridge，对任何机器人有效。记 `loop-break`。
 - `/qq` 状态里有一行 `not answered: …`。
 
-**5. 体检。** `/dot doctor` / `/phone doctor` / dot 页面：找到 qq-bridge 时列出它的目录、模式、机器人号；❌ 她的号和它的机器人号相同（互相挤下线）、她的号是它的 `ownerQQ`；⚠️ 读不到它的机器人号、两边在同一个群。
+**5. 体检。** `/phone doctor` / dot 页面：找到 qq-bridge 时列出它的目录、模式、机器人号；❌ 她的号和它的机器人号相同（互相挤下线）、她的号是它的 `ownerQQ`；⚠️ 读不到它的机器人号、两边在同一个群。
 
 ## 设置（`~/.dsh/dsh-dot.json` 的 `compat` 段）
 

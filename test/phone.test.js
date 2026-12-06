@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
-import { apply, resolveDownloads, avdConfig, hostTarget, blankPng, screencapRetry, decodePng, encodePng, zoomPng, typedText, typesText } from '../src/phone/phone.js';
+import { apply, resolveDownloads, avdConfig, hostTarget, blankPng, screencapRetry, decodePng, encodePng, zoomPng } from '../src/phone/phone.js';
 import { deflateSync } from 'node:zlib';
 import { registerKeeper } from '../src/pictures.js';
 import { keepPictureIn } from '../src/computer/vm.js';
@@ -449,26 +449,22 @@ test('phone.screenshot: what screencap gives is checked to be a picture — adb 
 
 import { shade, SYSTEM, QQ_KUAN } from './fixtures/shade.js';
 
-test('phone: notifications flow through the policy to listeners and /phone; mute persists', async () => {
+test('phone: notifications flow through the policy to /phone; mute persists', async () => {
   let dump = shade([SYSTEM, QQ_KUAN('嘿嘿')]);
   const h = harness();
-  const got = [];
   h.ctx.dshPhone.adbExec = async (args) => (args.includes('dumpsys') ? { stdout: dump } : { stdout: '' });
   assert.ok(await until(() => h.ctx.dshPhone.isReady));
-  h.ctx.dshPhone.onNotification((n) => got.push(n));
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(h.logcats.length, 1, 'events tail started once ready');
-  assert.equal(got.length, 0);
   dump = shade([SYSTEM, QQ_KUAN('在吗[2条]嘿嘿')]);
   h.logcats[0].stdout.emit('data', '[10171,1234,com.tencent.mobileqq,1,NULL,0,Notification(...)]\n');
   await new Promise((r) => setTimeout(r, 400));
-  assert.deepEqual(got.map((n) => n.text), ['在吗[2条]嘿嘿']);
   assert.match((await h.cmd().handler({ rawInput: 'notifications' })).text, /com\.tencent\.mobileqq: 宽 — 在吗\[2条\]嘿嘿/);
   assert.match((await h.cmd().handler({ rawInput: 'notify mute com.tencent.mobileqq' })).text, /except: com\.tencent\.mobileqq/);
   dump = shade([SYSTEM, QQ_KUAN('第三条')]);
   h.logcats[0].stdout.emit('data', '[10171,1234,com.tencent.mobileqq,1,NULL,0,Notification(...)]\n');
   await new Promise((r) => setTimeout(r, 400));
-  assert.equal(got.length, 1, 'muted app does not wake her');
+  assert.doesNotMatch((await h.cmd().handler({ rawInput: 'notifications' })).text, /第三条/, 'a muted app is not taken');
   assert.deepEqual(JSON.parse(readFileSync(join(process.env.DSH_HOME, 'dsh-phone.json'), 'utf8')).notifyMuted, ['com.tencent.mobileqq']);
   h.stop();
 });
@@ -608,17 +604,11 @@ test('phone: no lease of its own — who may drive it is dsh-dot\'s one lock a p
   h.stop();
 });
 
-test('phone: typedText — what a call types; typesText — typing or Enter', () => {
-  assert.equal(typedText('phone_type', { text: '你好' }), '你好');
-  assert.equal(typedText('phone_key', { key: 'enter' }), '');
-  assert.ok(typesText('phone_key', { key: 'enter' }) && typesText('phone_type', { text: 'x' }) && !typesText('phone_tap', { target: 1 }));
-});
-
 test('phone: the device section — only her conversation, which does not hold the tools, gets it (what the phone is to her); whoever holds the tools gets nothing', async () => {
   const h = harness({ running: true });
   const owners = { s1: 'dot', s2: 'other', s3: 'qqb-sandbox', s4: 'qqb-owner' };
   const get = h.ctx.get;
-  h.ctx.get = (n) => ({ dshDotCompat: { ownerOf: (c) => owners[c.agent.session.id], hiddenFor: (o) => (o === 'dot' ? ['phone_tap'] : []) }, dshDot: {}, dshQq: {}, dotMemory: {} }[n] ?? get(n));
+  h.ctx.get = (n) => ({ dshDotCompat: { ownerOf: (c) => owners[c.agent.session.id], hiddenFor: (o) => (o === 'dot' ? ['phone_tap'] : []) }, dshQq: {} }[n] ?? get(n));
   assert.ok(await until(() => h.ctx.dshPhone.isReady), 'attached and ready');
   const text = (id) => h.sections[0].text({ agent: { session: { id, header: { cwd: '/x' } } } });
   assert.match(text('s1'), /^你有一部自己的手机（Android）[\s\S]*表情包/, 'hers: what it is to her, and the sticker album');

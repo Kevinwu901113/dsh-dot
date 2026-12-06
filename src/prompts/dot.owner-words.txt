@@ -1,3 +1,0 @@
-[{stamp}] 他：{text}
-{busy}
-{unsent}

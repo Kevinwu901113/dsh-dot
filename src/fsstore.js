@@ -35,17 +35,6 @@ export function readJson(file, fallback, { valid } = {}) {
   try { copyFileSync(file, keptAs); return { value: fallback, state: 'broken', keptAs, error }; } catch (err) { return { value: fallback, state: 'stuck', error: `${error}; not copied aside: ${err.message}` }; }
 }
 
-/** Read a JSON-lines file. → { rows, bad } (bad: lines that did not parse, skipped). */
-export function readJsonl(file) {
-  if (!existsSync(file)) return { rows: [], bad: 0 };
-  const rows = []; let bad = 0;
-  for (const line of readFileSync(file, 'utf8').split('\n')) {
-    if (!line.trim()) continue;
-    try { rows.push(JSON.parse(line)); } catch { bad++; }
-  }
-  return { rows, bad };
-}
-
 /**
  * A key-value JSON file kept whole on every change (the plugin's state). `onBroken(info)` is told when the file on disk
  * could not be read (info.state 'broken' or 'stuck'); a stuck store keeps working in memory and writes nothing.

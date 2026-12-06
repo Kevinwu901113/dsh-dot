@@ -98,7 +98,7 @@ export function createChannel({ qq, deliver, replyTo, store = () => undefined, q
     if (!to) return refused(prompt('dot.trunk.send.nowhere').trim());
     const key = placeKey(to, q.owner);
     if (!key) return refused(prompt('dot.trunk.send.to', { to }).trim());
-    // qq.send still splits a text on <sep/> (the old trunk's way of several bubbles in one text): a bubble here is one
+    // qq.send splits a text on <sep/> (several bubbles in one text): a bubble here is one
     // QQ message, so a <sep/> inside one is made a space rather than let split it.
     const bubbles = (args.bubbles ?? []).map((b) => String(b).replace(/<sep\s*\/>/gi, ' ').replace(/\r\n?/g, '\n').split('\n').map((l) => l.trim()).filter(Boolean).join('\n'));
     const pictures = [...[].concat(args.images ?? []), ...(args.sticker ? [/^sticker:/.test(args.sticker) ? args.sticker : `sticker:${args.sticker}`] : [])].map(String).filter(Boolean);

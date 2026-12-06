@@ -1,4 +1,4 @@
-// The new trunk (src/trunk/, dot.trunk = "new"): one conversation, QQ in as one message a batch, out only by send.
+// The trunk (src/trunk/): one conversation, QQ in as one message a batch, out only by send.
 // The host is faked the way the other tests fake it: a ctx whose on/inject/get/provide are plain objects, agents
 // with their own ctx (tools, systemPrompt, on), the session controller, and a QQ service that records what it sends.
 import { test, mock } from 'node:test';
@@ -7,12 +7,8 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
-import { apply as applyDot } from '../src/dot/core.js';
-import { apply as applyMemory } from '../src/memory/memory.js';
-import { apply as applyInterlude } from '../src/interlude/core.js';
 import { apply as applyQq } from '../src/qq/qq.js';
-import { newTrunk } from '../src/settings.js';
-import { applyTrunk, TRUNK_PRESET, TRUNK_SECTION, PROBE_FILE } from '../src/trunk/index.js';
+import { apply as applyDot, applyTrunk, TRUNK_PRESET, TRUNK_SECTION, PROBE_FILE } from '../src/trunk/index.js';
 import { NOT_HERS } from '../src/trunk/hands.js';
 import { createPhoneTools } from '../src/phone/tools.js';
 import { registerLands, hasLands, lands } from '../src/lands.js';
@@ -58,7 +54,7 @@ function makeAgent(id, cwd, preset, { suppress = true } = {}) {
   };
 }
 
-function host({ settings = { dot: { trunk: 'new' } }, agentOpts, refusePreset = false, globals = ['qq_send', 'qq_sticker_keep', 'phone_look', 'phone_tap'] } = {}) {
+function host({ settings = {}, agentOpts, refusePreset = false, globals = ['qq_send', 'qq_sticker_keep', 'phone_look', 'phone_tap'] } = {}) {
   const dsh = mkdtempSync(join(tmpdir(), 'dsh-'));
   process.env.DSH_HOME = dsh;
   writeFileSync(join(dsh, 'dsh-dot.json'), JSON.stringify(settings));
@@ -100,27 +96,15 @@ const her = (h) => h.agents.get('s1');
 const msg = (o) => ({ kind: 'private', userId: HIM, owner: true, who: '宽', at: '2026-12-04T17:17:05+08:00', ...o });
 const bootNew = (h, deps = {}) => applyTrunk(h.ctx, { home: h.home, herEffort: '' }, { logger: h.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, ...deps } });
 
-test('trunk switch: the old trunk unless dsh-dot.json says dot.trunk = "new"; the old one still provides dshDot, the new one does not load it', () => {
-  const old = host({ settings: {} });
-  assert.equal(newTrunk(), false);
-  applyDot(old.ctx, { home: old.home, budgetPollSeconds: 0 });
-  assert.ok(old.provided.dshDot, 'the old trunk as before');
-  assert.equal(old.provided.dshDotTrunk, undefined);
-  old.stop();
-
-  const h = host();
-  assert.equal(newTrunk(), true);
-  applyDot(h.ctx, { home: h.home, budgetPollSeconds: 0 });
-  assert.deepEqual(Object.keys(h.provided), ['dshDotTrunk'], 'no dshDot: nothing of the old body is made');
-  for (const old of ['approval/request', 'tools/post-execute']) assert.equal(h.handlers[old], undefined, `${old}: an old trunk hook`);
-  assert.equal(h.handlers['agent/pre-step']?.length, 1, 'one pre-step hook: the new trunk\'s, for what the host puts into her conversation');
-  assert.equal(h.handlers['tools/pre-execute']?.length, 1, 'one pre-execute hook: the new trunk\'s valve on her and her hands');
-  // memory and interlude are the old trunk's: they do not start
-  const mem = { ...h.ctx, provide: (n) => assert.fail(`memory provided ${n}`), on: () => assert.fail('memory hooked something') };
-  assert.equal(applyMemory(mem, {}), undefined);
-  const inter = { ...h.ctx, provide: (n) => assert.fail(`interlude provided ${n}`), on: () => assert.fail('interlude hooked something') };
-  assert.equal(applyInterlude(inter, { home: h.home }), undefined);
-  h.stop();
+test('the dot component starts the trunk, whatever dsh-dot.json says of a trunk: a leftover dot.trunk is ignored', () => {
+  for (const settings of [{}, { dot: { trunk: 'new' } }, { dot: { trunk: 'old' } }]) {
+    const h = host({ settings });
+    applyDot(h.ctx, { home: h.home });
+    assert.deepEqual(Object.keys(h.provided), ['dshDotTrunk']);
+    assert.equal(h.handlers['agent/pre-step']?.length, 1, 'one pre-step hook: for what the host puts into her conversation');
+    assert.equal(h.handlers['tools/pre-execute']?.length, 1, 'one pre-execute hook: the valve on her and her hands');
+    h.stop();
+  }
 });
 
 test('trunk system prompt: how it works, her card exactly as on disk, her memory file — in that order', () => {
@@ -324,7 +308,7 @@ test('trunk send: somewhere else than where the message came from goes through q
 });
 
 test('trunk wiring: a message opens her conversation with the dot-chat preset; her agent alone gets send, ask, the complete section and no runtime context; the message goes in as one user message', async () => {
-  const h = host({ settings: { dot: { trunk: 'new' } } });
+  const h = host();
   const t = applyTrunk(h.ctx, { home: h.home, herEffort: '', ask: { command: ['echo'], name: 'Gemini' } }, { logger: h.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {} } });
   h.qq.emit(msg({ text: '在吗' }));
   h.qq.emit(msg({ text: '[回复]你昨天说的那个', replyTo: '7001' }));
@@ -471,7 +455,7 @@ test('trunk preset: cordis.patch.yml declares dot-chat with only her files and c
   assert.match(block, /name: '@deepseek-ai\/dsh-tool-subagent-control'\n {12}config:\n {14}interrupt: true\n/);
   assert.match(block, /name: '@deepseek-ai\/dsh-tool-subagent'\n {12}config:\n {14}provider: spawn\n {14}toolName: hand\n {14}agentPreset: dot-hands\n {14}allowedAgentPresets: \[dot-hands\]\n/);
   assert.doesNotMatch(block, /persona|agent-instructions|time-context|goal|fork|todo|ask-user|bash|modelSelection/);
-  // one hands preset, naming no tool only the old trunk registers (done, ask_her, wait_for); none a place
+  // one hands preset, naming none of the tools of the hands before it (done, ask_her, wait_for); none a place
   const at2 = yml.indexOf('        id: dot-hands\n');
   assert.ok(at2 > 0);
   assert.doesNotMatch(yml.slice(at2, yml.indexOf('\n- insert:', at2)), /ask_her|wait_for|\bdone\b|dsh-dot-life/);

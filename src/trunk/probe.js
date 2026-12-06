@@ -1,4 +1,4 @@
-// dsh-dot/trunk/probe: what the host really did with the new trunk, measured on the machine it runs on — the
+// dsh-dot/trunk/probe: what the host really did with the trunk, measured on the machine it runs on — the
 // checklist step 0 is accepted by. Four host interfaces the trunk rests on were never used before (a `complete`
 // prompt section, suppressRuntimeContext(), registering on agent.ctx, agent/turn-stopping), and the package copies
 // this repository was written against (0.2.0-rc.2) are not the ones his dsh runs (0.2.2-rc.5). So nothing here is

@@ -1,3 +1,0 @@
-{stamp} 刚才那件事做完了：{task}
-（{status}）
-结果：{text}

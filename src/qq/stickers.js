@@ -107,7 +107,7 @@ export function createStickers(file, { fetch = globalThis.fetch, onChange = () =
       return { id: kept.id, isNew: false };
     },
     /**
-     * The ones she has (what the call that writes her words is shown — src/dot/say.js), at most `n`: the ones she
+     * The ones she has (what the QQ channel section lists), at most `n`: the ones she
      * picked (the last picked first), then the ones with a name, then the rest (newest first). Not only the newest `n` (11-27: past
      * twelve, the old favourites fell off the list). [{ id, note, looks, from, seen, picked }]
      */
