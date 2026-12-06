@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
-import { apply, selfMessage, segmentsToText, groupWanted, mentionedSelf, parseTarget, onebotConfig, imageSource, publicHttpUrl, urlRefusal, assertSafeQQ, assertSafePort, scorePrompt, parseScore, markerOf, typedImages, imageMarker, sentRef, imageType, sendGate, sendReport, inputStatus, parseIgnore, createLoopBreaker } from '../src/qq/qq.js';
+import { apply, selfMessage, segmentsToText, groupWanted, mentionedSelf, parseTarget, onebotConfig, imageSource, publicHttpUrl, urlRefusal, assertSafeQQ, assertSafePort, scorePrompt, parseScore, markerOf, typedImages, imageMarker, sentRef, imageType, notImage, sendGate, sendReport, inputStatus, parseIgnore, createLoopBreaker } from '../src/qq/qq.js';
 
 test('segmentsToText, groupWanted, parseTarget, onebotConfig', () => {
   assert.equal(segmentsToText([{ type: 'at', data: { qq: '111' } }, { type: 'text', data: { text: ' 在吗' } }, { type: 'image', data: {} }], '111'), '@我 在吗[图片]');
@@ -229,6 +229,18 @@ test('gateway auth fallback: a 401 from nginx moves the OneBot token to the quer
   h.stop();
 });
 
+test('notImage: what certainly is not a picture is named with its size; pictures and bytes nobody here knows are left to QQ', () => {
+  const html = Buffer.from('\n  <!DOCTYPE html><html><head>');
+  assert.equal(notImage(html, 2942), 'HTML 网页（2942 字节）');
+  assert.equal(notImage(Buffer.from('<div>x</div>'), NaN, 'text/html; charset=utf-8'), 'HTML 网页', 'size not known: not made up');
+  assert.equal(notImage(Buffer.alloc(0), 0), '空文件（0 字节）');
+  assert.equal(notImage(Buffer.from('{"error":"not found"}')), 'JSON 文本（21 字节）');
+  assert.equal(notImage(Buffer.from('%PDF-1.7 xx'), 200_000), 'PDF 文件（195 KB）');
+  assert.equal(notImage(Buffer.from('hello'), 5), '文本（5 字节）');
+  for (const img of ['ffd8ffe0', '89504e470d0a1a0a', '474946383961', '424d0000']) assert.equal(notImage(Buffer.from(img + '00'.repeat(12), 'hex'), 1000), '', img);
+  assert.equal(notImage(Buffer.from([0x00, 0x01, 0x02, 0xfe, 0x00]), 5), '', 'unknown binary: QQ decides');
+});
+
 test('qq_send: images resolve before anything goes out; an image QQ refuses after the text is a partial result, not an error', async () => {
   const h = harness();
   h.ctx.dshQq.setOwner('20002');
@@ -245,8 +257,8 @@ test('qq_send: images resolve before anything goes out; an image QQ refuses afte
   // the text goes, the image upload fails: no throw, the failure is reported, the text is not resent
   const r = await tool.execute({ to: 'owner', text: '你看\n这个', images: ['https://example.com/bad.png'] });
   assert.equal(r.sent, 2);
-  assert.deepEqual(r.failed, [{ image: 'https://example.com/bad.png', error: 'upload failed' }]);
-  assert.match(sendReport(r), /^sent 2 message\(s\)\n文字已发出；图片 https:\/\/example\.com\/bad\.png 没发成：upload failed/);
+  assert.deepEqual(r.failed, [{ image: 'https://example.com/bad.png', error: 'QQ 发这张图时报错：upload failed' }], 'the backend\'s refusal said as that');
+  assert.match(sendReport(r), /^sent 2 message\(s\)\n文字已发出；图片 https:\/\/example\.com\/bad\.png 没发成：QQ 发这张图时报错：upload failed/);
   assert.match(r.note, /文字已发出/);
   assert.deepEqual([r.said, r.imagesSent, r.images], [['你看', '这个'], 0, []], 'the text went out, the image did not');
   assert.equal(sock.sent.filter((m) => m.params.message[0].type === 'text').length, 2, 'each bubble once');

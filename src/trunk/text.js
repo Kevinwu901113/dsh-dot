@@ -92,11 +92,14 @@ export function sendProblem(args) {
   return '';
 }
 
-/** What she is told a send did: what went out word for word, what was not sent and why. */
+/** What she is told a send did: what went out word for word (a picture as [图 <what she gave>]), and of each thing
+ *  that did not go, why. */
 export function sentText(v) {
-  if (v?.status === 'refused') return prompt('dot.trunk.send.refused', { why: v.why ?? '' });
+  const lost = (v?.lost ?? []).map((l) => prompt('dot.trunk.sent.lost', l).trim());
+  if (v?.status === 'refused') return lost.length ? lost.join('\n') : prompt('dot.trunk.send.refused', { why: v.why ?? '' });
   const quote = (xs) => xs.map((s) => `「${s}」`).join('\n');
-  const out = [prompt('dot.trunk.sent', { n: v?.sent ?? 0, to: v?.to ?? '', said: quote(v?.said ?? []) })];
+  const said = [quote(v?.said ?? []), ...(v?.pictures ?? []).map((p) => `[图 ${p}]`)].filter(Boolean).join('\n');
+  const out = [prompt('dot.trunk.sent', { n: v?.sent ?? 0, to: v?.to ?? '', said }), ...lost];
   if (v?.cancelled) out.push(prompt('dot.trunk.sent.cancelled', { n: v.cancelled, unsent: quote(v.unsent ?? []) }));
   if (v?.failed) out.push(prompt('dot.trunk.sent.failed', { why: v.failed }));
   return out.join('\n');

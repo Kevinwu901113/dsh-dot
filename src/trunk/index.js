@@ -218,7 +218,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   // ── what she may call ──
   // Her own tools (send; ask when dot.ask is set; her memory's), and the host tools her preset carries for her.
   const ask = askTool({ settings: cfg.ask, store, audit });
-  const said = (r) => observed({ at: now(), kind: 'said', place: placeKey(r.to, qq()?.owner), text: r.said.join('\n') });
+  const said = (r) => observed({ at: now(), kind: 'said', place: placeKey(r.to, qq()?.owner), text: [...r.said, ...(r.pictures ?? []).map((p) => `[图 ${p}]`)].join('\n') });
   const send = sendTool(channel, said), memoryTools = box('tools')?.tools ?? []; // her memory: its tools
   const tools = [send, ...(ask ? [ask] : []), ...memoryTools];
   const allowed = new Set([send.name, HAND_TOOL, STOP_TOOL, ...SCHEDULE_TOOLS, ...(ask ? [ask.name] : []), ...FILE_TOOLS, ...memoryTools.map((t) => t.name)]);

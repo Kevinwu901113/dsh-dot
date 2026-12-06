@@ -8,6 +8,9 @@ import { oneLine } from '../cut.js';
 import { gapMs, linesOf, placeOf, sendProblem, sentText, whereOf, markOf } from './text.js';
 import { textOf } from './probe.js';
 
+/** A bubble or a picture as she is told of it: its words, or [图 <what she gave>]. */
+const shown = (p) => (p.text !== undefined ? p.text : `[图 ${p.picture}]`);
+
 /** "owner" / a bare number / "user:<n>" / "group:<n>" → the place key a message from there would have. */
 export function placeKey(to, owner) {
   const s = String(to ?? '').trim();
@@ -78,11 +81,14 @@ export function createChannel({ qq, deliver, replyTo, store = () => undefined, q
   }
 
   /**
-   * Her send. → { status: 'sent', to, sent, said, cancelled, unsent, failed? } | { status: 'refused', why }.
-   * Each bubble is one QQ message; a line break inside a bubble stays inside that message.
+   * Her send. → { status: 'sent', to, sent, said, pictures, lost, cancelled, unsent, failed? } | { status: 'refused', why, lost? }.
+   * Each bubble is one QQ message, each picture another, after the bubbles; a line break inside a bubble stays inside
+   * that message. Every one either went (`said` / `pictures`) or is in `lost` with why, or was not tried (`unsent`):
+   * a picture that does not go does not stop the ones after it; a bubble that fails stops the rest (`failed`).
    */
   async function send(args = {}) {
-    const refused = (why) => { audit('trunk-send-refused', { why: String(why).slice(0, 200) }); return { status: 'refused', why, sent: 0 }; };
+    const refused = (why, lost) => { audit('trunk-send-refused', { why: String(why).slice(0, 300), ...(lost ? { lost: lost.map(clip) } : {}) }); return { status: 'refused', why, sent: 0, ...(lost ? { lost } : {}) }; };
+    const clip = (l) => ({ item: l.item.slice(0, 80), why: l.why.slice(0, 160) });
     const problem = sendProblem(args);
     if (problem) return refused(problem);
     const q = qq();
@@ -101,8 +107,9 @@ export function createChannel({ qq, deliver, replyTo, store = () => undefined, q
       const why = q.gateFor?.({ to, text: bubbles.join('\n'), images: pictures });
       if (why) return refused(why);
     }
-    const parts = [...bubbles.map((text) => ({ text })), ...(pictures.length ? [{ pictures }] : [])];
-    const began = Date.now(), said = [];
+    // One QQ send a picture, so that what happened to each is known and said of it.
+    const parts = [...bubbles.map((text) => ({ text })), ...pictures.map((picture) => ({ picture }))];
+    const began = Date.now(), said = [], went = [], lost = [];
     let failed = '', unsent = [];
     for (const [i, part] of parts.entries()) {
       if (i) {
@@ -111,17 +118,25 @@ export function createChannel({ qq, deliver, replyTo, store = () => undefined, q
         if ((heardAt.get(key) ?? 0) >= began) { unsent = parts.slice(i); break; }
       }
       try {
-        // Lines of one bubble go to qq.send joined by U+2028, which it sends as one message with its line breaks.
-        const r = await q.send(to, part.text ? part.text.replaceAll('\n', '\u2028') : '', part.pictures ?? []);
-        if (part.text && (r?.sent ?? 0) > 0) said.push(part.text);
+        if (part.text) {
+          // Lines of one bubble go to qq.send joined by U+2028, which it sends as one message with its line breaks.
+          const r = await q.send(to, part.text.replaceAll('\n', '\u2028'), []);
+          if ((r?.sent ?? 0) > 0) said.push(part.text);
+          else lost.push({ item: `「${part.text}」`, why: r?.note || prompt('dot.trunk.sent.nothing').trim() });
+        } else {
+          const r = await q.send(to, '', [part.picture]);
+          if ((r?.imagesSent ?? 0) > 0) went.push(part.picture);
+          else lost.push({ item: shown(part), why: r?.failed?.[0]?.error || r?.note || prompt('dot.trunk.sent.nothing').trim() });
+        }
       } catch (err) {
+        if (part.picture) { lost.push({ item: shown(part), why: err.message }); continue; }
         if (!i) return refused(err.message);
         failed = err.message; unsent = parts.slice(i); break;
       }
     }
-    const shown = (p) => p.text ?? p.pictures.join(' ');
-    const out = { status: 'sent', to, sent: said.length, said, ...(pictures.length ? { pictures: unsent.some((p) => p.pictures) ? 0 : pictures.length } : {}), cancelled: failed ? 0 : unsent.length, unsent: unsent.map(shown), ...(failed ? { failed } : {}) };
-    audit('trunk-sent', { to: key, sent: said.length, cancelled: out.cancelled, ...(failed ? { failed: failed.slice(0, 160) } : {}) });
+    if (!said.length && !went.length && !unsent.length && lost.length) return refused(lost.map((l) => prompt('dot.trunk.sent.lost', l).trim()).join('\n'), lost);
+    const out = { status: 'sent', to, sent: said.length + went.length, said, pictures: went, lost, cancelled: failed ? 0 : unsent.length, unsent: unsent.map(shown), ...(failed ? { failed } : {}) };
+    audit('trunk-sent', { to: key, sent: said.length, pictures: went.length, cancelled: out.cancelled, ...(lost.length ? { lost: lost.map(clip) } : {}), ...(failed ? { failed: failed.slice(0, 160) } : {}) });
     return out;
   }
 
