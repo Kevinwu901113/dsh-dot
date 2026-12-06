@@ -147,15 +147,16 @@
                   tailChars: 1024
     # Her hands' one preset: every tool package installed, and nothing to plan, delegate, ask or present with. Her
     # devices' tools (phone_*, browser_*) are this plugin's and come to every hand of hers (compat hides them from other
-    # sessions); the host's rows here are the shell (it runs in her computer), its jobs, reading files and pictures
-    # (write and edit not registered: what they change goes through the shell) and looking things up. Adding or removing
+    # sessions); the host's rows here are the shell (it runs in her computer), its jobs and looking things up. No
+    # host file tools: they read in the host's own process, any path on his machine — a hand reads files with the shell,
+    # inside her computer, and sees a screen or a page through the devices' own look tools. Adding or removing
     # a device is a change of these rows (or of the plugin's components), never of the trunk.
     - id: preset-dot-hands
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: dot-hands
         name: dot-hands
-        description: dot 的手：她的手机、她的电脑（命令行、浏览器、读文件）、查资料
+        description: dot 的手：她的手机、她的电脑（命令行、浏览器）、查资料
         order: 91
         plugins:
           - id: persona
@@ -170,12 +171,6 @@
           - id: tool-pwsh
             name: '@deepseek-ai/dsh-tool-pwsh'
             disabled: !!js process.platform !== 'win32'
-          - id: tool-fs
-            name: '@deepseek-ai/dsh-tool-fs'
-            config:
-              applyPatch: false
-              write: false
-              edit: false
           - id: tool-jobs
             name: '@deepseek-ai/dsh-tool-jobs'
           - id: tool-web

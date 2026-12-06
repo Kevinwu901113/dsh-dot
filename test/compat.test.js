@@ -274,13 +274,13 @@ test('hiddenFor: her hands are offered the tools of the device the thing is on: 
   assert.equal(sp.routeFor('/h'), 'vm');
 });
 
-test('her hands\' one preset: every tool package installed — the shell, its jobs, reading files and pictures, the web; write and edit not registered; no place presets', () => {
+test('her hands\' one preset: every tool package installed — the shell, its jobs, the web; no host file tools (they read any path on his machine); no place presets', () => {
   const yml = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8');
   const at = yml.indexOf('        id: dot-hands\n');
   assert.ok(at > 0, 'dot-hands is declared');
   const block = yml.slice(at, yml.indexOf('\n- insert:', at));
-  assert.deepEqual([...block.matchAll(/^ {10}- id: ([\w-]+)$/gm)].map((m) => m[1]), ['persona', 'time-context', 'tool-bash', 'tool-pwsh', 'tool-fs', 'tool-jobs', 'tool-web', 'compaction']);
-  assert.match(block, /name: '@deepseek-ai\/dsh-tool-fs'\n {12}config:\n {14}applyPatch: false\n {14}write: false\n {14}edit: false\n/, 'files are read only');
+  assert.deepEqual([...block.matchAll(/^ {10}- id: ([\w-]+)$/gm)].map((m) => m[1]), ['persona', 'time-context', 'tool-bash', 'tool-pwsh', 'tool-jobs', 'tool-web', 'compaction']);
+  assert.doesNotMatch(block, /dsh-tool-fs/, 'a hand reads files with the shell, inside her computer');
   for (const p of Object.values(HANDS_PRESETS)) assert.equal(yml.includes(`id: ${p}\n`), false, `${p}: the old trunk's, no longer declared`);
   assert.equal(handsPlaceOf('dot-hands-web'), 'web', 'the old trunk still reads its names');
   assert.equal(handsPlaceOf('dot-hands'), '');
