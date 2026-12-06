@@ -20,7 +20,7 @@
 | 进她会话的消息 | 他在 dsh 界面里直接打的字 / 主动机会 | `dot.trunk.typed` / `dot.trunk.chance` `.chance.ago` `.chance.hands` |
 | | 宿主送进来的：到点的提醒、任务被改、手结束 | `dot.trunk.reminder` `.reminder.raw` `.reminder.change` `.reminder.change.raw` `.reminder.how`；`dot.trunk.result` `.result.how` `.result.none` `.result.omitted` `.result.raw` |
 | | 引用的那条取不到 | `dot.trunk.quote.unsupported` `.quote.none` |
-| 她的工具 | `send` 的说明 / 结果 | `dot.trunk.send-tool`；`dot.trunk.sent` `.sent.cancelled` `.sent.failed` `.sent.lost` `.sent.nothing` `.send.refused` `.send.count` `.send.empty` `.send.offline` `.send.nowhere` `.send.to`；图 QQ 没收 `qq.image.refused`、图没发出去的各种原因 `qq.image.*` |
+| 她的工具 | `send` 的说明 / 结果 | `dot.trunk.send-tool`；`dot.trunk.sent` `.sent.cancelled` `.sent.failed` `.sent.lost` `.sent.nothing` `.send.refused` `.send.count` `.send.empty` `.send.offline` `.send.nowhere` `.send.to`；一张图 QQ 报了错 `qq.image.refused`（QQ 的原话；图是路径时附 `qq.image.where`：路径在她的电脑里读） |
 | | `ask`（设了 `dot.ask.command` 才有） | `dot.ask-tool` `dot.trunk.ask.limit` `.ask.question`；发出去的框 `dot.ask.frame`；结果 `dot.ask.answer` `dot.ask.failed` `dot.trunk.ask.left` |
 | | 被拒 | 不是她的工具 `dot.trunk.refused.tool`；不在她文件夹里 `dot.trunk.refused.path`；提醒定到了别的会话 `dot.trunk.refused.schedule` |
 | 阀门 | 碰到钱 / 她的 `send` 给阀门看的那一行 | `dot.trunk.gate.money` / `dot.trunk.send.lands` |

@@ -500,89 +500,72 @@ test('qq: a message that quotes another carries the quoted id; getMessage fetche
 
 // Her send's pictures through the real qq.js: each is looked at where it will be read (a path in her computer, a URL
 // from here) before QQ gets it, and what she is told, the trunk's audit and QQ's audit all say the same per picture.
-test('trunk send pictures: an HTML page, a path not in her computer, a file QQ cannot read, a good file, an upload QQ refuses — each said of itself, nothing called sent that did not go', async () => {
+test('trunk send pictures: each picture is handed to QQ as it is — what QQ says went, went (listed, with its message id); what QQ refuses is said of that picture with QQ\'s own words, and where a path is read', async () => {
   process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'dsh-'));
   let onReady;
-  const effects = [], trunkAudit = [], shells = [];
+  const effects = [], trunkAudit = [], shells = [], fetched = [];
   const computer = { port: 18080, authHeaders: () => ({}), keyHeader: 'K', backend: { rootShell: async () => '' }, ready: new Promise((r) => { onReady = r; }) };
   const ctx = {
     logger: () => ({ debug() {}, info() {}, warn() {}, error() {} }), effect(fn) { effects.push(fn()); }, on() {}, provide(n, v) { ctx[n] = v; },
     inject(deps, fn) { if (deps.every((d) => ctx.get(d))) fn({ ...ctx, ...Object.fromEntries(deps.map((d) => [d, ctx.get(d)])) }); },
     get: (n) => ({ dshComputer: computer }[n]),
   };
-  const JPEG = 'ffd8ffe000104a464946', HTML = Buffer.from('<!DOCTYPE html><html><head><title>tmpfiles</title>' + ' '.repeat(2885) + '</html>');
-  // Her computer, as the check sees it: which file is there, whose, and what its first bytes are.
-  const files = { '/home/gem/screenshots/ok.jpg': `dot-image ok 186076 ${JPEG}`, '/home/gem/mine.png': 'dot-image unreadable root -rw------- gem', '/home/gem/refused.jpg': `dot-image ok 5000 ${JPEG}`, '/home/gem/note.txt': `dot-image ok 12 ${Buffer.from('hello world\n').toString('hex')}`, '/home/gem/screenshots': 'dot-image notfile dir' };
-  const rootShell = async (s) => {
-    if (s.includes('test -x')) return 'yes\n';
-    if (!s.includes('dot-image')) return '';
-    shells.push(s);
-    const path = /^f='([^']*)'/.exec(s)?.[1];
-    return `${files[path] ?? 'dot-image missing'}\n`;
-  };
-  const fetched = [];
-  const fetch = async (url, opts) => {
-    fetched.push({ url, range: opts?.headers?.range });
-    if (url.includes('/dl/')) return new Response(HTML.subarray(0, 512), { status: 206, headers: { 'content-type': 'text/html; charset=utf-8', 'content-range': `bytes 0-511/${HTML.length}` } });
-    if (url.includes('/gone')) return new Response('nope', { status: 404 });
-    return new Response(Buffer.from(JPEG + '00'.repeat(20), 'hex'), { status: 200, headers: { 'content-type': 'image/jpeg' } });
-  };
+  const rootShell = async (s) => { if (s.includes('test -x')) return 'yes\n'; shells.push(s); return ''; };
+  const fetch = async (url) => { fetched.push(url); return new Response('x'); };
   applyQq(ctx, { qq: '10001', owner: HIM, typingMsPerChar: 0 }, { WebSocket: FakeSocket, rootShell, fetch });
   try {
     onReady(); await new Promise((r) => setTimeout(r, 30));
     const sock = FakeSocket.last;
     sock.emit('message', JSON.stringify({ post_type: 'meta_event', meta_event_type: 'lifecycle', sub_type: 'connect', self_id: 10001 }));
-    // OneBot answers by itself: a picture of refused.jpg is refused by QQ's upload, everything else goes
+    // OneBot answers by itself: QQ refuses what it cannot take, with its own words; everything else goes
+    const REFUSED = { 'file:///Users/wukevin/dot/her/gta5_note.jpg': 'ENOENT: no such file or directory, open \'/Users/wukevin/dot/her/gta5_note.jpg\'', 'file:///home/gem/refused.jpg': 'highway upload error_code=921 (cmdId=1003 chunk=5000/5000 offset=0 segRetCode=0)', 'https://tmpfiles.org/dl/x/note.jpg': 'download file failed: not an image' };
     let mid = 100;
-    sock.send = (raw) => { const m = JSON.parse(raw); sock.sent.push(m); const bad = JSON.stringify(m.params?.message ?? '').includes('refused.jpg'); setTimeout(() => sock.emit('message', JSON.stringify(bad ? { status: 'failed', retcode: 1200, message: 'highway upload error_code=921 (cmdId=1003 chunk=5000/5000 offset=0 segRetCode=0)', echo: m.echo } : { status: 'ok', retcode: 0, data: { message_id: ++mid }, echo: m.echo })), 0); };
+    sock.send = (raw) => { const m = JSON.parse(raw); sock.sent.push(m); const why = REFUSED[m.params?.message?.[0]?.data?.file]; setTimeout(() => sock.emit('message', JSON.stringify(why ? { status: 'failed', retcode: 1200, message: why, echo: m.echo } : { status: 'ok', retcode: 0, data: { message_id: ++mid }, echo: m.echo })), 0); };
     const ch = createChannel({ qq: () => ctx.dshQq, deliver: async () => {}, replyTo: () => `user:${HIM}`, sleep: async () => {}, audit: (event, data) => trunkAudit.push({ event, ...data }) });
     const qqAudit = () => readFileSync(join(process.env.DSH_HOME, 'dsh-qq-audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.kind === 'sent' || e.kind === 'send-failed');
     const images = () => sock.sent.filter((m) => m.params?.message?.[0]?.type === 'image').map((m) => m.params.message[0].data.file);
+    const WHERE = '（路径是在你的电脑里读的：虚拟机，QQ 就在它上面；不是他电脑本机上你的文件夹。）';
+    shells.length = 0; // what booting QQ ran in her computer; from here on, only what sending would
 
-    // 1. a URL that answers with an HTML page: said what it is, never handed to QQ; the bubble before it went
-    const one = await ch.send({ bubbles: ['图到手了 看这个'], images: ['https://tmpfiles.org/dl/wVA8zsHdh8Ru/gta5_note.jpg'] });
-    assert.equal(one.status, 'sent');
-    assert.deepEqual([one.sent, one.said, one.pictures], [1, ['图到手了 看这个'], []]);
-    assert.deepEqual(one.lost, [{ item: '[图 https://tmpfiles.org/dl/wVA8zsHdh8Ru/gta5_note.jpg]', why: '这个网址打开不是图片，是HTML 网页（2942 字节）。' }]);
-    assert.equal(sentText(one), `发出去了 1 条（user:${HIM}）：\n「图到手了 看这个」\n[图 https://tmpfiles.org/dl/wVA8zsHdh8Ru/gta5_note.jpg] 没发出去：这个网址打开不是图片，是HTML 网页（2942 字节）。`);
-    assert.equal(fetched[0].range, 'bytes=0-511', 'only the head is fetched');
-    assert.deepEqual(images(), [], 'QQ never got the page');
+    // 1. one picture, a path QQ cannot read: QQ's words, verbatim, and where the path was read; nothing went, so refused
+    const one = await ch.send({ images: ['/Users/wukevin/dot/her/gta5_note.jpg'] });
+    assert.equal(one.status, 'refused');
+    assert.equal(sentText(one), `[图 /Users/wukevin/dot/her/gta5_note.jpg] 没发出去：QQ 发这张图时报错：ENOENT: no such file or directory, open '/Users/wukevin/dot/her/gta5_note.jpg'${WHERE}`);
 
-    // 2. a path that is not in her computer: said where it was looked for; nothing went, so the send is refused with that
-    const two = await ch.send({ images: ['/Users/wukevin/dot/her/gta5_note.jpg'] });
-    assert.equal(two.status, 'refused');
-    assert.equal(sentText(two), '[图 /Users/wukevin/dot/her/gta5_note.jpg] 没发出去：在你的电脑（虚拟机，QQ 就在它上面）里找这个路径，没有这个文件。发图给的路径都在你的电脑里找，不在他电脑本机上你的文件夹里。');
-    assert.match(shells.at(-1), /pgrep -f '\[o\]pt\/QQ\/qq'/, 'readable is judged as the user QQ runs as');
+    // 2. one picture that goes: listed as sent
+    const two = await ch.send({ images: ['/home/gem/screenshots/ok.jpg'] });
+    assert.deepEqual([two.status, two.sent, two.pictures, two.lost], ['sent', 1, ['/home/gem/screenshots/ok.jpg'], []]);
+    assert.equal(sentText(two), `发出去了 1 条（user:${HIM}）：\n[图 /home/gem/screenshots/ok.jpg]`);
 
-    // 3. a file QQ's user cannot read, a text file, a folder, a URL that is not there, a good file, an upload QQ
-    //    refuses, a good URL: each said of itself, the good ones go, a bad one does not stop the ones after it
-    const three = await ch.send({ bubbles: ['给你看几张'], images: ['/home/gem/mine.png', '/home/gem/note.txt', '/home/gem/screenshots', 'https://example.com/gone.jpg', '/home/gem/screenshots/ok.jpg', '/home/gem/refused.jpg', 'https://example.com/cat.jpg'] });
-    assert.equal(three.status, 'sent');
-    assert.deepEqual([three.sent, three.said, three.pictures], [3, ['给你看几张'], ['/home/gem/screenshots/ok.jpg', 'https://example.com/cat.jpg']]);
+    // 3. a bubble and several pictures, two of which QQ refuses: each said of itself (a URL without the path line), the
+    //    good ones go, a refused one does not stop the ones after it
+    const three = await ch.send({ bubbles: ['给你看几张'], images: ['https://tmpfiles.org/dl/x/note.jpg', '/home/gem/screenshots/ok.jpg', '/home/gem/refused.jpg', 'https://example.com/cat.jpg'] });
+    assert.deepEqual([three.status, three.sent, three.said, three.pictures], ['sent', 3, ['给你看几张'], ['/home/gem/screenshots/ok.jpg', 'https://example.com/cat.jpg']]);
     assert.deepEqual(three.lost.map((l) => [l.item, l.why]), [
-      ['[图 /home/gem/mine.png]', '你的电脑里有这个文件，但 QQ 是以 root 的身份在跑，读不了它（-rw-------，属于 gem）。'],
-      ['[图 /home/gem/note.txt]', '你的电脑里这个文件不是图片，是文本（12 字节）。'],
-      ['[图 /home/gem/screenshots]', '在你的电脑里，这个路径是一个文件夹，不是文件。'],
-      ['[图 https://example.com/gone.jpg]', '这个网址打不开：HTTP 404。'],
-      ['[图 /home/gem/refused.jpg]', 'QQ 发这张图时报错：highway upload error_code=921 (cmdId=1003 chunk=5000/5000 offset=0 segRetCode=0)'],
+      ['[图 https://tmpfiles.org/dl/x/note.jpg]', 'QQ 发这张图时报错：download file failed: not an image'],
+      ['[图 /home/gem/refused.jpg]', `QQ 发这张图时报错：highway upload error_code=921 (cmdId=1003 chunk=5000/5000 offset=0 segRetCode=0)${WHERE}`],
     ]);
-    assert.deepEqual(images(), ['file:///home/gem/screenshots/ok.jpg', 'file:///home/gem/refused.jpg', 'https://example.com/cat.jpg'], 'only pictures that passed the look reached QQ');
-    const told = sentText(three);
-    assert.match(told, /^发出去了 3 条（user:\d+）：\n「给你看几张」\n\[图 \/home\/gem\/screenshots\/ok\.jpg\]\n\[图 https:\/\/example\.com\/cat\.jpg\]\n\[图 \/home\/gem\/mine\.png\] 没发出去：/);
-    assert.equal(told.split('\n').filter((l) => l.includes('没发出去：')).length, 5);
+    assert.match(sentText(three), /^发出去了 3 条（user:\d+）：\n「给你看几张」\n\[图 \/home\/gem\/screenshots\/ok\.jpg\]\n\[图 https:\/\/example\.com\/cat\.jpg\]\n\[图 https:\/\/tmpfiles\.org\/dl\/x\/note\.jpg\] 没发出去：QQ 发这张图时报错：download file failed: not an image\n\[图 \/home\/gem\/refused\.jpg\] 没发出去：/);
+
+    // nothing was looked at first: no script in her computer, nothing fetched from here; every picture went to QQ as given
+    assert.deepEqual(shells, []);
+    assert.deepEqual(fetched, []);
+    assert.deepEqual(images(), ['file:///Users/wukevin/dot/her/gta5_note.jpg', 'file:///home/gem/screenshots/ok.jpg', 'https://tmpfiles.org/dl/x/note.jpg', 'file:///home/gem/screenshots/ok.jpg', 'file:///home/gem/refused.jpg', 'https://example.com/cat.jpg']);
 
     // the trunk's audit says the same
-    const sent = trunkAudit.filter((e) => e.event === 'trunk-sent');
-    assert.deepEqual(sent.map((e) => [e.sent, e.pictures, e.lost?.length ?? 0]), [[1, 0, 1], [1, 2, 5]]);
-    assert.match(trunkAudit.find((e) => e.event === 'trunk-send-refused').lost[0].why, /没有这个文件/);
+    assert.deepEqual(trunkAudit.filter((e) => e.event === 'trunk-sent').map((e) => [e.sent, e.pictures, e.lost?.length ?? 0]), [[0, 1, 0], [1, 2, 2]]);
+    assert.match(trunkAudit.find((e) => e.event === 'trunk-send-refused').lost[0].why, /ENOENT/);
     // and QQ's: a picture is 'sent' only when it went (with the backend's message id), every other is 'send-failed' with why
     const q = qqAudit();
     const went = q.filter((e) => e.kind === 'sent' && e.images.length);
-    assert.deepEqual(went.map((e) => e.images), [['/home/gem/screenshots/ok.jpg'], ['https://example.com/cat.jpg']]);
+    assert.deepEqual(went.map((e) => e.images), [['/home/gem/screenshots/ok.jpg'], ['/home/gem/screenshots/ok.jpg'], ['https://example.com/cat.jpg']]);
     assert.ok(went.every((e) => e.ids.length === 1 && e.ids[0] > 100), 'the backend\'s message id on record');
     const failed = q.filter((e) => e.kind === 'send-failed');
-    assert.deepEqual(failed.map((e) => e.images[0]), ['https://tmpfiles.org/dl/wVA8zsHdh8Ru/gta5_note.jpg', '/Users/wukevin/dot/her/gta5_note.jpg', '/home/gem/mine.png', '/home/gem/note.txt', '/home/gem/screenshots', 'https://example.com/gone.jpg', '/home/gem/refused.jpg']);
-    assert.ok(failed.every((e) => e.error), 'each with why');
+    assert.deepEqual(failed.map((e) => [e.images[0], e.error]), [
+      ['/Users/wukevin/dot/her/gta5_note.jpg', `QQ 发这张图时报错：ENOENT: no such file or directory, open '/Users/wukevin/dot/her/gta5_note.jpg'${WHERE}`],
+      ['https://tmpfiles.org/dl/x/note.jpg', 'QQ 发这张图时报错：download file failed: not an image'],
+      ['/home/gem/refused.jpg', `QQ 发这张图时报错：highway upload error_code=921 (cmdId=1003 chunk=5000/5000 offset=0 segRetCode=0)${WHERE}`],
+    ]);
   } finally { effects.forEach((d) => typeof d === 'function' && d()); }
 });
 

@@ -288,32 +288,6 @@ export function imageType(buf) {
   return '';
 }
 
-/** A size as she reads it: bytes, KB or MB. */
-export const sizeText = (n) => (n < 10_240 ? `${n} 字节` : n < 10 * 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
-/**
- * What the first bytes of a picture she wants to send really are, when they are certainly not a picture:
- * "HTML 网页（2942 字节）", "空文件（0 字节）" … ('' = a picture, or bytes nobody here recognises: QQ decides).
- * `size` is the whole thing's size (the bytes may be only its head; NaN: not known, undefined: the bytes are all of
- * it); `type` a Content-Type, if any.
- */
-export function notImage(buf, size, type = '') {
-  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf ?? []);
-  const n = size === undefined ? b.length : size; // NaN: not known
-  const sized = (what) => (Number.isFinite(n) ? `${what}（${sizeText(n)}）` : what);
-  if (n === 0 || (!b.length && !Number.isFinite(n))) return sized('空文件');
-  if (imageType(b) || b.toString('latin1', 0, 2) === 'BM') return '';
-  if (b.toString('latin1', 0, 4) === '%PDF') return sized('PDF 文件');
-  if (b.toString('latin1', 0, 4) === 'PK\x03\x04') return sized('压缩包');
-  if (b.length >= 12 && b.toString('latin1', 4, 8) === 'ftyp') return /^(heic|heix|avif|mif1|msf1)$/.test(b.toString('latin1', 8, 12)) ? '' : sized('视频');
-  const s = b.toString('utf8').replace(/^﻿/, '').trimStart();
-  const ct = String(type).split(';')[0].trim().toLowerCase();
-  if (/^<(!doctype html|html|head|body|meta|script|title|!--)/i.test(s) || (ct === 'text/html' && !s)) return sized('HTML 网页');
-  if (/^<(\?xml|svg)/i.test(s)) return sized('XML/SVG 文本');
-  if (/^[{[]/.test(s) && !/[\x00-\x08\x0e-\x1f]/.test(s)) return sized('JSON 文本');
-  if (s && !/[\x00-\x08\x0e-\x1f\x7f]/.test(b.toString('latin1'))) return sized(ct === 'text/html' ? 'HTML 网页' : '文本');
-  return '';
-}
-
 /** What qq_send tells her: the count, and — when images failed after the text went out — that the text is already there. */
 export function sendReport(v) {
   const lines = [`sent ${v?.sent ?? 0} message(s)`];
@@ -1176,68 +1150,6 @@ export function apply(ctx, config = {}, deps = {}) {
     if (buf.length > MAX_IMAGE_BYTES) throw new Error(`image too large (${Math.round(buf.length / 1048576)} MB > 10 MB)`);
     return buf;
   }
-  /**
-   * A file in her computer that the QQ backend (which reads `file://` there, as the user it runs as) is to send:
-   * looked at in the computer first, so that a missing, unreadable or non-picture file is said, not left to an
-   * upload error or to nothing. Throws the reason in her words; returns when it can go (or when the computer
-   * could not be asked: then QQ itself is the judge).
-   */
-  async function checkComputerFile(path) {
-    const sq = `'${String(path).replaceAll("'", `'\\''`)}'`;
-    let out;
-    try {
-      out = String(await vmShell([
-        `f=${sq}; me=$(id -un); u=$(ps -o user= -p "$(pgrep -f '[o]pt/QQ/qq' | head -1)" 2>/dev/null | tr -d ' '); [ -n "$u" ] || u=$me`,
-        'if [ ! -e "$f" ]; then echo "dot-image missing"',
-        'elif [ ! -f "$f" ]; then if [ -d "$f" ]; then echo "dot-image notfile dir"; else echo "dot-image notfile other"; fi',
-        'elif ! { if [ "$u" = "$me" ]; then [ -r "$f" ]; else runuser -u "$u" -- test -r "$f" 2>/dev/null; fi; }; then echo "dot-image unreadable $u $(stat -c \'%A %U\' "$f")"',
-        'else echo "dot-image ok $(stat -c %s "$f") $(head -c 512 "$f" | od -An -v -tx1 | tr -d \' \\n\')"; fi',
-      ].join('\n'), 30_000));
-    } catch (err) { logger.debug(`qq: could not look at ${path} in the computer: ${err.message}`); return; }
-    const [, what, ...rest] = (out.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('dot-image ')).pop() ?? '').split(' ');
-    if (what === 'missing') throw new Error(prompt('qq.image.missing').trim());
-    if (what === 'notfile') throw new Error(prompt('qq.image.not-file', { what: rest[0] === 'dir' ? '一个文件夹' : '一个特殊文件（不是普通文件）' }).trim());
-    if (what === 'unreadable') throw new Error(prompt('qq.image.unreadable', { user: rest[0], mode: rest[1] ?? '', owner: rest[2] ?? '' }).trim());
-    if (what === 'ok') {
-      const not = notImage(Buffer.from(rest[1] ?? '', 'hex'), Number(rest[0]));
-      if (not) throw new Error(prompt('qq.image.file-not-image', { what: not }).trim());
-    }
-  }
-  /**
-   * A web picture QQ is to download (in her computer): its head fetched from here first (a Range of 512 bytes,
-   * redirects followed by hand and each checked like the URL), so that a page that is not a picture or an
-   * address that does not answer with one is said before QQ tries. Throws the reason in her words; returns when
-   * it looks like a picture, or when it could not be fetched from here (this machine's network is not the
-   * computer's: QQ then is the judge).
-   */
-  async function checkImageUrl(url) {
-    const get = deps.fetch ?? globalThis.fetch;
-    let at = url, res;
-    try {
-      for (let hop = 0; ; hop++) {
-        res = await get(at, { headers: { range: 'bytes=0-511' }, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
-        const status = res.status ?? 200, next = res.headers?.get?.('location');
-        if (!(status >= 300 && status < 400 && next)) break;
-        at = new URL(next, at).href;
-        if (hop >= 5 || urlRefusal(at)) { res.body?.cancel?.().catch?.(() => {}); return; }
-      }
-    } catch (err) { logger.debug(`qq: could not look at ${url}: ${err.message}`); return; }
-    const status = res.status ?? 200;
-    if (!(res.ok ?? (status >= 200 && status < 300))) { res.body?.cancel?.().catch?.(() => {}); throw new Error(prompt('qq.image.url-status', { status }).trim()); }
-    const type = res.headers?.get?.('content-type') ?? '';
-    const range = /\/(\d+)\s*$/.exec(res.headers?.get?.('content-range') ?? '')?.[1], length = status === 200 ? res.headers?.get?.('content-length') : null;
-    let head = Buffer.alloc(0), whole = false;
-    try {
-      const reader = res.body?.getReader?.();
-      if (reader) {
-        while (head.length < 512) { const { done, value } = await reader.read(); if (done) { whole = true; break; } head = Buffer.concat([head, Buffer.from(value)]); }
-        if (!whole) reader.cancel().catch(() => {});
-      } else { head = Buffer.from(await res.arrayBuffer()); whole = true; }
-    } catch (err) { logger.debug(`qq: reading ${url}: ${err.message}`); return; }
-    const total = range ? Number(range) : length ? Number(length) : whole ? head.length : NaN;
-    const not = notImage(head.subarray(0, 512), total, type);
-    if (not) throw new Error(prompt('qq.image.url-not-image', { what: not }).trim());
-  }
   /** One OneBot image segment for an image she refers to (see imageSource). */
   async function imageSegment(ref) {
     const src = imageSource(ref);
@@ -1245,10 +1157,9 @@ export function apply(ctx, config = {}, deps = {}) {
     if (src.kind === 'url') {
       const why = urlRefusal(src.ref);
       if (why) throw new Error(`refusing image URL "${src.ref.slice(0, 80)}": ${why} — only public http/https addresses on ports 80/443`);
-      await checkImageUrl(publicHttpUrl(src.ref));
       return { type: 'image', data: { file: publicHttpUrl(src.ref) } };
     }
-    if (src.kind === 'computer') { await checkComputerFile(src.ref); return { type: 'image', data: { file: `file://${src.ref}` } }; }
+    if (src.kind === 'computer') return { type: 'image', data: { file: `file://${src.ref}` } };
     if (src.kind === 'computer-screen') {
       const out = String(await vmShell([VM_SCREENSHOT, '[ -s $f ] && base64 -w0 $f; rm -f $f'].join('\n'))).trim().split('\n').pop() ?? '';
       if (out.length < 100) throw new Error('could not take a picture of the computer screen (no screenshot tool in the computer)');
@@ -1260,9 +1171,7 @@ export function apply(ctx, config = {}, deps = {}) {
       if (!buf) throw new Error(`no sticker ${src.ref} in her collection (ids come from [表情包 sticker:…] in messages, or qq_sticker_keep)`);
       return { type: 'image', data: { file: `base64://${buf.toString('base64')}`, sub_type: 1 } };
     }
-    const buf = await phoneBytes(src), not = src.kind === 'phone-screen' ? '' : notImage(buf);
-    if (not) throw new Error(prompt('qq.image.phone-not-image', { what: not }).trim());
-    return { type: 'image', data: { file: `base64://${buf.toString('base64')}` } };
+    return { type: 'image', data: { file: `base64://${(await phoneBytes(src)).toString('base64')}` } };
   }
   /** Keep an image as one of her stickers: from her phone (phone:latest | /sdcard/…) or a public web image. */
   qq.keepSticker = async (ref, note = '') => {
@@ -1352,9 +1261,11 @@ export function apply(ctx, config = {}, deps = {}) {
     }
     const went = []; // the refs of the images that went out, in order (her transcript records them)
     for (const [i, seg] of segments.entries()) {
-      // What the backend says when it does not take a picture (an upload QQ refused, no answer…) is said as that.
+      // What the backend says when it does not take a picture is said as it said it; with a path, where the path was read
+      // (her computer, where the backend runs: it reads file://<path> itself).
       try { ids.push(own((await call(action, { ...target, message: [seg] }))?.message_id)); went.push(sentRef(refs[i])); } catch (err) {
-        const e = new Error(prompt('qq.image.refused', { why: err.message }).trim());
+        const where = imageSource(refs[i])?.kind === 'computer' ? prompt('qq.image.where').trim() : '';
+        const e = new Error(prompt('qq.image.refused', { why: err.message, where }).trim());
         if (!ids.length) throw e; // nothing delivered yet: an ordinary failure
         failed.push({ image: String(refs[i]).slice(0, 80), error: e.message });
       }
