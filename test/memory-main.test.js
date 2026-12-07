@@ -269,7 +269,7 @@ test('the box\'s own model: an OpenAI-compatible chat-completions call with the 
     assert.doesNotMatch(readFileSync(join(h.data, 'memory-main.log'), 'utf8'), /sk-secret/);
     assert.match(readFileSync(join(h.data, 'memory-main.log'), 'utf8'), /Bearer \*\*\*/);
   } finally { server.close(); }
-  assert.deepEqual(LLM_DEFAULTS, { url: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash', key: '', keyEnv: 'DEEPSEEK_API_KEY', timeoutMs: 180000 });
+  assert.deepEqual(LLM_DEFAULTS, { url: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash', key: '', keyEnv: 'DEEPSEEK_API_KEY', timeoutMs: 180000, effort: 'low', workEffort: 'high' });
 });
 
 test('a failing or slow model never throws out of observe, recall or moment: a failed consolidation waits for another batch and reads half as many lines; a slow pick is left out after factsWaitMs', async () => {
@@ -458,4 +458,18 @@ test('the trunk can load it: dot.memory.box names it by its absolute path', asyn
   const path = new URL('../src/memory-main/index.js', import.meta.url).pathname;
   const made = await loadMemoryBox({ home: tmpdir(), memory: { box: path } });
   assert.equal(made, createMemory);
+});
+
+test('the reasoning effort main used goes with each call: background work at llm.workEffort, and none is sent when the setting is empty', async () => {
+  const realFetch = globalThis.fetch; const bodies = [];
+  globalThis.fetch = async (_url, init) => { bodies.push(JSON.parse(init.body)); return { ok: true, json: async () => ({ choices: [{ message: { content: '{"words":[],"open":[],"people":[],"same":[],"day":""}' }, finish_reason: 'stop' }], usage: {} }) }; };
+  try {
+    const a = box({ llm: false, config: { llm: { key: 'sk-test' } } });
+    a.say('今天说了一件事'); await a.mem.consolidate();
+    assert.equal(bodies.at(-1).reasoning_effort, 'high');
+    assert.equal(bodies.at(-1).model, 'deepseek-flash');
+    const b = box({ llm: false, config: { llm: { key: 'sk-test', workEffort: '' } } });
+    b.say('又说了一件事'); await b.mem.consolidate();
+    assert.equal('reasoning_effort' in bodies.at(-1), false);
+  } finally { globalThis.fetch = realFetch; }
 });

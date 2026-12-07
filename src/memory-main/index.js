@@ -32,12 +32,12 @@ import { configureTexts, dayMark, head, lastMidnight, nameText, oneLine, prompt,
 
 export const MEMORY_DIR = 'memory';
 /** The model the box calls when dot.memory.llm names none: DeepSeek's public API, its chat model. */
-export const LLM_DEFAULTS = Object.freeze({ url: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash', key: '', keyEnv: 'DEEPSEEK_API_KEY', timeoutMs: 180000 });
+export const LLM_DEFAULTS = Object.freeze({ url: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash', key: '', keyEnv: 'DEEPSEEK_API_KEY', timeoutMs: 180000, effort: 'low', workEffort: 'high' });
 
 /** dot.memory's settings this box reads (the rest of dot.memory — box, limit — is not its). Main's names and defaults. */
 export const defaults = {
   data: '',                     // the data folder; '' = <her folder>/../memory, the folder main used (<dot home>/memory)
-  llm: LLM_DEFAULTS,            // { url, model, key, keyEnv, timeoutMs }: the key from `key`, else from the environment variable keyEnv
+  llm: LLM_DEFAULTS,            // { url, model, key, keyEnv, timeoutMs, effort, workEffort }: the key from `key`, else from the environment variable keyEnv; the reasoning effort sent with a call she waits on (the facts pick: effort — main followed her conversation's) and with background work (workEffort — main's llm.workEffort); '' sends none and the endpoint's default applies (DeepSeek's: thinking on, high)
   consolidateEveryLines: 120,   // transcript lines since the last consolidation that trigger one (also: before the daily call)
   chunkLines: 160,              // at most this many lines per consolidation call; a backlog is read in several
   minChunkLines: 10,            // after failed calls the chunk is halved, down to this
@@ -295,11 +295,12 @@ export function createMemory(options = {}) {
 
   // ── the model: the box's own ──
   const hasModel = () => Boolean(injected) || Boolean(key());
-  async function chat(text) {
+  async function chat(text, foreground = false) {
+    const effort = String((foreground ? cfg.llm.effort : cfg.llm.workEffort) ?? '').trim();
     const res = await fetch(cfg.llm.url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${key()}` },
-      body: JSON.stringify({ model: cfg.llm.model, messages: [{ role: 'user', content: text }], max_tokens: Number(cfg.maxTokens) || undefined, stream: false }),
+      body: JSON.stringify({ model: cfg.llm.model, messages: [{ role: 'user', content: text }], max_tokens: Number(cfg.maxTokens) || undefined, ...(effort ? { reasoning_effort: effort } : {}), stream: false }),
       signal: AbortSignal.timeout(Number(cfg.llm.timeoutMs) || LLM_DEFAULTS.timeoutMs),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status} from ${new URL(cfg.llm.url).host}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
@@ -313,7 +314,7 @@ export function createMemory(options = {}) {
   async function complete(text, reason, { foreground = false } = {}) {
     if (!hasModel()) return { skipped: 'no model' };
     let r;
-    try { r = injected ? await injected({ text, reason, foreground, maxTokens: cfg.maxTokens }) : await chat(text); } catch (err) {
+    try { r = injected ? await injected({ text, reason, foreground, maxTokens: cfg.maxTokens }) : await chat(text, foreground); } catch (err) {
       const error = scrub(String(err?.message ?? err));
       logger.warn(`${reason} failed: ${error}`); audit('consolidate-failed', { reason, error: clip(error, 200) });
       return { error };

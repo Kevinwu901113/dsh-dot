@@ -29,6 +29,8 @@
 | `llm.key` | `''` | 不写就读 `llm.keyEnv` 指的环境变量 |
 | `llm.keyEnv` | `DEEPSEEK_API_KEY` | |
 | `llm.timeoutMs` | 180000 | 一次调用最多等多久 |
+| `llm.effort` | `low` | 她等着的那次调用（挑事实条）带的 `reasoning_effort`；main 里它跟她对话的档位 |
+| `llm.workEffort` | `high` | 后台的调用（整理、每天那次、写事实条）带的 `reasoning_effort`，同 main 的 `llm.workEffort`；两项写 `''` 就不带，按接口自己的默认（DeepSeek 是开着思考、high） |
 | `data` | `''` | 数据文件夹；空 = 她的文件夹旁边的 `memory/`（`~/dot/memory`，main 用的那个） |
 | `maxTokens` | 8192 | 一次回复的输出上限（main 是 16384，那是宿主模型的；DeepSeek 的 chat 模型最多 8192） |
 | 其余 | 同 main | `consolidateEveryLines` 120 · `chunkLines` 160 · `minChunkLines` 10 · `inputChars` 40000 · `limits` { owner 1375, self 2200, open 800, impression 80, words 600 } · `openKeepDaysAfterDue` 3 · `openKeepDaysIdle` 14 · `recall*`（同 main，`recallWaitMs` 3000）· `facts` true · `factsShown` 60 · `factsPicked` 6 · `factsWaitMs` 8000 |
