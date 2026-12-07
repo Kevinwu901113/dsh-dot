@@ -6,7 +6,7 @@
 // QQ settings say) or [<number>] (someone else, checked by QQ), and only after that what people chose or wrote — a name,
 // made bracket-free and one line (cut.js), the words on one line. A line he quoted comes under his line, marked by the
 // code, with the quoted words as QQ has them; when they cannot be had, that is said.
-import { head, nameText, oneLine, tagged } from '../cut.js';
+import { head, nameText, nickText, oneLine, tagged } from '../cut.js';
 import { prompt } from '../prompts.js';
 
 /** Source of what the trunk itself puts into her conversation (the one way in). */
@@ -18,8 +18,17 @@ export const stampOf = (ms) => { const d = new Date(ms); return `${two(d.getMont
 /** Where a QQ message came from, the way qq.send names it: "user:<n>" (a private chat) or "group:<n>". */
 export const placeOf = (m) => (m.kind === 'group' ? `group:${m.groupId}` : `user:${m.userId}`);
 
-/** Who wrote it, as the code checked: [他] by his number only, else [<number>] and the name they chose. */
-export const markOf = ({ owner, self, userId, who }) => (self ? tagged('你') : owner ? tagged('他') : tagged(String(userId ?? ''), who && who !== String(userId) ? who : ''));
+/**
+ * Who wrote it, as the code checked. He is one QQ number (the owner the QQ component is bound to) and only that number
+ * is ever marked [他]; everyone else's line says 不是他 with their number, and the name they chose for themselves comes
+ * after it as a nickname, with no bracket of theirs left in it.
+ */
+export function markOf({ owner, self, userId, who }) {
+  if (self) return tagged('你');
+  if (owner) return tagged('他');
+  const nick = who && who !== String(userId) ? nickText(who) : '';
+  return `[不是他 ${String(userId ?? '')}]${nick ? `（昵称：${nick}）` : ''}`;
+}
 
 /** The line under a message that quoted another: the quoted words, or why they are not there. */
 export function quoteLine(q) {

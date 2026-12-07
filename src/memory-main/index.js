@@ -163,7 +163,8 @@ export const sentImage = (ref) => { const r = String(ref ?? '').trim(); return /
 // A QQ batch reaches her as one line a message (trunk/text.js): `[他]：…` for his number, `[<number>] <name>：…` for
 // anyone else, a quoted line under the one that quoted it ("  ↳ 引用 …"). Typed in dsh: `[他]：…`.
 const HIS = /^\[他\]：/;
-const SPEAKER = /^\[(\d+)\](?: ([^：\n]*?))?：/;
+// A line of someone who is not him, as the trunk writes it: "[不是他 <number>]（昵称：<name>）：" (and, in what was kept before 12-07, "[<number>] <name>：").
+const SPEAKER = /^\[(?:不是他 )?(\d+)\](?:（昵称：([^）\n]*)）| ([^：\n]*?))?：/;
 const rowsOf = (e) => String(e?.text ?? '').split('\n');
 const groupOf = (e) => /^group:(\d+)$/.exec(String(e?.place ?? ''))?.[1] ?? '';
 /** Is this his own words in her main line (a private chat with him, or typed in dsh)? In a group he is a speaker there, as main had it. */
@@ -502,7 +503,7 @@ export function createMemory(options = {}) {
     let n = 0;
     for (const r of rows) {
       const m = SPEAKER.exec(r);
-      if (m) { touchPerson(memory, { handles: [`qq:${m[1]}`], platform: 'qq', name: (m[2] ?? '').trim(), tier: 'talked', kind, at: e.at }); n++; }
+      if (m) { touchPerson(memory, { handles: [`qq:${m[1]}`], platform: 'qq', name: (m[2] ?? m[3] ?? '').trim(), tier: 'talked', kind, at: e.at }); n++; }
       else if (HIS.test(r)) { const o = ownerNumber(); if (o) touchPerson(memory, { handles: [`qq:${o}`], platform: 'qq', tier: 'owner', kind, at: e.at }); n++; }
     }
     if (g) touchPerson(memory, { handles: [`qq:group:${g}`], platform: 'qq', name: String(e.label ?? '').replace(new RegExp(`^群 ${g} ?`), ''), kind: 'seen', at: e.at, times: Math.max(1, n) });

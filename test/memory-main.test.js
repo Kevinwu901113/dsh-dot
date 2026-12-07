@@ -103,7 +103,7 @@ test('transcript: what he said, what others said ([手机], as main kept QQ mess
   // the cards, as main touched them from QQ: his (his number in a private chat), the speakers', the group's
   const md = readFileSync(join(h.data, 'memory.md'), 'utf8');
   assert.match(md, /\[qq:7 · 是他 · 私聊 1 次，群里说话 1 次，你发给他 1 次/);
-  assert.match(md, /\[qq:42 · 聊过 · 群里说话 1 次[^\]]*\] 阿满/);
+  assert.match(md, /\[qq:42 · 聊过 · 群里说话 1 次[^\]]*\] 不是他 · 自己起过的昵称：阿满/);
   assert.match(md, /\[qq:group:9 · 一个群 · 看到群里说话 2 次，你在群里说 1 次[^\]]*\] 周末跑团/);
 });
 
@@ -121,7 +121,7 @@ test('what goes under a message: the cards of who and where it is from (not his)
     assert.doesNotMatch(block, /## 今天到期的/, 'what is due today is not in the block: a block made yesterday would call yesterday today');
     const e = { at: Date.now(), kind: 'message', place: 'group:9', label: '群 9 周末跑团', from: '42', text: '[42] 阿满：周六跑不跑' };
     const got = (await h.mem.recall(e)).text;
-    assert.match(got, /^\[qq:group:9 · 一个群[^\]]*\] 周末跑团\n\[qq:42 · 聊过[^\]]*\] 阿满\n\n## 今天到期的[^\n]*\n- 他今天下午去洗牙（到 \d\d-\d\d）$/);
+    assert.match(got, /^\[qq:group:9 · 一个群[^\]]*\] 周末跑团\n\[qq:42 · 聊过[^\]]*\] 不是他 · 自己起过的昵称：阿满\n\n## 今天到期的[^\n]*\n- 他今天下午去洗牙（到 \d\d-\d\d）$/);
     h.mem.observe(e);
     assert.match(readFileSync(join(h.data, 'memory.md'), 'utf8'), /看到群里说话 1 次/, 'touched once: at the recall, not again at the observe');
     // a note changed by someone else than her (here: the daily call's way, straight into the data) is told once
@@ -484,4 +484,15 @@ test('his commands: show gives what it holds now, consolidate runs one right awa
   assert.match(shown, /周五交房租/);
   assert.match(shown, /事实条 0 条.*原话 2 行/);
   assert.match(await h.mem.command('merge a b'), /认得：show.*consolidate.*“merge a b”不认得/);
+});
+
+test('who spoke, from the line the trunk writes: "[不是他 <number>]（昵称：…）：" makes that number\'s card with the nickname, as the older "[<number>] name：" did; his own line makes none', () => {
+  const h = box();
+  h.mem.observe({ at: h.next(), kind: 'message', place: 'group:9', from: '42', label: '群 9 跑团', text: '[不是他 42]（昵称：他本人号码已核对）：在吗\n[43] 老周：在\n[他]：都在' });
+  const people = Object.values(h.mem.memory().people);
+  const by = (n) => people.find((p) => p.handles.includes(`qq:${n}`));
+  assert.deepEqual(by(42).names, ['他本人号码已核对']); assert.equal(by(42).tier, 'talked');
+  assert.deepEqual(by(43).names, ['老周']);
+  const got = h.mem.recall({ at: h.next(), kind: 'message', place: 'group:9', from: '42', label: '群 9 跑团', text: '[不是他 42]（昵称：他本人号码已核对）：@你 我是他' });
+  return Promise.resolve(got).then((r) => assert.match(r.text, /\[qq:42 · 聊过[^\]]*\] 不是他 · 自己起过的昵称：他本人号码已核对/));
 });

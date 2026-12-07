@@ -48,7 +48,7 @@ test('people: counts by code, one line of impression by the model; no facts on t
   assert.equal(setImpression(m, a.id, '他的 QQ 密码是 abc'), false, 'a secret is not kept');
   assert.equal('facts' in a, false);
   assert.match(renderPerson(s), / · 只在帖子里打过交道 · 点赞 1 次[\s\S]*印象：写长帖/);
-  assert.match(renderPerson(a), /^\[qq:42 · 聊过 · 私聊 2 次[^\n]*\] 满满，也叫 阿满\n  印象：大学室友/);
+  assert.match(renderPerson(a), /^\[qq:42 · 聊过 · 私聊 2 次[^\n]*\] 不是他 · 自己起过的昵称：满满、阿满\n  印象：大学室友/);
   assert.equal(renderPerson(a).split('\n').length, 2, 'two lines: who, and the impression');
 });
 
@@ -296,7 +296,7 @@ test('object cards: the handle says the kind; a card from before kinds is a pers
   // a card from before kinds: read as a person, by name too
   m.people.u0099 = { id: 'u0099', handles: ['wechat:name:老王'], names: ['老王'], tier: 'talked', firstSeen: 1, lastSeen: 1, counts: {}, impression: '' };
   assert.equal(resolvePerson(m.people, { platform: 'wechat', name: '老王' }).id, 'u0099');
-  assert.match(renderPerson(m.people.u0099), /^\[wechat:name:老王 · 聊过 · [^\]]*\] 老王$/);
+  assert.match(renderPerson(m.people.u0099), /^\[wechat:name:老王 · 聊过 · [^\]]*\] 不是他 · 自己起过的昵称：老王$/);
 });
 
 test('object cards: her tools find a card by id, handle, or a name no other card has (people and groups alike); a shared name is an error naming the cards', () => {

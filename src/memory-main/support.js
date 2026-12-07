@@ -42,6 +42,8 @@ export const oneLine = (s) => String(s ?? '').replace(BREAKS, ' / ').trim();
 export const nameText = (s) => String(s ?? '').replace(/[\s\u0085\u2028\u2029]+/g, ' ').replace(/\[/g, '［').replace(/\]/g, '］').trim();
 /** What the code checked, in square brackets, then the name someone chose. */
 export const tagged = (mark, name = '') => [mark ? `[${mark}]` : '', nameText(name)].filter(Boolean).join(' ');
+/** A name someone chose for themselves, as plain words: no bracket of any kind survives, so it cannot be shaped like a mark of ours. */
+export const nickText = (s) => String(s ?? '').replace(/[\[\]［］【】〔〕〖〗()（）{}｛｝<>＜＞《》〈〉「」『』]/g, '').replace(/[\s\u0085\u2028\u2029]+/g, ' ').trim();
 
 // ── fsstore.js ──
 /** Read a JSON-lines file. → { rows, bad } (bad: lines that did not parse, skipped). */

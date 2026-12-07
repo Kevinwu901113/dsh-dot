@@ -19,7 +19,7 @@
 //                did is in the words, not on the card — except what he said about them (`said`): his
 //                own words, a stretch of one message of his, kept as he wrote them.
 // Text similarity is whale's (dsh-whale-inurqq, FABAGV, MIT): normalised characters, 3-gram Jaccard.
-import { dayMark, nameText, oneLine, tagged, table } from './support.js';
+import { dayMark, nameText, nickText, oneLine, tagged, table } from './support.js';
 import { daysBetween } from './when.js';
 
 const MEMORY_VERSION = 2;
@@ -531,8 +531,11 @@ export function renderPerson(p, now = Date.now()) {
   const counts = Object.entries(p.counts).filter(([, v]) => v > 0).map(([k, v]) => `${labels[k] ?? k} ${v} 次`).join('，');
   const what = kind === 'person' ? TIER_LABEL[p.tier] ?? p.tier : KIND_LABEL[kind];
   const mark = [p.handles.map(nameText).join('、') || p.id, what, counts, p.lastSeen ? `上次 ${ago(now - p.lastSeen)}` : ''].filter(Boolean).join(' · ');
-  const names = p.names.map(nameText).filter(Boolean);
-  const head = tagged(mark, names.length > 1 ? `${names[0]}，也叫 ${names.slice(1).join('/')}` : names[0] ?? '');
+  // A person who is not him: said first, and the names are what they called themselves (no bracket of theirs kept).
+  const names = [...new Set(p.names.map(nickText).filter(Boolean))];
+  const head = kind === 'person' && p.tier !== 'owner'
+    ? `[${mark}] 不是他${names.length ? ` · 自己起过的昵称：${names.join('、')}` : ''}`
+    : tagged(mark, names.length > 1 ? `${names[0]}，也叫 ${names.slice(1).join('/')}` : names[0] ?? '');
   const said = (p.said ?? []).map((s) => `  他交代过（${[s.at ? dayMark(s.at, now) : '', FROM_LABEL[s.from?.channel] ?? s.from?.channel ?? '', s.excerpt ? '摘录' : ''].filter(Boolean).join('，')}）：${oneLine(s.text)}`);
   return [head, ...(p.impression ? [`  印象：${oneLine(p.impression)}`] : []), ...said].join('\n');
 }
