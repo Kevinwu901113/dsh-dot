@@ -206,7 +206,6 @@ test('qq.gateFor: a message to a stranger needs his yes, one to the owner or to 
   FakeSocket.last.emit('message', JSON.stringify({ post_type: 'message', message_type: 'private', user_id: 55555, self_id: 10001, message: [{ type: 'text', data: { text: '在吗' } }], sender: { nickname: '路人' } }));
   assert.equal(h.ctx.dshQq.gateFor({ to: 'user:55555', text: 'x' }), null, 'he just wrote to her');
   assert.match(h.ctx.dshQq.gateFor({ to: 'user:55555', images: ['phone:screen'] }), /file\(s\) from her devices/);
-  assert.equal(h.ctx.handlers['tools/pre-execute'], undefined, 'no approval hook of its own: whoever sends asks gateFor');
   h.stop();
 });
 
@@ -723,4 +722,24 @@ test('stickers: one sent to her she can pick and name; the same picture twice is
   assert.equal(list.length, 12);
   assert.deepEqual(list[0], { id: one.id, note: '晚安亲亲', looks: '', from: 'awwaw', seen: 2, picked: true }, 'picked first, under its own id');
   await assert.rejects(store.pick('ffffffffff', 'x'), /no sticker/);
+});
+
+test('her QQ\'s actions: hers and her hands\' by the server\'s prefix; a call lands on its action and whom it is for; the four that hand out her login are refused for everyone', async () => {
+  const { isHers, hasLands, lands } = await import('../src/lands.js');
+  const { QQ_LOGIN_ACTIONS } = await import('../src/qq/qq.js');
+  const h = harness();
+  const tool = 'mcp__dot-qq__invoke_action';
+  assert.ok(isHers(tool) && hasLands(tool) && !isHers('mcp__other__x') && !hasLands('mcp__other__x'));
+  assert.equal(await lands(tool, { action: 'set_group_card', params: { group_id: 5, user_id: 7, card: 'x' } }), 'QQ set_group_card → group:5');
+  assert.equal(await lands(tool, { action: 'delete_friend', params: '{"user_id":9}' }), 'QQ delete_friend → user:9');
+  assert.equal(await lands('mcp__dot-qq__list_actions', {}), null);
+  const gate = h.ctx.handlers['tools/pre-execute'];
+  let ran = 0; const next = async () => { ran++; return 'ran'; };
+  assert.deepEqual([...QQ_LOGIN_ACTIONS].sort(), ['get_cookies', 'get_credentials', 'get_csrf_token', 'send_packet']);
+  for (const action of QQ_LOGIN_ACTIONS) { const r = await gate({ name: tool, input: { action } }, next); assert.equal(r.kind, 'deny'); assert.match(r.reason, new RegExp(`^${action} 做不了`)); }
+  assert.equal(ran, 0);
+  for (const action of ['delete_friend', 'set_group_leave', 'set_qq_avatar', 'get_group_member_list']) assert.equal(await gate({ name: tool, input: { action } }, next), 'ran', action);
+  assert.equal(await gate({ name: 'bash', input: { action: 'get_cookies' } }, next), 'ran', 'only her QQ\'s tools');
+  h.stop();
+  assert.ok(!isHers(tool) && !hasLands(tool), 'gone with the component');
 });

@@ -42,7 +42,7 @@ test('snowlumaConfig: loopback WS with the OneBot token, loopback HTTP with its 
   assert.equal(snowlumaConfig({ port: 1, token: 't' }).onebot.networks.httpServers[0].accessToken, 't');
 });
 
-test('snowluma backend: configures both config dirs (HTTP token = gateway key), starts QQ GUI + SnowLuma on the desktop display, routes /dsh-dot/onebot/; mounts nothing (no MCP server)', async () => {
+test('snowluma backend: configures both config dirs (HTTP token = gateway key), starts QQ GUI + SnowLuma on the desktop display, routes /dsh-dot/onebot/; mounts the MCP server of SnowLuma once connected', async () => {
   const h = harness({ backend: 'snowluma' });
   h.ready(); await tick(30);
   const conf = h.shells.find((s) => s.includes('/root/snowluma/config/onebot.json'));
@@ -67,8 +67,7 @@ test('snowluma backend: configures both config dirs (HTTP token = gateway key), 
   FakeSocket.last.emit('message', JSON.stringify({ post_type: 'meta_event', meta_event_type: 'lifecycle', sub_type: 'connect', self_id: 10001 }));
   await tick(5);
   assert.equal(h.ctx.dshQq.connected, true);
-  assert.equal(h.plugins.length, 0, 'no MCP server mounted');
-  assert.equal(h.ctx.handlers['tools/pre-execute'], undefined, 'no approval hook');
+  assert.equal(h.plugins.length, 1, 'SnowLuma\'s MCP server is mounted'); assert.equal(h.plugins[0].c.serverName, 'dot-qq');
   assert.equal(h.ctx.dshQq.status().backend, 'snowluma');
   assert.match((await h.cmd().handler({ rawInput: '' })).text, /backend: snowluma\naccount:/);
   await h.ctx.dshQq.stop();

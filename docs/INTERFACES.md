@@ -176,6 +176,7 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 ## 6. /dot 与给别处的服务
 
 - `/dot` 或 `/dot status`：会话、预设、工具、系统提示各块字数、QQ 与等着送进去的、主动机会、记忆盒子的 `status()`、降级、探针文件。
+- 登记名以 `*` 结尾时按前缀算（`registerLands('mcp__dot-qq__*', …)`、`registerHers('mcp__dot-qq__*')`）：一个服务的工具名要挂载后才知道。
 - `/dot trunk probe`：写并显示探针（`<dsh home>/dsh-dot-trunk-probe.json`）。
 - `/dot memory [...]`：后面的字原样交给记忆盒子的 `command(text)`，回它给的字（截到 8000 字）；盒子没有这个调用就说没有。
 - `/dot trunk chance`：见 §5。

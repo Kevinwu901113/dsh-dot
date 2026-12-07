@@ -36,7 +36,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { sectionOf, dshHome } from '../settings.js';
 import { hasLands } from '../lands.js';
-import { DOT_TOOLS, isPhoneTool, isComputerTool } from '../tool-prefixes.js';
+import { DOT_TOOLS, DOT_TOOL_PREFIXES, isPhoneTool, isComputerTool } from '../tool-prefixes.js';
 
 export const name = 'dsh-dot/compat';
 export const inject = [];
@@ -167,7 +167,7 @@ export function classify({ id = '', cwd = '', preset, header } = {}, bridge, her
 }
 
 /** Is this tool one of dot's own (hers and her hands', nobody else's): account, keeping a sticker? */
-export const isDotTool = (n) => DOT_TOOLS.includes(n);
+export const isDotTool = (n) => DOT_TOOLS.includes(n) || DOT_TOOL_PREFIXES.some((p) => n.startsWith(p));
 /** Is this tool her phone's or her computer's browser (phone_*, browser_*)? */
 export const isDeviceTool = (n) => isPhoneTool(n) || isComputerTool(n);
 /** Is this tool qq-bridge's? */

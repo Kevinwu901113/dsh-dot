@@ -13,12 +13,17 @@ export function registerLands(tool, fn) {
   return () => { if (said.get(tool) === fn) said.delete(tool); };
 }
 
+// A name ending in `*` is registered for every tool whose name starts with what is before it (a server's tools, whose
+// names are only known once it is mounted).
+const under = (names, tool) => { for (const n of names) if (n.endsWith('*') && tool.startsWith(n.slice(0, -1))) return n; return undefined; };
+const keyOf = (tool) => (said.has(tool) ? tool : under(said.keys(), String(tool ?? '')));
+
 /** Has `tool` a function that says what it lands on? */
-export const hasLands = (tool) => said.has(tool);
+export const hasLands = (tool) => keyOf(tool) !== undefined;
 
 /** The line for one call: null when `tool` has none or its function gave none. Its errors are the caller's. */
 export async function lands(tool, input) {
-  const fn = said.get(tool);
+  const fn = said.get(keyOf(tool));
   if (!fn) return null;
   const line = await fn(input && typeof input === 'object' ? input : {});
   return typeof line === 'string' && line.trim() ? line.trim() : null;
@@ -30,4 +35,4 @@ export async function lands(tool, input) {
  */
 export function registerHers(tool) { hers.add(tool); return () => hers.delete(tool); }
 /** Is `tool` one a package said is hers? */
-export const isHers = (tool) => hers.has(tool);
+export const isHers = (tool) => hers.has(tool) || under(hers, String(tool ?? '')) !== undefined;

@@ -18,10 +18,14 @@ import { createStickerSync } from './sticker-sync.js';
 import { dshHome, sectionOf, setValues } from '../settings.js';
 import { prompt } from '../prompts.js';
 import { registerHers, registerLands } from '../lands.js';
+import { QQ_SERVER, QQ_TOOL_PREFIX } from '../tool-prefixes.js';
 import { runPendingReset } from '../reset.js';
 
 export const name = 'dot-qq';
 export const inject = [];
+
+/** The actions that hand out her login itself (not a QQ function): refused for everyone. */
+export const QQ_LOGIN_ACTIONS = new Set(['get_cookies', 'get_credentials', 'get_csrf_token', 'send_packet']);
 
 export const defaults = {
   backend: 'napcat',        // 'napcat' (headless) | 'snowluma' (hooks the QQ GUI on the VM desktop); /qq backend <name>
@@ -466,7 +470,28 @@ export function apply(ctx, config = {}, deps = {}) {
   /** Is this number his? In a group as in a private chat: the number is what is checked, never a name. */
   qq.isOwner = (userId) => Boolean(qq.owner) && String(userId ?? '') === String(qq.owner);
   qq.status = () => ({ state: qq.state, connected: qq.connected, qq: qq.qq, owner: qq.owner, selfId: qq.selfId, error: qq.error, wsPort: cfg.wsPort, backend: cfg.backend });
-  const setState = (state, error) => { if (qq.state !== state || qq.error !== error) { qq.state = state; qq.error = error; audit({ kind: 'status', state, error }); } };
+  const setState = (state, error) => { if (qq.state !== state || qq.error !== error) { qq.state = state; qq.error = error; audit({ kind: 'status', state, error }); } if (state === 'connected') void mountMcp(); };
+  // ---- SnowLuma's MCP server (backend snowluma): every QQ action as mcp__dot-qq__* (a handful of tools: list, search, describe, invoke) ----
+  let mcpFork = null;
+  async function mountMcp() {
+    if (mcpFork || !sl() || !ctx.plugin) return;
+    const c = computer();
+    const key = gatewayKey();
+    if (!c?.port || !key) { logger.warn(`${QQ_TOOL_PREFIX}* not mounted: no gateway key`); return; }
+    let mcpClient;
+    try { mcpClient = deps.mcpClient ?? await import('@deepseek-ai/dsh-mcp-client'); } catch (err) { logger.error(`${QQ_TOOL_PREFIX}* unavailable: ${err.message}`); return; }
+    if (mcpFork) return;
+    mcpFork = ctx.plugin(mcpClient, {
+      transport: 'stdio', serverName: QQ_SERVER, command: 'npx', args: ['-y', '@snowluma/mcp'],
+      // The key is SnowLuma's HTTP token too (snowlumaConfig): one Bearer satisfies gateway and SnowLuma.
+      env: { SNOWLUMA_MCP_ENDPOINT: `http://127.0.0.1:${c.port}${ONEBOT_ROUTE}`, SNOWLUMA_MCP_TOKEN: key, SNOWLUMA_MCP_MODE: 'write', SNOWLUMA_MCP_EVENTS_URL: '' },
+      failOnStartupError: false, reconnect: { maxAttempts: 1000 },
+    });
+    audit({ kind: 'mcp-mounted' });
+    logger.info(`${QQ_TOOL_PREFIX}* mounted (SnowLuma MCP via the gateway)`);
+  }
+  function unmountMcp() { const f = mcpFork; mcpFork = null; try { f?.dispose?.(); } catch {} }
+
   // ---- the VM side: install, configure, start, stop, QR ----
   const vmShell = async (script, timeoutMs = 120_000) => {
     const c = computer();
@@ -657,7 +682,7 @@ export function apply(ctx, config = {}, deps = {}) {
     connect();
     return true;
   };
-  qq.stop = async () => { if (qrFreshTimer) { clearInterval(qrFreshTimer); qrFreshTimer = null; } closeWs(); try { await vmShell(KILL_ALL); } catch {} setState('stopped'); audit({ kind: `${cfg.backend}-stopped` }); };
+  qq.stop = async () => { if (qrFreshTimer) { clearInterval(qrFreshTimer); qrFreshTimer = null; } closeWs(); unmountMcp(); try { await vmShell(KILL_ALL); } catch {} setState('stopped'); audit({ kind: `${cfg.backend}-stopped` }); };
   /** SnowLuma: keep a live code in front of her camera while she scans (QQ's codes last about a minute). */
   let qrFreshTimer = null;
   function keepCameraFresh(phone, firstCode) {
@@ -842,7 +867,7 @@ export function apply(ctx, config = {}, deps = {}) {
     if (ev.self_id !== undefined && ev.self_id !== null) {
       const why = wrongAccount(String(ev.self_id), { qq: qq.qq, owner: qq.owner });
       if (why) {
-        if (qq.state !== 'wrong-account') { closeWs(); setState('wrong-account', why); audit({ kind: 'wrong-account', selfId: String(ev.self_id) }); logger.warn(`qq: ${why}`); }
+        if (qq.state !== 'wrong-account') { closeWs(); unmountMcp(); setState('wrong-account', why); audit({ kind: 'wrong-account', selfId: String(ev.self_id) }); logger.warn(`qq: ${why}`); }
         return;
       }
     }
@@ -1152,8 +1177,29 @@ export function apply(ctx, config = {}, deps = {}) {
       const off = c.dshComputer.onStatus?.(onState);
       const now = c.dshComputer.status?.();
       if (now) onState(now); else c.dshComputer.ready?.then(() => { if (!gone) void boot(); }); // older computer service: no status()
-      return () => { gone = true; off?.(); closeWs(); };
+      return () => { gone = true; off?.(); closeWs(); unmountMcp(); };
     }, 'dsh-dot/qq: boot with the computer');
+  });
+
+  // Her QQ's actions are hers and her hands' (src/lands.js). What a call lands on is the action and whom it is for.
+  // Four of the actions are not QQ's functions but her login itself — cookies, credentials, the csrf token, raw
+  // packets: whoever gets one of them out of her has her account. Those are refused for everyone, with the reason.
+  const actionOf = (input) => String(input?.action ?? '').trim();
+  const qqLands = async (input) => {
+    const action = actionOf(input);
+    if (!action) return null;
+    let p = input.params ?? input.input ?? input.args ?? {};
+    if (typeof p === 'string') { try { p = JSON.parse(p); } catch { p = {}; } }
+    const to = p?.group_id ? ` → group:${p.group_id}` : p?.user_id ? ` → user:${p.user_id}` : '';
+    return `QQ ${action}${to}`;
+  };
+  ctx.effect(() => { const offs = [registerLands(`${QQ_TOOL_PREFIX}*`, qqLands), registerHers(`${QQ_TOOL_PREFIX}*`)]; return () => { for (const f of offs) f(); }; }, 'dsh-dot/qq: her QQ\'s actions are hers and her hands\'');
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    if (!String(exec.name ?? '').startsWith(QQ_TOOL_PREFIX)) return next();
+    const action = actionOf(exec.input ?? exec.args ?? exec.arguments ?? {});
+    if (!QQ_LOGIN_ACTIONS.has(action)) return next();
+    audit({ kind: 'login-action-refused', tool: exec.name, session: exec.agent?.session?.id, action });
+    return { kind: 'deny', reason: prompt('qq.action.login', { action }).trim() };
   });
 
   /** Would a message to `to` (with these pictures) need his yes? → null, or the reason (sendGate). */

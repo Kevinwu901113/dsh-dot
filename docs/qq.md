@@ -88,3 +88,11 @@ QQ 的电脑登录码**不接受相册导入，只认摄像头**。她手机的�
 - 第一次安装要 VM 能访问 GitHub 和腾讯的下载地址；GitHub 不通时配 `githubProxy`。
 - VM 重建（换镜像）会丢 NapCat / SnowLuma 和登录态，`/qq install`（或 `/qq install snowluma`）重来。
 - 扫码登录要她的手机（摄像头）；手机组件没开或没就绪时，`/qq qr` 只把图存到 `~/.dsh/phone/`。
+
+## QQ 的全部动作（SnowLuma 后端）
+
+连上后挂载 SnowLuma 自带的 MCP 服务（`mcp__dot-qq__*`，几个工具：列出、搜索、查看说明、执行动作），QQ 有的功能她都能做。这套工具是她的，也是她的手的（`src/lands.js` 按前缀登记）；别的会话看不到。
+
+- 每次调用落在哪：`QQ <动作> → group:<群号>` 或 `user:<QQ号>`，阀门（只拦花钱）读这一行。
+- 四个动作对谁都拒：`get_cookies`、`get_credentials`、`get_csrf_token`、`send_packet`。它们交出的是登录凭据本身，不是 QQ 的功能。
+- 其余不拦：删好友、退群、踢人、改资料、发空间都能直接做，做不做靠她自己判断。
