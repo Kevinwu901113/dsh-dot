@@ -135,6 +135,18 @@ It needs hardware virtualization. The phone defaults to 3 GB of memory and 16 GB
 </details>
 
 <details>
+<summary><b>My C: drive is full. Can they go on another drive?</b></summary>
+
+Yes (0.26.7 on). Set two places in the dot page's settings and restart dsh:
+
+- **Phone**: 「手机·资源 → 安装位置」 (`phone.home`, e.g. `D:\dsh-phone`): the SDK, the system image and her phone's storage. Default `~/.dsh/phone`.
+- **Computer**: 「电脑 → 数据位置」 (`computer.home`, e.g. `D:\dsh-computer`): microsandbox's image and her computer's disk. Default: microsandbox's own `~/.microsandbox` (or `MSB_HOME`). With the Docker backend this setting does nothing; Docker keeps its data where Docker Desktop is told to.
+
+A phone or computer already installed is **not moved**: after the change a new one is downloaded and made in the new place (apps and logins start over), and the old folder stays where it was for you to delete. The folder shared with the computer (`~/dsh-computer/workspace` by default) is moved with `computer.mounts`. Before installing, the plugin checks the drive and stops with a plain message when it is clearly too small.
+
+</details>
+
+<details>
 <summary><b>Can her accounts get banned?</b></summary>
 
 Yes, it is possible. Platforms' terms forbid automation. **Give her spare accounts**, QQ included.

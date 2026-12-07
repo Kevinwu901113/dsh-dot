@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { mkdtempSync, readFileSync, statSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { computerApiKey, KEY_HEADER } from '../src/computer/key.js';
 import { mountComputerView, createTicketStore, LIVE_VIEW_PATH, WEBSOCKIFY_PATH } from '../src/computer/live-view.js';
 
@@ -303,4 +303,37 @@ test('her hands on this machine: what they run is boxed read-only and offline un
     assert.match(p, /\(deny network\*\)/); assert.match(p, /\(deny file-write\*\)/);
     assert.match(p, /\(subpath "\/Users\/me\/\.ssh"\)/); assert.match(p, /\(subpath "\/Users\/me\/\.codex"\)/); assert.match(p, /\(subpath "\/Users\/me\/Library\/Application Support\/Google\/Chrome"\)/); assert.match(p, /\(allow file-read\* \(subpath "\/Users\/me\/\.dsh\/dsh-dot-hands"\)\)/);
   } finally { setSandboxAvailable(null); }
+});
+
+test('computer.home: msb keeps the image and her disk there — MSB_HOME for every msb run here and for the exec commands spawned, snapshots read from the same place', async () => {
+  const { createMicrosandboxBackend, msbHome } = await import('../src/computer/backends/microsandbox.js');
+  const { settingPath } = await import('../src/settings.js');
+  const { default: Subprocess } = await import('../src/computer/subprocess.js');
+  const { homedir } = await import('node:os');
+  const logger = { info() {}, warn() {}, error() {}, debug() {} };
+  const dir = join(mkdtempSync(join(tmpdir(), 'msbhome-')), 'with space', 'msb');
+  try {
+    assert.equal(settingPath('~/x'), join(homedir(), 'x'));
+    assert.equal(settingPath('  '), '');
+    const b = createMicrosandboxBackend({ name: 'dsh-computer', home: dir }, logger);
+    assert.equal(b.home, dir);
+    assert.deepEqual(b.hostEnv, { MSB_HOME: dir });
+    assert.ok(statSync(dir).isDirectory(), 'made when missing');
+    assert.equal(msbHome({ home: dir }), dir);
+    // not set: msb's own default, and the plugin adds nothing to its environment
+    const plain = createMicrosandboxBackend({ name: 'dsh-computer' }, logger);
+    assert.equal(plain.hostEnv, undefined);
+    assert.equal(plain.home, process.env.MSB_HOME || join(homedir(), '.microsandbox'));
+    // the exec commands of her shell are spawned with it (env is merged onto dsh's own by the local runner)
+    const parent = Object.getPrototypeOf(Subprocess.prototype), was = parent.spawn;
+    let got;
+    parent.spawn = function (spec) { got = spec; return { terminate() {}, done: Promise.resolve() }; };
+    try {
+      const self = { routeFor: () => 'vm', vm: { user: 'gem' }, vmCwd: () => '/home/gem', wrap: (a) => a, holdUntilReady: (a) => a, killRemote: async () => {}, backend: b };
+      Subprocess.prototype.spawn.call(self, { argv: ['true'], cwd: '/x' });
+      assert.deepEqual(got.env, { MSB_HOME: dir });
+      Subprocess.prototype.spawn.call({ ...self, backend: plain }, { argv: ['true'], cwd: '/x' });
+      assert.equal(got.env, undefined);
+    } finally { parent.spawn = was; }
+  } finally { rmSync(dirname(dirname(dir)), { recursive: true, force: true }); }
 });

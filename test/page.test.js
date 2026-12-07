@@ -22,7 +22,9 @@ test('schema: validation coerces ints, refuses out of range, wrong enums and unk
   assert.deepEqual(validatePatch({ phone: { dataGb: '32', window: false, gpu: 'swiftshader_indirect', dnsServer: ' 223.5.5.5 ' } }), { phone: { dataGb: 32, window: false, gpu: 'swiftshader_indirect', dnsServer: '223.5.5.5' } });
   assert.throws(() => validatePatch({ phone: { dataGb: 4 } }), /不能小于 8/);
   assert.throws(() => validatePatch({ gate: { mode: 'yolo' } }), /只能是/);
-  assert.throws(() => validatePatch({ phone: { home: '/x' } }), /页面不能改/);
+  assert.throws(() => validatePatch({ phone: { api: 34 } }), /页面不能改/);
+  // where the phone and the computer are kept (0.26.7: another drive when C: is full) is on the page
+  assert.deepEqual(validatePatch({ phone: { home: ' D:\\dsh-phone ' }, computer: { home: '~/msb' } }), { phone: { home: 'D:\\dsh-phone' }, computer: { home: '~/msb' } });
   assert.throws(() => validatePatch({ qq: { token: 'x' } }), /页面不能改/);
   assert.deepEqual(validatePatch({ phone: { gpu: null } }), { phone: { gpu: null } });
 });

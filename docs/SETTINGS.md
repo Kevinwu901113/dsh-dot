@@ -56,6 +56,7 @@ dsh-dot 的所有个人设置都写在**一个文件**里：
 | 电脑内存 / CPU | `computer.memory`（如 `"6G"`）、`computer.cpus` | 重启 dsh 生效 |
 | 电脑里 QQ 报 `no space left` / `ENOSPC` | 先 `/qq clean`（清缓存和残留），还不够 `/qq clean napcat`（用 SnowLuma 时删掉 NapCat） | 根治是加大 `computer.rootDisk` 重建 |
 | 共享文件夹给电脑 | `computer.mounts: ["/Users/你/Projects/a"]` | |
+| **C 盘不够：手机、电脑装到别的盘** | `phone.home`、`computer.home`（dot 页面：「手机·资源 → 安装位置」「电脑 → 数据位置」），如 `"D:\\dsh-phone"`、`"D:\\dsh-computer"` | 重启 dsh 生效。已经装好的**不会搬过去**：新位置重新下载、新建，装过的 App、登录要重来，旧文件夹手动删。`computer.home` 只管 microsandbox；共享文件夹 `~/dsh-computer/workspace` 用 `computer.mounts` 换 |
 | 国内网络下载慢 | QQ 安装：`qq.githubProxy`；召回模型：`/dot memory recall mirror <url>`（默认已走 hf-mirror）；虚拟机镜像：`computer.image` 换镜像源 | |
 | 召回换云端 / 关掉 | `/dot memory recall backend siliconflow`，再 `/dot memory recall key siliconflow <key>` | 命令即时生效，不用重启，也不用改这个文件 |
 | **她的作息** | `dot.awakeHours`（她平时醒着的时段，默认 `"08:00-23:00"`，可跨午夜）、`dot.sleepAfterQuietMinutes`（过点后安静多久算睡着，默认 30） | 睡觉是她的状态，不是钟点：过了点还在聊就还没睡；安静满这么久才睡着，这之前来的通知照常到她、重新计时。睡着后只有你能叫醒（别人的通知留到她醒来一起给）；到平时的点自己醒。醒来的第一轮告诉她睡了多久。睡着后写当天的日记、整理记忆；不开「自己的时间」 |
@@ -99,6 +100,7 @@ setx DSH_DOT_COMPUTER off
 | 键 | 默认 | 作用 |
 |---|---|---|
 | `enabled` | `true` | `false` 关掉手机 |
+| `home` | `""`（= `~/.dsh/phone`） | 安装位置：SDK、系统镜像和她手机的存储放在哪（如 `"D:\\dsh-phone"`；JSON 里反斜杠写两个，或写 `D:/dsh-phone`）。重启 dsh 生效；已有的手机不搬，新位置重新下载、新建一部，旧文件夹手动删 |
 | `dataGb` | `16` | 存储（GB，8–256）🔒 建立时 |
 | `ramMb` | `3072` | 内存 🔒 建立时 |
 | `device` | `"pixel_6"` | 机型 🔒 建立时 |
@@ -125,6 +127,7 @@ setx DSH_DOT_COMPUTER off
 | 键 | 默认 | 作用 |
 |---|---|---|
 | `rootDisk` | `"16G"` | 磁盘 🔒 建立时 |
+| `home` | `""`（= `MSB_HOME`，没有就是 `~/.microsandbox`） | 数据位置，只管 microsandbox 后端：镜像和她电脑的磁盘放在哪（如 `"D:\\dsh-computer"`）。插件起的每个 `msb` 都带 `MSB_HOME=<这里>`。重启 dsh 生效；已有的电脑不搬，新位置重新下载镜像、新建一台，旧文件夹手动删。Docker 后端的数据在 Docker Desktop 设置的位置 |
 | `memory` / `cpus` | `"4G"` / `2` | 资源上限 |
 | `mounts` | `[]` | 共享文件夹（空 = dsh 启动所在的文件夹，能共享时；否则 `~/dsh-computer/workspace`。桌面版是后者） |
 | `autoShare` | `false` | 命令在哪个文件夹跑就把那个文件夹共享进电脑。默认关：只共享 `mounts`，以前自动共享进去的会在下次开机时撤掉（11-26：`~/dot` 和 `~/Documents/okx` 曾这样被带进电脑） |

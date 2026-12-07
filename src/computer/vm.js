@@ -14,7 +14,7 @@ import { createAudit } from './audit.js';
 import { computerApiKey, keyHeaders, KEY_HEADER } from './key.js';
 import { mountComputerView, LIVE_VIEW_PAGE } from './live-view.js';
 import { localUrl, publicUrlOf } from '../web-auth.js';
-import { dshHome, sectionOf, setValues, writeSections } from '../settings.js';
+import { dshHome, sectionOf, settingPath, setValues, writeSections } from '../settings.js';
 
 export const name = 'dot-computer';
 
@@ -34,6 +34,9 @@ export const defaults = {
   // which the image itself takes ~3 — NapCat or SnowLuma with a Linux QQ filled the rest ("no space
   // left on device" in /qq log). Only a new computer gets it; an existing one keeps its size.
   rootDisk: '16G',
+  // microsandbox only: the folder msb keeps the image and her disk in (MSB_HOME of every msb it runs); '' = msb's own
+  // default (MSB_HOME from the environment, else ~/.microsandbox). A computer made elsewhere is not moved: a new one is made here.
+  home: '',
   mounts: [],
   // Share a folder with the VM because a command was run in it (the old behaviour)? Off: only `mounts` (or, with none
   // set, ~/dsh-computer/workspace) is ever shared, and a folder shared before that is not on it is taken back at the
@@ -275,7 +278,7 @@ export function apply(ctx, config = {}, deps = {}) {
     error: (computer.error || computer.servicesError)?.message,
   });
   /** For /dot doctor: what is configured, and whether a computer was ever created on this host. */
-  computer.doctorInfo = () => ({ installed: computer.isReady || 'mounts' in state, running: Boolean(computer.isReady), memory: cfg.memory, rootDisk: cfg.rootDisk, image: cfg.image, backend: backend.kind });
+  computer.doctorInfo = () => ({ installed: computer.isReady || 'mounts' in state, running: Boolean(computer.isReady), memory: cfg.memory, rootDisk: cfg.rootDisk, image: cfg.image, backend: backend.kind, ...(backend.kind === 'microsandbox' && settingPath(cfg.home) ? { home: backend.home } : {}) });
   computer.setStage = (stage) => { computer.stage = stage; changed(); };
   computer.onStatus = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
   let lastState;
@@ -332,7 +335,7 @@ export function apply(ctx, config = {}, deps = {}) {
   };
 
   ctx.provide('dshComputer', computer);
-  logger.info(`backend: ${backend.kind} (${backend.bin}); shared folders: ${computer.mounts.join(', ')}`);
+  logger.info(`backend: ${backend.kind} (${backend.bin})${backend.home ? `; data in ${backend.home}` : ''}; shared folders: ${computer.mounts.join(', ')}`);
 
   // The live view: dsh's web server + dsh's login in front, the gateway key behind.
   ctx.inject?.(['webServer', 'connection'], (c) => c.effect(() => {

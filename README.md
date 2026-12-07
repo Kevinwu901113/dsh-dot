@@ -187,6 +187,18 @@ dsh plugin --profile desktop add github:Kevinwu901113/dsh-dot   # 源码
 </details>
 
 <details>
+<summary><b>C 盘不够，能装到别的盘吗？</b></summary>
+
+能（0.26.7 起）。在 dot 页面的设置里填两处，重启 dsh：
+
+- **手机**：「手机·资源 → 安装位置」（`phone.home`，例如 `D:\dsh-phone`）。SDK、系统镜像和她手机的存储都放到那里；默认在 `~/.dsh/phone`。
+- **电脑**：「电脑 → 数据位置」（`computer.home`，例如 `D:\dsh-computer`）。microsandbox 的镜像和她电脑的磁盘放到那里；默认是 microsandbox 自己的 `~/.microsandbox`（或环境变量 `MSB_HOME`）。用 Docker 后端时不归它管，位置在 Docker Desktop 的设置里。
+
+已经装好的手机、电脑**不会自动搬过去**：改了以后在新位置重新下载、新建一部（装过的 App、登录要重来），旧文件夹留在原处，不要了手动删掉。和电脑共享的文件夹（默认 `~/dsh-computer/workspace`）用 `computer.mounts` 换地方。装之前插件会先看那个盘够不够，明显不够就直接说清楚停下。详见 [docs/phone.md](docs/phone.md#装到别的盘)、[docs/computer.md](docs/computer.md#装到别的盘)。
+
+</details>
+
+<details>
 <summary><b>会被封号吗？</b></summary>
 
 有可能。各平台的条款都不允许自动化操作，**请给她用小号**，QQ 也一样。

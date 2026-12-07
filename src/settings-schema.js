@@ -25,6 +25,7 @@ export const SCHEMA = [
   // phone
   e('phone', 'dataGb', '手机·资源', 'int', 'create', '存储（GB）', { min: 8, max: 256 }),
   e('phone', 'ramMb', '手机·资源', 'int', 'create', '内存（MB）', { min: 1536, max: 16384 }),
+  e('phone', 'home', '手机·资源', 'text', 'restart-dsh', '安装位置：Android SDK、系统镜像和她手机的存储放在哪个文件夹（空 = DSH 数据目录下的 phone 文件夹，通常是 ~/.dsh/phone；C 盘不够时填别的盘，如 D:\\dsh-phone）。改了不会搬走已有的手机：重启 dsh 后在新位置重新下载、新建一部（装过的 App 和登录要重来），旧文件夹留在原处，不要了可以手动删掉'),
   e('phone', 'window', '手机·显示', 'bool', 'restart-phone', '另外弹出模拟器自己的窗口（默认不弹：画面在 dot 页面和右侧面板里看）'),
   e('phone', 'gpu', '手机·显示', choice('', 'auto', 'host', 'swiftshader_indirect', 'angle_indirect'), 'restart-phone', '渲染方式（空 = Windows 软件渲染、其他自动；显卡崩溃时选 swiftshader_indirect）'),
   e('phone', 'connectivityCheck', '手机·网络', { type: 'enum-or-text', values: ['cn', 'google'] }, 'restart-phone', '联网检测地址（cn 国内 / google 系统默认 / 自填返回 204 的地址）'),
@@ -44,6 +45,7 @@ export const SCHEMA = [
   e('computer', 'memory', '电脑', 'text', 'restart-dsh', '内存上限（如 4G）'),
   e('computer', 'cpus', '电脑', 'int', 'restart-dsh', 'CPU 核数', { min: 1, max: 32 }),
   e('computer', 'rootDisk', '电脑', 'text', 'create', '磁盘（如 16G）'),
+  e('computer', 'home', '电脑', 'text', 'restart-dsh', '数据位置：microsandbox 放镜像和她电脑磁盘的文件夹（空 = microsandbox 的默认：环境变量 MSB_HOME，没有就是 ~/.microsandbox；C 盘不够时填别的盘，如 D:\\dsh-computer）。只管 microsandbox 后端，Docker 的数据在 Docker Desktop 设置的位置。改了不会搬走已有的电脑：重启 dsh 后在新位置重新下载镜像、新建电脑（装过的东西和 QQ 登录要重来），旧文件夹留在原处，不要了可以手动删掉'),
   e('computer', 'autoShare', '电脑', 'bool', 'restart-dsh', '命令在哪个文件夹跑，就把那个文件夹共享进电脑（默认关：只共享 mounts 里列的，没列就只有 ~/dsh-computer/workspace；关掉后，以前自动共享的会在下次开机时撤掉）'),
   e('computer', 'backend', '电脑', choice('auto', 'microsandbox', 'docker'), 'restart-dsh', '虚拟机后端'),
   e('computer', 'publicUrl', '电脑', 'text', 'restart-dsh', '对外的 dsh 地址'),
