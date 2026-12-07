@@ -6,7 +6,7 @@ dot 是一个**在自己手机上过日子的角色**：有自己的手机、账
 
 ## 现在在哪
 
-main 和 npm `latest` 是 0.26.6（12-01）。三处模型（拿主意 / 动手 / 说）、两本账（事情簿 / 手艺簿）、一个入口、一个出口、要他的事四档，现在的样子见 [ARCHITECTURE.md](ARCHITECTURE.md)；每一处为什么这样、量过什么，见 [DESIGN.md](DESIGN.md)。以前的「现在在哪」和 10 月的分期在 [history/ROADMAP-2026-10-11.md](history/ROADMAP-2026-10-11.md)。
+main 和 npm `latest` 是 0.26.7（12-07）。三处模型（拿主意 / 动手 / 说）、两本账（事情簿 / 手艺簿）、一个入口、一个出口、要他的事四档，现在的样子见 [ARCHITECTURE.md](ARCHITECTURE.md)；每一处为什么这样、量过什么，见 [DESIGN.md](DESIGN.md)。以前的「现在在哪」和 10 月的分期在 [history/ROADMAP-2026-10-11.md](history/ROADMAP-2026-10-11.md)。
 
 ## 接下来（11-29 定）
 
