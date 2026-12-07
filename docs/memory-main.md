@@ -29,7 +29,7 @@
 | `llm.key` | `''` | 不写就读 `llm.keyEnv` 指的环境变量 |
 | `llm.keyEnv` | `DEEPSEEK_API_KEY` | |
 | `llm.timeoutMs` | 180000 | 一次调用最多等多久 |
-| `llm.effort` | `low` | 她等着的那次调用（挑事实条）带的 `reasoning_effort`；main 里它跟她对话的档位 |
+| `llm.effort` | `none` | 她等着的那次调用（挑事实条）带的 `reasoning_effort`；不思考约 0.6 秒，`low` 实测 5 秒以上会超过等待上限 |
 | `llm.workEffort` | `high` | 后台的调用（整理、每天那次、写事实条）带的 `reasoning_effort`，同 main 的 `llm.workEffort`；两项写 `''` 就不带，按接口自己的默认（DeepSeek 是开着思考、high） |
 | `data` | `''` | 数据文件夹；空 = 她的文件夹旁边的 `memory/`（`~/dot/memory`，main 用的那个） |
 | `maxTokens` | 16384 | 一次回复的输出上限，同 main；思考的 token 也算在里面（DeepSeek 的接口最多收 393216），设成 8192 时每天那次还没写出字就被截断了 |

@@ -269,7 +269,7 @@ test('the box\'s own model: an OpenAI-compatible chat-completions call with the 
     assert.doesNotMatch(readFileSync(join(h.data, 'memory-main.log'), 'utf8'), /sk-secret/);
     assert.match(readFileSync(join(h.data, 'memory-main.log'), 'utf8'), /Bearer \*\*\*/);
   } finally { server.close(); }
-  assert.deepEqual(LLM_DEFAULTS, { url: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash', key: '', keyEnv: 'DEEPSEEK_API_KEY', timeoutMs: 180000, effort: 'low', workEffort: 'high' });
+  assert.deepEqual(LLM_DEFAULTS, { url: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash', key: '', keyEnv: 'DEEPSEEK_API_KEY', timeoutMs: 180000, effort: 'none', workEffort: 'high' });
 });
 
 test('a failing or slow model never throws out of observe, recall or moment: a failed consolidation waits for another batch and reads half as many lines; a slow pick is left out after factsWaitMs', async () => {
