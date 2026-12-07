@@ -251,7 +251,7 @@ test('the box\'s own model: an OpenAI-compatible chat-completions call with the 
     assert.ok(r.ok, JSON.stringify(r));
     assert.equal(seen[0].url, '/v1/chat/completions');
     assert.equal(seen[0].auth, `Bearer ${KEY}`);
-    assert.deepEqual([seen[0].body.model, seen[0].body.max_tokens, seen[0].body.stream, seen[0].body.messages.length, seen[0].body.messages[0].role], ['test-model', 8192, false, 1, 'user']);
+    assert.deepEqual([seen[0].body.model, seen[0].body.max_tokens, seen[0].body.stream, seen[0].body.messages.length, seen[0].body.messages[0].role], ['test-model', 16384, false, 1, 'user']);
     assert.match(seen[0].body.messages[0].content, /^你在帮她整理记忆/);
     assert.equal(h.mem.memory().open.length, 1);
     assert.deepEqual(readJsonl(join(h.data, 'calls.jsonl'))[0].usage, { in: 1200, cached: 1000, out: 80 });

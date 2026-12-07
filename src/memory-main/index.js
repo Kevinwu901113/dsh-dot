@@ -42,7 +42,7 @@ export const defaults = {
   chunkLines: 160,              // at most this many lines per consolidation call; a backlog is read in several
   minChunkLines: 10,            // after failed calls the chunk is halved, down to this
   inputChars: 40000,            // transcript characters one call reads; a larger backlog is read in chunks
-  maxTokens: 8192,              // a reply's output cap (main: 16384, its host's model; DeepSeek's chat model takes at most 8192)
+  maxTokens: 16384,             // a reply's output cap, as on main; thinking counts in it (DeepSeek's endpoint takes up to 393216): at 8192 the daily call was cut before it wrote anything
   limits: DEFAULT_LIMITS,       // limits.open is how much of 还没了的事 is shown, not how much is kept
   openKeepDaysAfterDue: 3,      // an item with a due date goes this many days after it
   openKeepDaysIdle: 14,         // an item without one goes after this many days untouched
