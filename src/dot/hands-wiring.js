@@ -14,7 +14,7 @@ import { VM_SCREENSHOT } from '../qq/qq.js';
 import { batchLaunch, createHowto, errorType, howtoTool, isRefusal, placeName } from './howto.js';
 import { HANDS_SOURCE, createHands } from './hands.js';
 import { checkInput, checkTool, settle as settleCheck, report as checkReport, hashOf } from './nightcheck.js';
-import { approvalKind, classify, classifyComputer, classifyHost, herWritable, HIM_KINDS } from './gates.js';
+import { approvalKind, classify, classifyComputer, classifyHost, herWritable, HIM_KINDS, pressesByRef } from './gates.js';
 import { REACHES } from './consent.js';
 import { letThrough } from '../computer/host-sandbox.js';
 import { KNOWN_APPS } from '../phone/apps.js';
@@ -562,7 +562,8 @@ export function createHandsWiring(dot) {
       // A tap is judged by the words under it now: a screen read more than a few seconds ago (or never: her hands
       // looked with the phone's own listing tool) is read again first.
       let seen = phone()?.lastScreen ?? null;
-      if (/click|tap|press|batch/.test(exec.name) && (!seen || Date.now() - (seen.at ?? 0) > cfg.gateScreenMs)) { try { await phone()?.screenItems?.(); seen = phone()?.lastScreen ?? null; } catch (error) { void error; seen = null; } }
+      // A press by ref always: the phone server finds the ref in the screen as read now, and so must the gate.
+      if (/click|tap|press|batch/.test(exec.name) && (!seen || Date.now() - (seen.at ?? 0) > cfg.gateScreenMs || pressesByRef(exec.name, args))) { try { await phone()?.screenItems?.(); seen = phone()?.lastScreen ?? null; } catch (error) { void error; seen = null; } }
       const stop = gateHands(classify({ tool: exec.name, input: args, screen: seen, fg }), id, 'phone');
       if (stop) return stop;
     }

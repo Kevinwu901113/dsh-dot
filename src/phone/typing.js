@@ -47,6 +47,21 @@ export function itemsFromElements(elements) {
   for (const e of Array.isArray(elements) ? elements : []) walk(e);
   return out;
 }
+/**
+ * Where each element of mobilecli's `dump ui` is, by its ref ("@e5" — what mobile_list_elements_on_screen shows and a
+ * press by ref names): { [ref]: { x, y, w, h } }, x, y its middle (where a press by ref lands). Elements with no words count too.
+ */
+export function refsFromElements(elements) {
+  const out = {};
+  const walk = (e) => {
+    if (!e || typeof e !== 'object') return;
+    const r = e.rect ?? {};
+    if (typeof e.ref === 'string' && e.ref) out[e.ref] = { x: Math.round((Number(r.x) || 0) + (Number(r.width) || 0) / 2), y: Math.round((Number(r.y) || 0) + (Number(r.height) || 0) / 2), w: Number(r.width) || 0, h: Number(r.height) || 0 };
+    for (const c of Array.isArray(e.children) ? e.children : []) walk(c);
+  };
+  for (const e of Array.isArray(elements) ? elements : []) walk(e);
+  return out;
+}
 /** The uiautomator way of reading the screen: written to a file on the phone and read back (`adb shell` has no terminal for /dev/tty). */
 const UI_DUMP = 'uiautomator dump /data/local/tmp/dot-ui.xml >/dev/null 2>&1; cat /data/local/tmp/dot-ui.xml 2>/dev/null; rm -f /data/local/tmp/dot-ui.xml';
 export async function dumpUi(shell) { try { const xml = String(await shell(UI_DUMP)); return xml.includes('<hierarchy') ? itemsFromXml(xml) : []; } catch { return []; } }

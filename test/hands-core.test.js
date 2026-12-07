@@ -1420,3 +1420,27 @@ test('12-01: her points to a group go by the report too — whom it is for, what
   assert.match(h.shown('say', long), /^没发：about 有 51 个字[\s\S]*\n（这里他交代过：\n- 有人问时间地点可以回）$/);
   h.stop();
 });
+
+test('a press by ref is judged at the element it names, in a reading made just then: the install button pressed by ref is asked about like the press at its point, a harmless one runs, a ref the screen does not have is not pressed', async () => {
+  const h = harness();
+  let reads = 0;
+  const reading = () => ({ items: [{ words: '取消', x: 300, y: 2000, w: 400, h: 120 }, { words: '安装', x: 800, y: 2000, w: 400, h: 120 }], at: Date.now(), refs: { '@e1': { x: 300, y: 2000, w: 400, h: 120 }, '@e2': { x: 800, y: 2000, w: 400, h: 120 } } });
+  h.services.dshPhone = { lastScreen: reading(), foreground: async () => 'com.android.packageinstaller/.InstallStart' };
+  h.services.dshPhone.screenItems = async () => { reads++; h.services.dshPhone.lastScreen = reading(); return h.services.dshPhone.lastScreen.items; };
+  const press = (input, tool = 'mobile_click_on_screen_at_coordinates') => h.pre('h1', `mcp__dot-phone__${tool}`, input);
+  h.emit('s1', 'turn/start', { turn: 2 }); h.emit('s1', 'user/message', { source: ownerSource(), content: [{ type: 'text', text: '装个小红书' }] });
+  await h.tools.hands.execute({ device: 'phone', do: '装小红书' }); await tick();
+  h.emit('s1', 'turn/end', { turn: 2 }); await tick(30);
+  // a ref the reading does not have: not pressed, not asked about either; they are told to look again or press by coordinates
+  const stale = await press({ ref: '@e9' });
+  assert.equal(stale.kind, 'deny');
+  assert.match(stale.reason, /^这一步没做：按 ref 点的 @e9 在现在读到的屏幕上找不到.*mobile_list_elements_on_screen 重新看一遍.*按坐标点/);
+  assert.equal(reads, 1, 'a press by ref reads the screen afresh, however new the last reading');
+  assert.equal(await press({ ref: '@e1' }), 'ran', 'a harmless element by ref');
+  // the install button by ref (with a harmless point beside it: the phone server presses the ref) is the install button
+  const r = await press({ ref: '@e2', x: 300, y: 2000 }, 'mobile_long_press_on_screen_at_coordinates');
+  assert.equal(r.kind, 'deny');
+  assert.match(r.reason, /^这一步要先问过他：装一个 App。/);
+  assert.equal(reads, 3);
+  h.stop();
+});

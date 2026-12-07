@@ -6,7 +6,7 @@
 // watched (and operated by hand) on dsh's own pages; state (apps, logins) lives in the AVD's data partition and survives dsh restarts.
 import { deny } from '../refusals.js';
 import { PHONE_SERVER, PHONE_TOOL_PREFIX, PHONE_TYPE_TOOL, PHONE_ZOOM_TOOL } from '../tool-prefixes.js';
-import { KEYBOARD, createTyping, dumpUi, itemsFromElements, screenLines } from './typing.js';
+import { KEYBOARD, createTyping, dumpUi, itemsFromElements, refsFromElements, screenLines } from './typing.js';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { spawn, execFile } from 'node:child_process';
 import { chmodSync, closeSync, readdirSync, createWriteStream, existsSync, openSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
@@ -480,11 +480,13 @@ export function apply(ctx, config = {}, deps = {}) {
     try {
       cli ||= new (createRequire(import.meta.url)('@mobilenext/mobile-mcp/lib/mobilecli.js').Mobilecli)().getPath();
       const { stdout } = await exec(cli, ['dump', 'ui', '--device', mcpDevice()], { env: env(), timeout: 15_000, maxBuffer: 32 * 1024 * 1024 });
-      const items = itemsFromElements(JSON.parse(String(stdout)).data?.elements);
-      if (items.length) { phone.lastScreen = { items, at: Date.now() }; return items; }
+      const elements = JSON.parse(String(stdout)).data?.elements;
+      const items = itemsFromElements(elements);
+      // refs: where each element a press by ref names is, from this same reading (dot/gates.js judges such a press by it)
+      if (items.length) { phone.lastScreen = { items, at: Date.now(), refs: refsFromElements(elements) }; return items; }
     } catch (err) { logger.debug?.(`dump ui: ${err.message}`); }
     const items = await dumpUi((cmd) => phone.shell(cmd));
-    phone.lastScreen = { items, at: Date.now() };
+    phone.lastScreen = { items, at: Date.now(), refs: null }; // uiautomator has no refs: a press by ref cannot be judged
     return items;
   };
   // Typing (typing.js): through the input method, installed on her phone the first time it is needed.

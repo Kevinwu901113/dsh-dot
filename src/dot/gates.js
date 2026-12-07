@@ -8,7 +8,9 @@
 // On her phone the list that is kept is of what only looks (PHONE_LOOK_TOOLS): any other tool is an action, judged
 // here — one this file has no rule for is asked about, never let through for being unknown. A press at a point is
 // judged by the words under it; when the screen cannot be read, or the app in front is not known, it is asked about
-// too. A batch is its steps, each judged the same way.
+// too. A press by `ref` (an element of mobile_list_elements_on_screen; the phone server takes it over x, y) is judged
+// at that element, found in the same reading; a ref that reading does not have is not pressed. A batch is its steps,
+// each judged the same way.
 // The lists are here and nowhere else: a word added to a list is the whole change.
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -65,12 +67,23 @@ export function wordsAt(items, x, y, reach = 120) {
 const match = (rules, text) => { for (const [re, kind] of rules) if (re.test(text)) return kind; return ''; };
 
 const POINT = /^mobile_(click_on_screen_at_coordinates|double_tap_on_screen|long_press_on_screen_at_coordinates)$/;
+/** The element a press names by ref, null for a press at x, y. mobile-mcp presses the ref whenever one is given (even ''), x, y or not. */
+const refOf = (args) => (args?.ref === undefined || args?.ref === null ? null : String(args.ref));
+/** Does this call (or a step of this batch) press by ref? Then the gate reads the screen afresh first. */
+export function pressesByRef(tool, input) {
+  const t = short(tool), args = argsOf(input);
+  if (POINT.test(t)) return refOf(args) !== null;
+  if (t !== 'mobile_batch_commands') return false;
+  return [].concat(args.steps ?? args.commands ?? []).some((st) => POINT.test(short(st?.name ?? st?.tool)) && refOf(argsOf(st?.arguments ?? st?.args ?? {})) !== null);
+}
+/** Where `ref` is in the reading the gate has (phone.lastScreen.refs), or null. "e5" is taken as "@e5". */
+const placeOf = (refs, ref) => (refs && ref ? refs[ref] ?? refs[ref.startsWith('@') ? ref.slice(1) : `@${ref}`] ?? null : null);
 const LEAVES = /^(BACK|HOME)$/i; // the buttons that only take her out of where she is
 const PAY_URL = /^(?:alipays?|alipayqr|weixin|wxp|upwrp|uppay|unionpay|mqqwallet|bitcoin|ethereum):/i;
 const SEVERITY = { forbid: 0, him: 1, refuse: 2, ask: 3 };
 
 /** One action on her phone (a tool that is not a batch). `seen`: { items, fg } as they are now; null where not known. */
-function judge(t, args, { items, fg, onScreen, moved }) {
+function judge(t, args, { items, refs, fg, onScreen, moved }) {
   if (PHONE_LOOK_TOOLS.includes(t)) return null;
   const pkg = String(args.packageName ?? args.package ?? args.appId ?? '');
   const app = String(fg ?? '').split('/')[0];
@@ -88,8 +101,12 @@ function judge(t, args, { items, fg, onScreen, moved }) {
     // What is under a press that follows another action of the same batch is not on the screen yet: it cannot be judged.
     if (moved) return { tier: 'refuse', kind: 'unseen', what: '这一批里前面的动作会让屏幕变，后面要点的地方现在还看不到：这一批只做到这一下之前，看了新的屏幕再点' };
     // The screen could not be read, or which app is in front is not known: what the press would do cannot be told.
+    // A press by ref lands on that element (its middle): judged there, exactly as a press at that point. A ref the
+    // reading does not have (the screen changed, or it was read without refs) is not pressed: what it is cannot be told.
+    const ref = refOf(args), at = ref !== null ? placeOf(refs, ref) : { x: Number(args.x), y: Number(args.y) };
+    if (!at) return { tier: 'refuse', kind: 'ref', what: `按 ref 点的 ${ref.slice(0, 20) || '（空）'} 在现在读到的屏幕上找不到（屏幕变了，或这次读不出 ref），没法判断点的是什么：先 mobile_list_elements_on_screen 重新看一遍再点，或者按坐标点` };
     if (fg === null || !items?.length) return { tier: 'ask', kind: 'blind', what: '屏幕上的字读不出来，要点的地方是什么看不清' };
-    const word = wordsAt(items, Number(args.x), Number(args.y));
+    const word = wordsAt(items, at.x, at.y);
     if (word) {
       if (FORBIDDEN_WORDS.test(word)) return { tier: 'forbid', kind: 'money', what: `点「${word}」` };
       const him = match(HIM_CLICK, word);
@@ -120,13 +137,15 @@ function judge(t, args, { items, fg, onScreen, moved }) {
  * @param {object} a
  * @param {string} a.tool   the tool's name
  * @param {any} a.input     its arguments
- * @param {{ items: object[], at: number } | null} [a.screen]  what the screen showed last (phone.lastScreen); null or read too long ago: not known
+ * @param {{ items: object[], at: number, refs?: object | null } | null} [a.screen]  what the screen showed last (phone.lastScreen; refs: where each
+ *   element of that reading is, by ref); null or read too long ago: not known
  * @param {string | null} [a.fg]   the app in front (package/activity); null: could not be told
  */
 export function classify({ tool, input, screen, fg = '', now = Date.now() }) {
   const t = short(tool), args = argsOf(input);
   const items = screen && now - (screen.at ?? 0) <= STALE_MS ? screen.items ?? [] : null;
-  const seen = { items, fg, onScreen: (items ?? []).map((it) => it.words ?? '').join(' '), moved: false };
+  const refs = items ? screen.refs ?? null : null; // from the same reading as the items, or none
+  const seen = { items, refs, fg, onScreen: (items ?? []).map((it) => it.words ?? '').join(' '), moved: false };
   if (t !== 'mobile_batch_commands') return judge(t, args, seen);
   // A batch is its steps, in order: each is judged as if called alone. The worst of them is the batch's.
   let worst = null;

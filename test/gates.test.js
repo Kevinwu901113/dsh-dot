@@ -1,7 +1,8 @@
 // dsh-dot/gates + consent: what of hers needs him, decided by code from the screen and the action; his yes in words.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classify, classifyComputer, classifyHost, hostLooks, plainCommands, approvalKind, wordsAt, KINDS, HIM_KINDS } from '../src/dot/gates.js';
+import { classify, classifyComputer, classifyHost, hostLooks, plainCommands, approvalKind, wordsAt, pressesByRef, KINDS, HIM_KINDS } from '../src/dot/gates.js';
+import { itemsFromElements, refsFromElements } from '../src/phone/typing.js';
 import { createConsent } from '../src/dot/consent.js';
 import { mkdirSync, mkdtempSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -217,4 +218,55 @@ test('host: on the machine dsh runs on only looking is theirs; what changes, con
   assert.equal(consent.allows({ kind: 'host', subject: '', thing: 't1' }), true);
   assert.equal(consent.allows({ kind: 'host', subject: '', thing: 't1' }), true);
   assert.equal(consent.allows({ kind: 'host', subject: '', thing: 't2' }), false);
+});
+
+test('gates: a press by ref is judged at the element the ref names, in the same reading; a ref that reading does not have is not pressed', () => {
+  const P = 'mcp__dot-phone__';
+  // what mobilecli's dump ui gives (mobile_list_elements_on_screen shows the same refs): the words may sit on a child
+  const elements = [{ ref: '@e1', type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 1080, height: 2400 }, children: [
+    { ref: '@e2', type: 'android.widget.Button', text: '确认支付', rect: { x: 100, y: 900, width: 800, height: 200 } },
+    { ref: '@e3', type: 'android.widget.Button', text: '转账', rect: { x: 100, y: 300, width: 200, height: 200 } },
+    { ref: '@e4', type: 'android.widget.LinearLayout', rect: { x: 100, y: 1400, width: 800, height: 200 }, children: [{ ref: '@e5', type: 'android.widget.TextView', text: '同意并继续', rect: { x: 300, y: 1450, width: 400, height: 100 } }] },
+    { ref: '@e6', type: 'android.widget.TextView', text: '点赞', rect: { x: 100, y: 1800, width: 200, height: 100 } },
+  ] }];
+  const screen = { items: itemsFromElements(elements), refs: refsFromElements(elements), at: NOW };
+  assert.deepEqual(screen.refs['@e4'], { x: 500, y: 1500, w: 800, h: 200 }, 'an element with no words of its own has a place too');
+  const byRef = (tool, ref, extra = {}, s = screen) => classify({ tool: P + tool, input: { ref, ...extra }, screen: s, now: NOW });
+  const atPoint = (tool, x, y) => classify({ tool: P + tool, input: { x, y }, screen, now: NOW });
+  for (const tool of ['mobile_click_on_screen_at_coordinates', 'mobile_double_tap_on_screen', 'mobile_long_press_on_screen_at_coordinates']) {
+    // exactly the press at the element's middle
+    assert.deepEqual(byRef(tool, '@e2'), atPoint(tool, 500, 1000), tool);
+    assert.equal(byRef(tool, '@e2').tier, 'him', tool);
+    assert.deepEqual(byRef(tool, '@e3'), atPoint(tool, 200, 400));
+    assert.equal(byRef(tool, '@e3').tier, 'forbid');
+    assert.equal(byRef(tool, '@e4').kind, 'terms', 'a container is pressed where its words are');
+    assert.equal(byRef(tool, '@e6'), null, 'a harmless element by ref is hers');
+    // the phone server presses the ref when x, y come along too: so does the gate judge it
+    assert.equal(byRef(tool, '@e2', { x: 200, y: 1850 }).tier, 'him');
+    assert.equal(byRef(tool, 'e2').tier, 'him', '"e2" is @e2');
+  }
+  // the installer: the same as the coordinate press on its button
+  const installer = { items: [{ words: '安装', x: 800, y: 2000, w: 400, h: 120 }], refs: { '@e7': { x: 800, y: 2000, w: 400, h: 120 } }, at: NOW };
+  const fg = 'com.android.packageinstaller/.InstallStart';
+  assert.deepEqual(classify({ tool: P + 'mobile_click_on_screen_at_coordinates', input: { ref: '@e7' }, screen: installer, fg, now: NOW }), classify({ tool: P + 'mobile_click_on_screen_at_coordinates', input: { x: 800, y: 2000 }, screen: installer, fg, now: NOW }));
+  assert.equal(classify({ tool: P + 'mobile_click_on_screen_at_coordinates', input: { ref: '@e7' }, screen: installer, fg, now: NOW }).kind, 'install');
+  // a ref that cannot be found: refused, with what to do instead — never let through unjudged
+  const refused = byRef('mobile_click_on_screen_at_coordinates', '@e99');
+  assert.equal(refused.tier, 'refuse'); assert.equal(refused.kind, 'ref');
+  assert.match(refused.what, /@e99 在现在读到的屏幕上找不到.*mobile_list_elements_on_screen 重新看一遍再点，或者按坐标点/);
+  assert.equal(byRef('mobile_click_on_screen_at_coordinates', '@e2', {}, { items: screen.items, at: NOW }).kind, 'ref', 'a reading without refs (uiautomator)');
+  assert.equal(byRef('mobile_click_on_screen_at_coordinates', '@e2', {}, { ...screen, at: NOW - 120_000 }).kind, 'ref', 'a reading too old');
+  assert.equal(classify({ tool: P + 'mobile_click_on_screen_at_coordinates', input: { ref: '@e2' }, now: NOW }).kind, 'ref', 'no reading at all');
+  assert.equal(byRef('mobile_click_on_screen_at_coordinates', '').kind, 'ref', 'an empty ref is still a ref');
+  assert.equal(classify({ tool: P + 'mobile_click_on_screen_at_coordinates', input: { ref: '@e6' }, screen, fg: null, now: NOW }).kind, 'blind', 'found, but the app in front is not known: as for a press at its point');
+  // a batch: each step the same
+  const batch = (steps) => classify({ tool: P + 'mobile_batch_commands', input: { steps }, screen, now: NOW });
+  assert.equal(batch([{ name: 'mobile_click_on_screen_at_coordinates', arguments: { ref: '@e2' } }]).tier, 'him');
+  assert.equal(batch([{ name: 'mobile_click_on_screen_at_coordinates', arguments: { ref: '@e99' } }]).kind, 'ref');
+  assert.equal(batch([{ name: 'mobile_list_elements_on_screen', arguments: {} }, { name: 'mobile_double_tap_on_screen', arguments: { ref: '@e6' } }]), null);
+  // which calls make the gate read the screen afresh
+  assert.equal(pressesByRef(P + 'mobile_click_on_screen_at_coordinates', { ref: '@e2' }), true);
+  assert.equal(pressesByRef(P + 'mobile_click_on_screen_at_coordinates', { x: 1, y: 2 }), false);
+  assert.equal(pressesByRef(P + 'mobile_batch_commands', { steps: [{ name: 'mobile_long_press_on_screen_at_coordinates', arguments: { ref: '@e1' } }] }), true);
+  assert.equal(pressesByRef(P + 'mobile_swipe_on_screen', { ref: '@e1' }), false);
 });
