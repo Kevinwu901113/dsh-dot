@@ -223,7 +223,7 @@ test('without a key: the box says plainly what is off, makes no call and never r
     // the key from the environment variable dot.memory.llm.keyEnv names: on
     process.env.MY_KEY_FOR_TEST = 'sk-test-env';
     const k = box({ llm: false, config: { llm: { keyEnv: 'MY_KEY_FOR_TEST' } } });
-    assert.match(k.mem.status(), /模型：deepseek-chat @ api\.deepseek\.com/);
+    assert.match(k.mem.status(), /模型：deepseek-flash @ api\.deepseek\.com/);
     delete process.env.MY_KEY_FOR_TEST;
   } finally { globalThis.fetch = realFetch; if (saved) process.env.DEEPSEEK_API_KEY = saved; }
 });
@@ -269,7 +269,7 @@ test('the box\'s own model: an OpenAI-compatible chat-completions call with the 
     assert.doesNotMatch(readFileSync(join(h.data, 'memory-main.log'), 'utf8'), /sk-secret/);
     assert.match(readFileSync(join(h.data, 'memory-main.log'), 'utf8'), /Bearer \*\*\*/);
   } finally { server.close(); }
-  assert.deepEqual(LLM_DEFAULTS, { url: 'https://api.deepseek.com/chat/completions', model: 'deepseek-chat', key: '', keyEnv: 'DEEPSEEK_API_KEY', timeoutMs: 180000 });
+  assert.deepEqual(LLM_DEFAULTS, { url: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash', key: '', keyEnv: 'DEEPSEEK_API_KEY', timeoutMs: 180000 });
 });
 
 test('a failing or slow model never throws out of observe, recall or moment: a failed consolidation waits for another batch and reads half as many lines; a slow pick is left out after factsWaitMs', async () => {

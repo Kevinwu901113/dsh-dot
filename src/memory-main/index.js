@@ -32,7 +32,7 @@ import { configureTexts, dayMark, head, lastMidnight, nameText, oneLine, prompt,
 
 export const MEMORY_DIR = 'memory';
 /** The model the box calls when dot.memory.llm names none: DeepSeek's public API, its chat model. */
-export const LLM_DEFAULTS = Object.freeze({ url: 'https://api.deepseek.com/chat/completions', model: 'deepseek-chat', key: '', keyEnv: 'DEEPSEEK_API_KEY', timeoutMs: 180000 });
+export const LLM_DEFAULTS = Object.freeze({ url: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash', key: '', keyEnv: 'DEEPSEEK_API_KEY', timeoutMs: 180000 });
 
 /** dot.memory's settings this box reads (the rest of dot.memory — box, limit — is not its). Main's names and defaults. */
 export const defaults = {

@@ -25,7 +25,7 @@
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `llm.url` | `https://api.deepseek.com/chat/completions` | OpenAI 兼容的 chat-completions 地址，盒子自己用 `fetch` 调 |
-| `llm.model` | `deepseek-chat` | |
+| `llm.model` | `deepseek-flash` | DeepSeek 开放平台现在的模型名（deepseek-chat 已在 2026-07 停用） |
 | `llm.key` | `''` | 不写就读 `llm.keyEnv` 指的环境变量 |
 | `llm.keyEnv` | `DEEPSEEK_API_KEY` | |
 | `llm.timeoutMs` | 180000 | 一次调用最多等多久 |
