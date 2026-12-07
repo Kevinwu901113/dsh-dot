@@ -98,7 +98,8 @@ export const defaults = {
   home: '',             // default ~/dot; her folder is <home>/her
   // The reasoning effort her conversation thinks at ('' or false = whatever dsh's model selector says), set on the
   // session before anything is sent in; an effort the model does not offer is not sent.
-  herEffort: 'low',
+  herEffort: 'low',         // how hard her conversation thinks ('' = the model selector's)
+  handEffort: 'none',       // how hard a hand thinks before each step: none — a tap or a look needs no essay ('' = as her conversation)
   // A model outside she can ask (ask.js): { command: [...args, with "{question}" where the text goes], name, timeoutSec,
   // perDay }. Run on this machine, no shell, in an empty temp folder. null (no command): there is no ask tool.
   ask: null,
@@ -193,17 +194,17 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     const found = await ctx.get('sessionController')?.resolveAgent?.(id);
     return found && !('error' in found) ? (ctx.get('agents')?.get?.(id) ?? found.agent) : null;
   }
-  // Her conversation thinks at dot.herEffort, set on the session before anything is sent in.
+  // Her conversation thinks at dot.herEffort, set on the session before anything is sent in; a hand at dot.handEffort.
   const thought = new WeakSet();
-  async function thinkAt(agent) {
-    if (!cfg.herEffort || thought.has(agent)) return;
+  async function thinkAt(agent, want = cfg.herEffort) {
+    if (!want || thought.has(agent)) return;
     thought.add(agent);
     try {
       const m = agent.model;
       if (typeof m?.select !== 'function') return;
       const cur = (typeof m.current === 'function' ? m.current() : null) ?? ctx.get('agentDefaultModel')?.currentSelection?.();
       if (!cur?.provider || !cur?.model) return;
-      const { effort } = await effortFor(ctx, cur, cfg.herEffort);
+      const { effort } = await effortFor(ctx, cur, want);
       if (effort && effort !== cur.reasoningEffort) m.select({ provider: cur.provider, model: cur.model, reasoningEffort: effort });
     } catch (err) { logger.warn(`trunk: reasoning effort not set: ${err.message}`); }
   }
@@ -382,6 +383,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       try { agent.ctx?.systemPrompt?.section?.({ name: 'dot-trunk:hand', order: 5, interpolate: false, text: () => systemFrom(ordered([handNote(), ...(box('blocks', 'hand') ?? [])])) }); } catch { /* the hand goes without */ }
       unsayFolder(agent, h.cwd);
       box('moment', 'hand', { id: agent.id, live: true }); // her memory: a hand came
+      void thinkAt(agent, cfg.handEffort);
       audit('trunk-hand-started', { session: agent.id });
     } else if (hers(agent)) setup(agent, making > 0 ? 'start' : 'resume');
   });

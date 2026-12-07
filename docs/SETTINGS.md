@@ -156,6 +156,7 @@ setx DSH_DOT_COMPUTER off
 | `enabled` | `true` | `false` 关掉 |
 | `home` | `~/dot` | 她的家：人设卡 `persona.md`、她的文件夹 `her/`、提示词覆盖 `prompts/` |
 | `herEffort` | `"low"` | 她的会话的思考强度（在开始往会话里送东西之前设在会话上）；`''` 或 `false` = 跟随 dsh 的模型选择器。模型不支持的强度不发 |
+| `handEffort` | `"none"` | 手每一步之前的思考强度：默认不思考（点一下、看一眼不需要先写一段）；`''` = 跟她的会话一样。手做不好事情时改成 `"low"`。 |
 | `ask` | `null` | 她能去问的一个外面的模型：`{ command, name, timeoutSec, perDay }`，见下「问外面的模型」。不设（或没有 `command`）就没有 `ask` 工具 |
 | `chance` | `null` | 安静一阵后偶尔往她的会话里送一条「现在可以找他」的系统消息，见下「主动机会」 |
 | `memory` | `null` | `{ "limit": 3600 }`，她的记忆文件（`~/dot/her/记忆.md`）的上限，按字数（一个汉字、一个字母、一个换行都算一个）。系统提示里她那一块的第一行写着用了多少（`# 你的记忆 [55% — 1,973/3,600 字]`）；她用 `write` / `edit` 写这个文件、写完会超过上限时被拒，结果里说现在多少、上限多少、写完会是多少。文件已经超过上限时（比如把上限改小了），让它变短的写入不拦。不截断。`box`：换用的记忆盒子（一个导出 `createMemory` 的模块，绝对路径或相对 `home`，见 [MEMORY-PROTOCOL.md](MEMORY-PROTOCOL.md)）。改了要重启 dsh |

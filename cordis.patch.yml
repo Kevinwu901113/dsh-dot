@@ -76,8 +76,14 @@
               compaction: true
               toolResultPruner: true
             config:
+              # Her conversation is carried whole on every step, so its length is what each step costs. The host's own
+              # default lets it grow to about 0.7M tokens before folding the old part into a summary; here it folds at
+              # about a tenth of the window (~100k) and keeps the last 24k word for word. What she must keep is in her memory.
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
+                config:
+                  thresholdRatio: 0.1
+                  retainTokens: 24000
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner
