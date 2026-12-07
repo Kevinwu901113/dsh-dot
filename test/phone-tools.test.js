@@ -29,7 +29,7 @@ function fake({ screens = { chat: CHAT }, at = 'chat', app = { pkg: 'com.tencent
     apps: async () => apps,
     tap: async (x, y) => move('tap', x, y), doubleTap: async (x, y) => move('doubleTap', x, y), longPress: async (x, y, ms) => move('longPress', x, y, ms),
     swipe: async (...p) => move('swipe', ...p), drag: async (...p) => move('drag', ...p), key: async (k) => move('key', k),
-    gesture: async (g) => { move('gesture', g); return 3400; },
+    gesture: async ({ beforeUp, ...g }) => { calls.push(['gesture', g]); if (state.during) { const back = state.at; state.at = state.during; await beforeUp?.(); state.at = back; } else await beforeUp?.(); const to = on.gesture; if (to) state.at = to; return 3400; },
     launch: async (pkg) => move('launch', pkg), stop: async (pkg) => move('stop', pkg), openLink: async (url) => move('openLink', url),
     type: async (text, opts) => { calls.push(['type', text, opts]); if (opts.clear) state.field = ''; if (!state.deaf) state.field += text; if (opts.submit) move('enter'); return state.deaf ? { typed: [...text].length, verified: false, field: state.field } : { typed: [...text].length, verified: true, field: state.field, ...(opts.submit ? { submitted: true } : {}) }; },
     picture: async () => ({ data: Buffer.from('jpeg'), mediaType: 'image/jpeg' }),
@@ -256,4 +256,17 @@ test('phone tools: seven, each with a short Chinese description and its own para
     assert.ok(!('device' in d.parameters.properties));
     assert.doesNotMatch(d.description, /\{\w+\}/, `${d.name}: every placeholder filled`);
   }
+});
+
+test('phone tools: what shows only while the finger is down is said (read before the release); a point in a wide area is said as in it, not as on the thing at its centre', async () => {
+  const T = 'android.widget.TextView';
+  const home = [{ words: 'QQ', x: 170, y: 296, w: 160, h: 200, type: T }, { words: '主屏幕', x: 540, y: 1233, w: 1080, h: 2266, type: T }];
+  const lifted = [...home, { words: '移除', x: 300, y: 150, w: 200, h: 90, type: T }, { words: '卸载', x: 780, y: 150, w: 200, h: 90, type: T }];
+  const f = fake({ screens: { home, lifted, after: home }, at: 'home', app: { pkg: 'launcher', name: '桌面' } });
+  await f.run('phone_look', {});
+  f.state.during = 'lifted';
+  const first = (await f.run('phone_swipe', { on: 1, to: [170, 700], hold: 1 })).text.split('\n')[0];
+  assert.equal(first, '桌面（launcher） 手指按着没松的时候，屏幕上多出了：「移除」、「卸载」。 在 [1] 字「QQ」(170,296) 按下，按住 1 秒，手指没抬拖到 (170,700)，在字「主屏幕」这一大块里的空处，松开。整个过程 3.4 秒。');
+  // a point beside a small element is still on it
+  assert.match((await f.run('phone_swipe', { on: [180, 300], to: [170, 700] })).text.split('\n')[0], /^桌面（launcher） 从 \(180,300\)，那里是 \[1\] 字「QQ」\(170,296\) 拖到 \(170,700\)，在字「主屏幕」这一大块里的空处$/);
 });

@@ -904,7 +904,7 @@ export function apply(ctx, config = {}, deps = {}) {
     // One touch from the press to the release, as plain motion events (adb `input motionevent`, one shell script so the
     // finger is down throughout): down at the first point, straight to each next point in equal steps, up at the last.
     // The times are lower bounds — each event costs the phone a moment — so what it took is measured and returned.
-    gesture: async ({ points, holdMs = 0, moveMs = 0, stayMs = 0 }) => {
+    gesture: async ({ points, holdMs = 0, moveMs = 0, stayMs = 0, beforeUp }) => {
       const pts = points.map((p) => [Math.round(p.x), Math.round(p.y)]), STEPS = 6, legs = pts.length - 1;
       const nap = (ms) => (ms > 0 ? `sleep ${(ms / 1000).toFixed(2)}; ` : '');
       let script = `input motionevent DOWN ${pts[0][0]} ${pts[0][1]}; ${nap(holdMs)}`;
@@ -913,9 +913,12 @@ export function apply(ctx, config = {}, deps = {}) {
         for (let k = 1; k <= STEPS; k++) script += `input motionevent MOVE ${Math.round(x1 + (x2 - x1) * k / STEPS)} ${Math.round(y1 + (y2 - y1) * k / STEPS)}; ${nap(moveMs / (legs * STEPS))}`;
       }
       const [xe, ye] = pts.at(-1);
-      script += `${nap(stayMs)}input motionevent UP ${xe} ${ye}`;
+      script += nap(stayMs);
       const began = Date.now();
-      await phone.adbExec(['shell', script], { timeout: 30_000 + holdMs + moveMs + stayMs });
+      // The release is its own command, so the caller can look at the screen while the finger is still down; it is
+      // sent whatever happened before it — a finger left down would hold every touch after it.
+      try { await phone.adbExec(['shell', `${script}true`], { timeout: 30_000 + holdMs + moveMs + stayMs }); if (beforeUp) await beforeUp(); }
+      finally { await phone.adbExec(['shell', `input motionevent UP ${xe} ${ye}`]); }
       return Date.now() - began;
     },
     key: (name) => mcli(['io', 'button', name]),

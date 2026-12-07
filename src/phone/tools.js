@@ -13,7 +13,7 @@
 //   ready() → '' | why not          read() → { items (typing.js shape), app: { pkg, name? } | null }
 //   size() → { width, height }      apps() → [{ pkg, name }]
 //   tap(x, y) · doubleTap(x, y) · longPress(x, y, ms) · swipe(x1, y1, x2, y2) · drag(x1, y1, x2, y2) · key(BACK | HOME |
-//   ENTER | BACKSPACE | APP_SWITCH) · gesture({ points, holdMs, moveMs, stayMs }) → ms it took (one touch, down at the
+//   ENTER | BACKSPACE | APP_SWITCH) · gesture({ points, holdMs, moveMs, stayMs, beforeUp }) → ms it took (one touch, down at the
 //   first point, through the rest, up at the last) · launch(pkg) · stop(pkg) · openLink(url) · type(text, { clear, submit }) (typing.js)
 //   picture() → { data, mediaType }  (the whole screen, made small)   zoom({ x, y, w, h }) → { data, mediaType, scale }
 import { head } from '../cut.js';
@@ -159,7 +159,10 @@ export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => s
   const failOn = (r, t) => fail(r, t.why, t.vars);
 
   /** An element on the screen as she reads it, or a point. */
-  const label = (t) => (t.item ? itemLine(t.item) : t.under ? said('point.on', { x: t.x, y: t.y, what: itemLine(t.under) }) : said('point', { x: t.x, y: t.y }));
+  // A point is "on" an element when it is on or beside it; inside something that spans a large part of the screen
+  // (a page, a list) it is in that area, which is said as that and not as the thing at its far-off centre.
+  const wide = (t) => t.under.w * t.under.h > 500 * 500 && Math.hypot(t.under.x - t.x, t.under.y - t.y) > 120;
+  const label = (t) => (t.item ? itemLine(t.item) : t.under ? said(wide(t) ? 'point.in' : 'point.on', { x: t.x, y: t.y, what: wide(t) ? `${kindOf(t.under)}「${head(t.under.words, 20)}」` : itemLine(t.under) }) : said('point', { x: t.x, y: t.y }));
   /**
    * What `target` names in the read `r`: { x, y, item?, under? } or { why, vars } (a line of phone.said). A number is the element of
    * that number on the screen last given, found again in `r` by its words, its kind and where it was; a text is the
@@ -274,8 +277,12 @@ export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => s
           return done(await settled(), said('dragged', { from: label(from), to: label(to) }), before);
         }
         if (typeof backend.gesture !== 'function') return fail(r, 'gesture.none');
-        const took = await backend.gesture({ points: [from, ...via, to].map((p) => ({ x: p.x, y: p.y })), holdMs: hold * 1000, moveMs: move * 1000, stayMs: stay * 1000 });
-        const line = said('gestured', { from: label(from), to: label(to), hold: hold ? said('gesture.hold', { s: hold }) : '', via: via.length ? said('gesture.via', { n: via.length }) : '', stay: stay ? said('gesture.stay', { s: stay }) : '', took: (Number(took) / 1000).toFixed(1) });
+        // With the finger still down at the end, the screen is read once: what showed up while dragging (a place to
+        // drop on, a bin, a highlight's words) is gone after the release, and she would never learn it was there.
+        let held = null;
+        const took = await backend.gesture({ points: [from, ...via, to].map((p) => ({ x: p.x, y: p.y })), holdMs: hold * 1000, moveMs: move * 1000, stayMs: stay * 1000, beforeUp: async () => { try { held = await read(0); } catch { /* not read: nothing is said of it */ } } });
+        const was = new Set((r.view?.all ?? []).map((i) => i.words)), came = [...new Set((held?.view?.all ?? []).map((i) => i.words).filter((w) => w && !was.has(w)))].slice(0, 8);
+        const line = (came.length ? `${said('gesture.during', { list: came.map((w) => `「${head(w, 20)}」`).join('、') })} ` : '') + said('gestured', { from: label(from), to: label(to), hold: hold ? said('gesture.hold', { s: hold }) : '', via: via.length ? said('gesture.via', { n: via.length }) : '', stay: stay ? said('gesture.stay', { s: stay }) : '', took: (Number(took) / 1000).toFixed(1) });
         return done(await settled(), line, before);
       }
       const dir = String(a.direction ?? '');
