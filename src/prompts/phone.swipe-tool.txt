@@ -1,1 +1,1 @@
-翻屏幕，或拖动。direction 写你想看的内容在哪边：看下面的写 down，看上面的写 up，左右同理。distance：short、half（默认）、long。on：在哪个东西上翻（号、字或 [x,y]），不填就在屏幕中间。until：一直翻到屏幕上出现这几个字，最多 {until} 次，翻到头会停。拖动（滑块、挪东西）：on 填起点，to 填终点。
+翻屏幕，或拖动。direction 写想看的内容在哪边，distance：short、half（默认）、long。on：在哪个东西上翻（号、字或 [x,y]），不填在屏幕中间。until：翻到出现这几个字，最多 {until} 次。拖动（进度条、挪图标、排序）：on 起点，to 终点，一次划完就抬手。按住不放的：hold 先按住几秒（最多 {hold}）；via 中途经过的点；seconds 拖多久（最多 {move}，结果说实际几秒）；stay 到终点停几秒再松。每调一次都是完整的按下到抬起。

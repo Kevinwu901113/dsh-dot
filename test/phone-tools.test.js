@@ -29,6 +29,7 @@ function fake({ screens = { chat: CHAT }, at = 'chat', app = { pkg: 'com.tencent
     apps: async () => apps,
     tap: async (x, y) => move('tap', x, y), doubleTap: async (x, y) => move('doubleTap', x, y), longPress: async (x, y, ms) => move('longPress', x, y, ms),
     swipe: async (...p) => move('swipe', ...p), drag: async (...p) => move('drag', ...p), key: async (k) => move('key', k),
+    gesture: async (g) => { move('gesture', g); return 3400; },
     launch: async (pkg) => move('launch', pkg), stop: async (pkg) => move('stop', pkg), openLink: async (url) => move('openLink', url),
     type: async (text, opts) => { calls.push(['type', text, opts]); if (opts.clear) state.field = ''; if (!state.deaf) state.field += text; if (opts.submit) move('enter'); return state.deaf ? { typed: [...text].length, verified: false, field: state.field } : { typed: [...text].length, verified: true, field: state.field, ...(opts.submit ? { submitted: true } : {}) }; },
     picture: async () => ({ data: Buffer.from('jpeg'), mediaType: 'image/jpeg' }),
@@ -147,6 +148,11 @@ test('phone tools: swipe goes by the content (down: what is below — the finger
   assert.equal(lines(await d.run('phone_swipe', { on: 3, to: [300, 1500] }))[0], '微信（com.tencent.mm） 从 [3] 字「在吗」(300,600) 拖到 (300,1500)');
   assert.deepEqual(d.calls.at(-1), ['drag', 300, 600, 300, 1500]);
   assert.match(lines(await d.run('phone_swipe', { to: 3 }))[0], /拖动要用 on/);
+  // held, through a point, timed, staying before the release: one touch from the press to the release, and what it took is said
+  const g = lines(await d.run('phone_swipe', { on: 3, to: [300, 1500], hold: true, via: [[500, 900]], seconds: 2, stay: 99 }))[0];
+  assert.equal(g, '微信（com.tencent.mm） 在 [3] 字「在吗」(300,600) 按下，按住 1 秒，手指没抬，经过 1 个点拖到 (300,1500)，停了 10 秒，松开。整个过程 3.4 秒。');
+  assert.deepEqual(d.calls.at(-1), ['gesture', { points: [{ x: 300, y: 600 }, { x: 500, y: 900 }, { x: 300, y: 1500 }], holdMs: 1000, moveMs: 2000, stayMs: 10000 }]);
+  assert.match(lines(await d.run('phone_swipe', { on: 3, to: [300, 1500], via: ['没有这个'] }))[0], /没做/);
 });
 
 test('phone tools: keys; opening an app by name (or package, or a known label), fresh stops it first; a name not found lists the installed apps; a link', async () => {

@@ -13,13 +13,14 @@
 //   ready() → '' | why not          read() → { items (typing.js shape), app: { pkg, name? } | null }
 //   size() → { width, height }      apps() → [{ pkg, name }]
 //   tap(x, y) · doubleTap(x, y) · longPress(x, y, ms) · swipe(x1, y1, x2, y2) · drag(x1, y1, x2, y2) · key(BACK | HOME |
-//   ENTER | BACKSPACE | APP_SWITCH) · launch(pkg) · stop(pkg) · openLink(url) · type(text, { clear, submit }) (typing.js)
+//   ENTER | BACKSPACE | APP_SWITCH) · gesture({ points, holdMs, moveMs, stayMs }) → ms it took (one touch, down at the
+//   first point, through the rest, up at the last) · launch(pkg) · stop(pkg) · openLink(url) · type(text, { clear, submit }) (typing.js)
 //   picture() → { data, mediaType }  (the whole screen, made small)   zoom({ x, y, w, h }) → { data, mediaType, scale }
 import { head } from '../cut.js';
 import { fill, prompt, table } from '../prompts.js';
 import { KNOWN_APPS } from './apps.js';
 
-export const LINES_MAX = 60, UNTIL_MAX = 8, WAIT_MAX_S = 60, HOLD_MAX_S = 10;
+export const LINES_MAX = 60, UNTIL_MAX = 8, WAIT_MAX_S = 60, HOLD_MAX_S = 10, MOVE_MAX_S = 20;
 const TOP = 100; // the status bar (signal, battery, clock) is not what she is looking at
 const FIELD = /EditText|TextField|TextInput|SearchView|AutoComplete/i;
 const KINDS = [['input', FIELD], ['switch', /Switch|Toggle/i], ['check', /CheckBox/i], ['radio', /RadioButton/i], ['button', /Button/i], ['image', /Image/i], ['tab', /Tab/i], ['web', /WebView/i]];
@@ -262,8 +263,20 @@ export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => s
         if (!from) return fail(r, 'drag.from');
         const to = resolve(a.to, r);
         if (to.why) return failOn(r, to);
-        await backend.drag(from.x, from.y, to.x, to.y);
-        return done(await settled(), said('dragged', { from: label(from), to: label(to) }), before);
+        // A plain drag is the backend's own. With a hold before moving, points on the way, a time for the move or a
+        // stay before lifting, it is one touch that stays down from the press to the release (backend.gesture).
+        const via = [];
+        for (const v of [].concat(a.via ?? [])) { const p = resolve(v, r); if (p.why) return failOn(r, p); via.push(p); }
+        const sec = (v, max) => Math.min(Math.max(Number(v) || 0, 0), max);
+        const hold = sec(a.hold === true ? 1 : a.hold, HOLD_MAX_S), move = sec(a.seconds, MOVE_MAX_S), stay = sec(a.stay, HOLD_MAX_S);
+        if (!via.length && !hold && !move && !stay) {
+          await backend.drag(from.x, from.y, to.x, to.y);
+          return done(await settled(), said('dragged', { from: label(from), to: label(to) }), before);
+        }
+        if (typeof backend.gesture !== 'function') return fail(r, 'gesture.none');
+        const took = await backend.gesture({ points: [from, ...via, to].map((p) => ({ x: p.x, y: p.y })), holdMs: hold * 1000, moveMs: move * 1000, stayMs: stay * 1000 });
+        const line = said('gestured', { from: label(from), to: label(to), hold: hold ? said('gesture.hold', { s: hold }) : '', via: via.length ? said('gesture.via', { n: via.length }) : '', stay: stay ? said('gesture.stay', { s: stay }) : '', took: (Number(took) / 1000).toFixed(1) });
+        return done(await settled(), line, before);
       }
       const dir = String(a.direction ?? '');
       if (!DIRECTIONS.includes(dir)) return fail(r, 'bad.direction');
@@ -374,9 +387,9 @@ export function toolDefs() {
     ['phone_look', 'phone.look-tool', obj({ image: { type: 'boolean' }, zoom: target })],
     ['phone_tap', 'phone.tap-tool', obj({ target, hold: { anyOf: [{ type: 'number' }, { type: 'boolean' }] }, twice: { type: 'boolean' } }, ['target'])],
     ['phone_type', 'phone.type-tool', obj({ text: { type: 'string' }, into: target, append: { type: 'boolean' }, enter: { type: 'boolean' } }, ['text'])],
-    ['phone_swipe', 'phone.swipe-tool', obj({ direction: { type: 'string', enum: DIRECTIONS }, distance: { type: 'string', enum: Object.keys(DISTANCE) }, on: target, until: { type: 'string' }, to: target })],
+    ['phone_swipe', 'phone.swipe-tool', obj({ direction: { type: 'string', enum: DIRECTIONS }, distance: { type: 'string', enum: Object.keys(DISTANCE) }, on: target, until: { type: 'string' }, to: target, via: { type: 'array', items: target }, hold: { type: ['number', 'boolean'] }, seconds: { type: 'number' }, stay: { type: 'number' } })],
     ['phone_key', 'phone.key-tool', obj({ key: { type: 'string', enum: Object.keys(KEYS) } }, ['key'])],
     ['phone_open', 'phone.open-tool', obj({ app: { type: 'string' }, link: { type: 'string' }, fresh: { type: 'boolean' } })],
     ['phone_wait', 'phone.wait-tool', obj({ appear: { type: 'string' }, gone: { type: 'string' }, seconds: { type: 'number', minimum: 1, maximum: WAIT_MAX_S } })],
-  ].map(([name, id, parameters]) => ({ name, parameters, description: prompt(id, { lines: LINES_MAX, until: UNTIL_MAX, max: WAIT_MAX_S, hold: HOLD_MAX_S }) }));
+  ].map(([name, id, parameters]) => ({ name, parameters, description: prompt(id, { lines: LINES_MAX, until: UNTIL_MAX, max: WAIT_MAX_S, hold: HOLD_MAX_S, move: MOVE_MAX_S }) }));
 }

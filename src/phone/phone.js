@@ -901,6 +901,23 @@ export function apply(ctx, config = {}, deps = {}) {
     longPress: (x, y, ms) => mcli(['io', 'longpress', `${x},${y}`, '--duration', String(Math.round(ms))]),
     swipe: (x1, y1, x2, y2) => mcli(['io', 'swipe', `${x1},${y1},${x2},${y2}`]),
     drag: (x1, y1, x2, y2) => mcli(['io', 'drag', `${x1},${y1},${x2},${y2}`]),
+    // One touch from the press to the release, as plain motion events (adb `input motionevent`, one shell script so the
+    // finger is down throughout): down at the first point, straight to each next point in equal steps, up at the last.
+    // The times are lower bounds — each event costs the phone a moment — so what it took is measured and returned.
+    gesture: async ({ points, holdMs = 0, moveMs = 0, stayMs = 0 }) => {
+      const pts = points.map((p) => [Math.round(p.x), Math.round(p.y)]), STEPS = 6, legs = pts.length - 1;
+      const nap = (ms) => (ms > 0 ? `sleep ${(ms / 1000).toFixed(2)}; ` : '');
+      let script = `input motionevent DOWN ${pts[0][0]} ${pts[0][1]}; ${nap(holdMs)}`;
+      for (let i = 0; i < legs; i++) {
+        const [x1, y1] = pts[i], [x2, y2] = pts[i + 1];
+        for (let k = 1; k <= STEPS; k++) script += `input motionevent MOVE ${Math.round(x1 + (x2 - x1) * k / STEPS)} ${Math.round(y1 + (y2 - y1) * k / STEPS)}; ${nap(moveMs / (legs * STEPS))}`;
+      }
+      const [xe, ye] = pts.at(-1);
+      script += `${nap(stayMs)}input motionevent UP ${xe} ${ye}`;
+      const began = Date.now();
+      await phone.adbExec(['shell', script], { timeout: 30_000 + holdMs + moveMs + stayMs });
+      return Date.now() - began;
+    },
     key: (name) => mcli(['io', 'button', name]),
     launch: (pkg) => mcli(['apps', 'launch', pkg]),
     stop: (pkg) => mcli(['apps', 'terminate', pkg]),
