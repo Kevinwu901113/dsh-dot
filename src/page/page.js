@@ -263,7 +263,7 @@ function renderReset(r) {
   if (!r) return;
   if (!resetLevels.length) {
     resetLevels = r.levels || [];
-    $('rsLevel').innerHTML = resetLevels.map((l) => '<option value="' + esc(l.id) + '"' + (l.id === 'fresh' ? ' selected' : '') + '>' + esc(l.name) + '</option>').join('');
+    $('rsLevel').innerHTML = resetLevels.map((l) => '<option value="' + esc(l.id) + '"' + (l.id === 'memory' ? ' selected' : '') + '>' + esc(l.name) + '</option>').join('');
     $('rsLevel').onchange = resetWhat;
     resetWhat();
   }

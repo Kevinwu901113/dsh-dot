@@ -1,15 +1,15 @@
 // Reset her, in levels. Nothing is deleted: what a level covers is moved into
 // $DSH_HOME/dsh-dot-resets/<time>/ — outside her home, so she cannot read her old memory back — and
-// moving it back undoes it. Her persona (interlude/canon.json*), the settings file and what is
+// moving it back undoes it. Her persona, her folder, her conversation, the settings file and what is
 // installed on her phone and computer are never touched (the phone has its own rebuild).
 //
-// A reset is not done while dsh runs: memory, the interlude and dot keep their state in RAM and would
+// A reset is not done while dsh runs: the memory box keeps its state in RAM and would
 // write it straight back. The dot page schedules it ($DSH_HOME/dsh-dot-reset.json); it is carried out
 // at the next start of dsh, by whichever component is applied first, before any of them reads its
 // files (runPendingReset at the top of each apply). "Next start" is enforced: a request made in this
 // process is never carried out by this process (a component re-applied while the others are alive
 // would otherwise run it under them), and one process carries out at most one.
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { dshHome } from './settings.js';
@@ -24,10 +24,8 @@ export const NO_BACKFILL = 'no-backfill';
 
 /** The levels, each including the ones before it. */
 export const RESET_LEVELS = [
-  { id: 'memory', name: '只清记忆', what: '聊天记录、关于你和她自己的笔记、没了的事、认识的人、日记、召回索引（这一级和下一级不换对话：她当前对话的上下文里还留着旧聊天）' },
-  { id: 'life', name: '记忆 + 幕间', what: '幕间：生活剧本、打算、做过的事、「我现在的样子」' },
-  { id: 'fresh', name: '记忆 + 幕间 + 新对话', what: '换一段新对话：旧对话还在列表里，但不再是她的对话，里面的聊天不再跟着她（你下一条 QQ 消息会开出新的一段）' },
-  { id: 'all', name: '全部从零', what: '她学会的 App 用法笔记、存下的表情包（手机相册里同步过去的那些也会被清掉）、面板上的活动记录（三份运行日志）和今天的计数' },
+  { id: 'memory', name: '只清记忆', what: '<home>/memory：聊天记录、关于你和她自己的笔记、没了的事、认识的人、日记、事实条、召回索引（不换对话：她当前对话的上下文里还留着旧聊天）' },
+  { id: 'all', name: '记忆 + 表情包和日志', what: '存下的表情包（手机相册里同步过去的那些也会被清掉）、三份运行日志' },
 ];
 const rank = (id) => RESET_LEVELS.findIndex((l) => l.id === id);
 const markerPath = () => join(dshHome(), 'dsh-dot-reset.json');
@@ -86,32 +84,10 @@ export function runPendingReset({ logger, now = new Date(), startedAt = PROCESS_
     undo.push(() => rmSync(join(home, 'memory'), { recursive: true, force: true })); // before it is made: put back even if making it fails
     mkdirSync(join(home, 'memory'), { recursive: true });
     writeFileSync(join(home, 'memory', NO_BACKFILL), `${record.at} reset (${p.level})\n`);
-    if (r >= rank('life')) {
-      const dir = join(home, 'interlude');
-      for (const name of existsSync(dir) ? readdirSync(dir) : []) if (!/^canon\.json/.test(name)) mv(join(dir, name), join(backup, 'interlude', name));
-    }
     if (r >= rank('all')) {
-      mv(join(home, 'her', 'howto'), join(backup, 'her', 'howto'));
       mv(join(dsh, 'stickers'), join(backup, 'stickers'));
       mv(join(dsh, 'dsh-qq-stickers.json'), join(backup, 'dsh-qq-stickers.json'));
       for (const log of ['dsh-computer-audit.jsonl', 'dsh-phone-audit.jsonl', 'dsh-qq-audit.jsonl']) for (const f of [log, `${log}.1`]) mv(join(dsh, f), join(backup, 'logs', f));
-    }
-    if (r >= rank('fresh')) {
-      // Last, and in one rename: her conversation pointer. The old session stays in dsh; it is retired
-      // (pastConversations), so a turn ending in it does not make it hers again. Keys of older state files
-      // (errandSession, pastErrands) are folded into the same list.
-      const file = join(dsh, 'dsh-dot-state.json'), s = readJson(file);
-      if (existsSync(file) && !s) throw new Error(`${file} cannot be read: her conversation pointers were not cleared`);
-      if (s) {
-        mkdirSync(backup, { recursive: true }); copyFileSync(file, join(backup, 'dsh-dot-state.json'));
-        s.pastConversations = [...new Set([...(s.pastConversations ?? []), ...(s.pastErrands ?? []), s.errandSession, s.lastSession].filter(Boolean))].slice(-50);
-        s.lastSession = ''; delete s.errandSession; delete s.pastErrands;
-        delete s.handsThing; delete s.things; delete s.pendingArrivals; // what was in her hands belonged to the conversation that is gone
-        if (r >= rank('all')) delete s.stats; // today's counters on the panel (messages, wakes): from zero too
-        const tmp = `${file}.tmp-${process.pid}`;
-        writeFileSync(tmp, JSON.stringify(s, null, 2)); renameSync(tmp, file);
-        moved.push(`${file} (lastSession${r >= rank('all') ? ', stats' : ''})`);
-      }
     }
     logger?.info?.(`reset (${p.level}): ${moved.length} item(s) moved to ${backup}`);
   } catch (err) {

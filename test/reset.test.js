@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NO_BACKFILL, RESET_LEVELS, cancelReset, lastReset, pendingReset, resetsDir, runPendingReset as runInProcess, scheduleReset } from '../src/reset.js';
@@ -37,7 +37,7 @@ test('nothing scheduled: nothing happens; an unknown level is refused and a brok
 });
 
 test('levels: each one includes the ones before it; everything is moved into $DSH_HOME/dsh-dot-resets/<time> (outside her home), never deleted; her persona stays', () => {
-  assert.deepEqual(RESET_LEVELS.map((l) => l.id), ['memory', 'life', 'fresh', 'all']);
+  assert.deepEqual(RESET_LEVELS.map((l) => l.id), ['memory', 'all']);
   const T = '20261117-083005';
   // memory
   let w = world(); scheduleReset('memory', w.home);
@@ -48,29 +48,17 @@ test('levels: each one includes the ones before it; everything is moved into $DS
   assert.ok(w.has(B, 'memory', 'transcript.jsonl') && w.has(B, 'memory', 'recall', 'idx', 'meta.jsonl'));
   assert.deepEqual(readdirSync(join(w.home, 'memory')), [NO_BACKFILL], 'her memory is empty, with the note that keeps the old conversation from being read back in');
   assert.deepEqual(readdirSync(join(w.home, '..')), ['dot'], 'nothing of the backup is where she can read it');
-  assert.ok(w.has(w.home, 'interlude', 'script.md'), 'the interlude is not part of this level');
-  assert.equal(w.state().lastSession, 's-old');
+  assert.ok(w.has(w.dsh, 'stickers', 'ab12.img') && w.has(w.dsh, 'dsh-qq-audit.jsonl'), 'stickers and logs are not part of this level');
   assert.equal(pendingReset(), null); assert.equal(lastReset().level, 'memory');
   assert.equal(runPendingReset({ now }), null, 'the next component to start finds nothing to do');
-  // life
-  w = world(); scheduleReset('life', w.home); r = runPendingReset({ now });
-  assert.deepEqual(readdirSync(join(w.home, 'interlude')).sort(), ['canon.json', 'canon.json.bak-20261117'], 'her persona and its backups stay');
-  assert.ok(w.has(r.backup, 'interlude', 'script.md') && w.has(r.backup, 'interlude', 'growth', 'current.md'));
-  assert.equal(w.state().lastSession, 's-old');
-  // fresh
-  w = world(); scheduleReset('fresh', w.home); r = runPendingReset({ now });
-  assert.deepEqual(w.state(), { lastSession: '', stats: { day: 'd' }, pastConversations: ['e-0', 'e-old', 's-old'] }, 'no conversation is hers; the old ones are known as retired');
-  assert.equal(JSON.parse(readFileSync(join(r.backup, 'dsh-dot-state.json'), 'utf8')).lastSession, 's-old', 'the pointers are kept in the backup');
-  assert.ok(w.has(w.home, 'her', 'howto', 'QQ.md') && w.has(w.dsh, 'stickers', 'ab12.img') && w.has(w.dsh, 'dsh-qq-audit.jsonl'));
   // all
   w = world(); scheduleReset('all', w.home); r = runPendingReset({ now });
-  assert.ok(!w.has(w.home, 'her', 'howto') && w.has(r.backup, 'her', 'howto', 'QQ.md'));
-  assert.ok(w.has(w.home, 'her', '礼物', 'card.md'), 'only her how-to notes, nothing else of hers');
+  assert.ok(w.has(w.home, 'her', 'howto', 'QQ.md') && w.has(w.home, 'her', '礼物', 'card.md'), 'nothing in her folder is touched');
   assert.ok(!w.has(w.dsh, 'stickers') && !w.has(w.dsh, 'dsh-qq-stickers.json') && w.has(r.backup, 'stickers', 'ab12.img'));
   for (const f of ['dsh-computer-audit.jsonl', 'dsh-computer-audit.jsonl.1', 'dsh-phone-audit.jsonl', 'dsh-qq-audit.jsonl']) assert.ok(!w.has(w.dsh, f) && w.has(r.backup, 'logs', f), f);
-  assert.deepEqual(w.state(), { lastSession: '', pastConversations: ['e-0', 'e-old', 's-old'] }, 'today\'s counters start from zero too');
-  assert.ok(w.has(w.dsh, 'dsh-dot.json') && w.has(w.home, 'interlude', 'canon.json'), 'settings and persona are never touched');
-  assert.equal(r.error, undefined); assert.ok(r.moved.length >= 9);
+  assert.equal(w.state().lastSession, 's-old', 'the old trunk\'s state file is left alone'); assert.ok(w.has(w.home, 'interlude', 'script.md'), 'and so is whatever else is in her home');
+  assert.ok(w.has(w.dsh, 'dsh-dot.json'), 'settings are never touched');
+  assert.equal(r.error, undefined); assert.ok(r.moved.length >= 7);
 });
 
 test('only at the next start: the process that scheduled it never carries it out, and a process carries out at most one', () => {
@@ -86,8 +74,8 @@ test('only at the next start: the process that scheduled it never carries it out
 
 test('a reset that fails half-way puts everything back, says so, and is not retried at every start', () => {
   const w = world();
-  // the interlude folder cannot be read as one (a file where the folder should be): the step after memory fails
-  renameSync(join(w.home, 'interlude'), join(w.home, 'interlude.dir')); writeFileSync(join(w.home, 'interlude'), 'x');
+  // the backup's logs folder cannot be made (a file where it should be): a step after memory and the stickers fails
+  mkdirSync(join(w.dsh, 'dsh-dot-resets', '20261117-083005'), { recursive: true }); writeFileSync(join(w.dsh, 'dsh-dot-resets', '20261117-083005', 'logs'), 'x');
   scheduleReset('all', w.home);
   const r = runPendingReset({ now });
   assert.ok(r.error); assert.equal(r.rolledBack, true);

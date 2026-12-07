@@ -173,11 +173,11 @@ test('api: danger zone actions reach the phone; setup only stores known flags', 
   assert.deepEqual(rebuilt, { gb: 32 });
   // reset: scheduled for the next start, listed with the settings, and cancellable
   assert.equal((await call('POST', '/action/reset', { level: 'nope' })).out.error, '没有这个重置等级');
-  assert.equal((await call('POST', '/action/reset', { level: 'life' })).out.error, '先在框里输入 dot', 'the confirmation is checked on the server too');
-  assert.match((await call('POST', '/action/reset', { level: 'life', confirm: 'dot' })).out.message, /^已安排「记忆 \+ 幕间」：重启 DeepSeek Harness 后生效。旧数据会挪进 .*dsh-dot-resets\/时间/);
+  assert.equal((await call('POST', '/action/reset', { level: 'all' })).out.error, '先在框里输入 dot', 'the confirmation is checked on the server too');
+  assert.match((await call('POST', '/action/reset', { level: 'all', confirm: 'dot' })).out.message, /^已安排「记忆 \+ 表情包和日志」：重启 DeepSeek Harness 后生效。旧数据会挪进 .*dsh-dot-resets\/时间/);
   const listed = (await call('GET', '/settings')).out.reset;
-  assert.deepEqual(listed.levels.map((l) => l.id), ['memory', 'life', 'fresh', 'all']);
-  assert.equal(listed.pending.level, 'life');
+  assert.deepEqual(listed.levels.map((l) => l.id), ['memory', 'all']);
+  assert.equal(listed.pending.level, 'all');
   assert.equal((await call('POST', '/action/reset-cancel')).out.message, '已取消安排的重置');
   assert.equal((await call('GET', '/settings')).out.reset.pending, null);
   assert.equal((await call('POST', '/action/qq-owner', { number: '1' })).out.error, 'QQ组件没开（在 dsh 的插件页打开）');
