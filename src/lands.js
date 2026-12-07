@@ -5,6 +5,7 @@
 // call's input and knows no tool of its own. A tool with no function here is judged on its input alone.
 
 const said = new Map(); // tool name → (input) => Promise<string | null>
+const hers = new Set(); // names of tools registered for every session that are hers to call in her own conversation too
 
 /** Register `fn` for `tool`; → a function that takes it off again (only if it is still this one). */
 export function registerLands(tool, fn) {
@@ -22,3 +23,11 @@ export async function lands(tool, input) {
   const line = await fn(input && typeof input === 'object' ? input : {});
   return typeof line === 'string' && line.trim() ? line.trim() : null;
 }
+
+/**
+ * Say that `tool` (one a package registers for every session) is hers to call in her own conversation as well: the
+ * trunk hides every global tool from her but these. → a function that takes it back.
+ */
+export function registerHers(tool) { hers.add(tool); return () => hers.delete(tool); }
+/** Is `tool` one a package said is hers? */
+export const isHers = (tool) => hers.has(tool);

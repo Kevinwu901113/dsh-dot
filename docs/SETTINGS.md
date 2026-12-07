@@ -26,7 +26,7 @@ dsh-dot 的所有个人设置都写在**一个文件**里：
 **给 agent 的规则**（dsh、Claude、Codex 等改这个文件时照做）：
 
 1. 先读现有文件；不存在就新建 `{}`。只增改相关的键，**不要删别的段和键**。
-2. 顶层按组件分段：`phone`、`computer`、`gate`、`qq`、`dot`、`compat`，外加不属于哪个组件的 `llm`（模型请求闸门）。键名和类型照下面的表，不要发明新键。
+2. 顶层按组件分段：`phone`、`computer`、`gate`、`qq`、`dot`、`compat`。键名和类型照下面的表，不要发明新键。
 3. 写合法 JSON（不能有注释、尾逗号）。想留说明就用 `_` 开头的键，如 `"_note": "..."`，会被忽略。
 4. 下文标 **🔒 建立时** 的项只对新建的手机 / 虚拟机生效，改之前先告诉用户要重建、会丢什么，得到同意再动。
 5. 有专门命令的（`/phone size`、`/qq owner` 等），优先告诉用户用命令，命令不用重启。
@@ -38,7 +38,7 @@ dsh-dot 的所有个人设置都写在**一个文件**里：
 {
   "phone": { "dataGb": 32, "ramMb": 4096 },
   "computer": { "rootDisk": "32G", "memory": "6G", "cpus": 4 },
-  "qq": { "githubProxy": "https://ghfast.top/", "groupPolicy": "score" },
+  "qq": { "githubProxy": "https://ghfast.top/", "groupPolicy": "all" },
   "dot": { "chance": { "perDay": 2 } }
 }
 ```
@@ -58,10 +58,9 @@ dsh-dot 的所有个人设置都写在**一个文件**里：
 | 国内网络下载慢 | QQ 安装：`qq.githubProxy`；虚拟机镜像：`computer.image` 换镜像源 | |
 | 她能去问外面的模型（不懂的梗、知识） | `dot.ask`，见下「问外面的模型」 | 不配就没有这个工具；发出去的只有她写的问题 |
 | 她主动找你 | `dot.chance`，见下「主动机会」 | 只是告诉她现在可以找你；找不找由她 |
-| 群聊里插话的规则 | `qq.groupPolicy`：`mention`（被 @ 才回，默认）/ `score`（按价值评分，配 `qq.scoreThreshold` 0–10）/ `all` / `none` | |
+| 群聊里插话的规则 | `qq.groupPolicy`：`mention`（被 @ 才回，默认）/ `all` / `none` | |
 | 回复不拆条、不模拟打字 | `qq.typingMsPerChar: 0` | |
 | 发 QQ 的审批松紧 | `qq.sendPolicy`：`reply`（默认）/ `always` / `off` | |
-| **和她聊天时报 429 / `rate limit reached for RPM`** | `llm.backgroundRpm` 调小（默认 20，后台的请求每分钟最多几次；你们的对话不受限） | 被限流后闸门自己会减半、冷却，dot 页面「状态」里看近一分钟的请求数 |
 | 电脑审批多 / 少 | `gate.mode`：`risky`（默认）/ `browser`（每个浏览器动作都问）/ `off` | |
 | 换她的家目录 | `dot.home` | 默认 `~/dot` |
 | **没有硬件虚拟化 / 不要手机** | `phone.enabled: false` | |
@@ -141,8 +140,7 @@ setx DSH_DOT_COMPUTER off
 | `backend` | `"napcat"` | `snowluma`（也可 `/qq backend`） |
 | `qq` / `owner` | `""` | 她的号 / 你的号（建议用 `/qq account`、`/qq owner`） |
 | `githubProxy` | `""` | GitHub 下载镜像前缀，如 `https://ghfast.top/` |
-| `groupPolicy` | `"mention"` | `mention` / `score` / `all` / `none` |
-| `scoreThreshold` | `7` | `score` 模式的插话门槛（0–10） |
+| `groupPolicy` | `"mention"` | `mention` / `all` / `none`（旧文件里的 `score` 按 `mention` 算） |
 | `sendPolicy` | `"reply"` | `reply` / `always` / `off` |
 | `replyWindowMinutes` | `30` | `reply` 模式下多久内算"对方找过她" |
 | `imageSeeMax` | `4` | 别人发来的图和表情包，每条消息最多给她看几张；0 只给文字 |
@@ -209,23 +207,6 @@ setx DSH_DOT_COMPUTER off
 | `hours` | `[9, 23]` | 只在这个本地时段内送（`[开始点, 结束点)`）；每天开始那一刻随机推后 0–45 分钟 |
 
 另外：有手正在办事、她正在一轮里、QQ 没连上、QQ 没设主人号码时不送。上次的时刻和今天的次数存在 `~/.dsh/dsh-dot-trunk.json` 的 `chance` 里，重启后照算（第一次装上从启动那一刻算一个间隔）。`/dot status` 里看下一次最早什么时候、今天几次；`/dot trunk chance` 立刻送一次（不看时间条件，照样计数、记审计 `trunk-chance`）。这一项是对象，dot 设置页上没有它，直接改文件；改了要重启 dsh。
-
-### `llm`（模型请求闸门，`src/llm-gate.js`）
-
-后台的模型请求（QQ 群聊评分）和你们的对话共用同一个 provider 的 key。这道闸门在每个请求前面：只压后台的，你们的对话、她的会话和手（以及认不出来的请求）照常发。每个 provider 分开算。dot 页面「状态」里能看到近一分钟的请求数、后台上限、是否在冷却。
-
-| 键 | 默认 | 作用 |
-|---|---|---|
-| `workEffort` | `high` | 后台干活的思考强度。和对话分开——dsh 只有一个模型选择器，在任何对话里改思考强度都会变成全局默认。可选 `off` / `low` / `high` / `max`，`''` = 跟随选择器。模型不支持所选强度时（问宿主一次）也跟随，不会发出被拒的请求。QQ 群聊评分固定 `off`。她的会话有自己的强度（`dot.herEffort`，默认 `low`） |
-| `backgroundRpm` | `20` | 后台请求每分钟最多几次（近 60 秒内所有请求都算进去，但只压后台的；间隔至少 60/上限 秒，一次放一个）。`0` = 不限速（只计数） |
-| `foregroundQuietSeconds` | `15` | 你们的对话有请求在发时后台不发（一个请求开着超过 10 分钟就当它已经被丢下）；发完后再等这么多秒（她一轮有好几步） |
-| `maxBackgroundWaitSeconds` | `180` | 一个后台请求最多被压后多久，到了就放行。最多 270（填更大也按 270） |
-| `holdRetries` | `true` | 你们的对话被限流（429）后，dsh 自己的快速重试（几秒内连试 5 次，都在同一分钟里）先等到这一分钟有余量（或 provider 给的 retry-after）再发 |
-| `retryHoldMaxSeconds` | `30` | 上一项最多等多久 |
-
-被限流（任何请求收到 `RATE_LIMIT`）时：后台至少停到最近一次被拒后的 60 秒，后台上限减半（最少 1）。60 秒内的再次被拒（一批一起被拒、dsh 的几次重试）算同一次；过了这一分钟又被拒才算再一次：再减半，冷却加倍（带随机抖动，最多 10 分钟）；provider 给了 retry-after 就按它。3 分钟没再被限流后每分钟加回 1。冷却开始和结束各记一行日志和审计（`kind: llm-gate`）。
-
-额度或余额用完（`QUOTA`）、登录或 API key 用不了（`AUTH` 一类）时，不是冷却：每个请求都会一样失败，直到你去处理。所以后台请求一个都不发（当场按同一个错误结束），直到这个 provider 有一次请求成功，或者提供方给的恢复时间到了（到时放一个出去试）。审计 `account-held` / `account-resumed`。
 
 ### `compat`（和 qq-bridge 共处，见 [qq-bridge.md](qq-bridge.md)）
 

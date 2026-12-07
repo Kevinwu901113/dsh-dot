@@ -1372,3 +1372,12 @@ Kevin："感觉现在很难给他长任务。他很容易直接结束然后就�
 常驻分块（INTERFACES.md §3）：块是 `{ name, owner, limit, text }`，按 us → him → her、同主人按部件顺序拼。行为说明拆开：核心说明（`dot.trunk.behavior`，800 字内，现 399）只留怎么读信封、怎么说话（含「没有工具回执的事，就是没做」）、不必句句接、没人说话时那条系统消息；手的用法（`dot.trunk.hands.usage`）、定时的用法（`dot.trunk.clock.usage`，rrule 写法留在这里）、问老师（`dot.trunk.ask.usage`，只在设了 `dot.ask` 时）各归各的部件，各 300 字内。内置的块超上限由单元测试拦；运行时（比如 `<home>/prompts` 里的覆盖）超了不截断，只记一次审计 `trunk-block-over`。手的会话仍只拿三句原则（`dot.trunk.hand.note`，同一个口：`blocks('hand:<地方>')`）。
 
 12-06：旧主干删了（`src/dot/`、`src/interlude/`、`src/memory/` 和只有它们用的部分），`dot.trunk` 开关一并删掉，只剩 `src/trunk/` 这一套。
+
+## 12-07：删掉没在用的
+
+新主干之后没人用的几样删了，上面记录里提到它们的段落是当时的样子：
+
+- QQ：`qq_send` 工具和它前面的审批钩子（她只用 `send` 说话，发往别处或带图仍过 `sendGate` / `qq.gateFor`）；SnowLuma 的 MCP（`mcp__dot-qq__*`、`qqToolGate`、`snowlumaMcp`）；群消息打分（`groupPolicy: score`、`scoreThreshold` / `scoreModel` / `scoreMaxPerMinute`，旧文件里的 `score` 按 `mention` 算）；`qq:channel` 系统提示段。
+- 模型请求闸门 `src/llm-gate.js` 和 `llm` 设置组（`workEffort`、`backgroundRpm`、`foregroundQuietSeconds`、`maxBackgroundWaitSeconds`、`holdRetries`）。只留思考强度那一半，挪到 `src/effort.js`（`effortFor`，不写强度就跟随选择器）。
+- 手机：`phone:device` 系统提示段。通知改成进她的会话：几秒内的合成一条 `notice`（INTERFACES.md §1.3）。
+- `account`、`qq_sticker_keep` 是她和她的手的：工具包用 `src/lands.js` 的 `registerHers` 说是她的（她的会话里不藏不拒），也登记了「落在哪」（手拿得到）。

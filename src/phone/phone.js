@@ -7,7 +7,7 @@
 import { PHONE_TOOLS } from '../tool-prefixes.js';
 import { KEYBOARD, createTyping, dumpUi, itemsFromElements } from './typing.js';
 import { createPhoneTools, toolDefs, said as phoneSaid } from './tools.js';
-import { registerLands } from '../lands.js';
+import { registerHers, registerLands } from '../lands.js';
 import { picture } from '../pictures.js';
 import { spawn, execFile } from 'node:child_process';
 import { chmodSync, closeSync, readdirSync, createWriteStream, existsSync, openSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
@@ -332,12 +332,6 @@ export async function screencapRetry(grab, { waitMs = 400, wait = sleep } = {}) 
   return grab();
 }
 
-/**
- * Her system-prompt section about the phone, for a conversation of hers that does not hold its tools (her hands do):
- * what the phone is to her, her number, how each app adds her stickers (only with qq). How to operate it is said
- * nowhere but in the tools themselves.
- */
-export const deviceText = (number = '', { qq = true } = {}) => prompt('phone.hers', { number: number ? prompt('phone.device.number', { number }) : '', stickers: qq ? prompt('phone.stickers') : '' });
 
 /** A phone number as typed (spaces, dashes allowed); '' clears it. Throws on anything else. */
 export function parseNumber(s) {
@@ -507,6 +501,9 @@ export function apply(ctx, config = {}, deps = {}) {
   phone.notifyPolicy = () => ({ muted: policy.muted(), apps: policy.apps() });
   phone.setNotifyPolicy = (pkg, p) => { policy.set(pkg, p); writeSettings({ notifyMuted: policy.muted() }); audit({ kind: 'notify-policy', pkg, policy: p }); };
   phone.notifications = () => [...recent];
+  const noticed = new Set();
+  /** Each notification posted or updated on her phone that the policy lets through: fn({ pkg, title, text, postedAt }). */
+  phone.onNotification = (fn) => { noticed.add(fn); return () => noticed.delete(fn); };
   const shade = createShadeWatch({
     // Not while she is booting or down: every poll would fail and fill the log (one line per 4 s).
     readShade: async () => { if (!phone.isReady) throw Object.assign(new Error('phone not ready'), { quiet: true }); return (await phone.adbExec(['shell', 'dumpsys', 'notification', '--noredact'], { env: env(), timeout: 10_000 })).stdout; },
@@ -531,6 +528,7 @@ export function apply(ctx, config = {}, deps = {}) {
     onChange: (kind, n) => {
       if (kind === 'removed') return;
       recent.push(n); if (recent.length > 20) recent.shift();
+      for (const fn of noticed) { try { fn(n); } catch (err) { logger.warn(`notification listener: ${err.message}`); } }
       audit({ kind: 'notification', change: kind, pkg: n.pkg, title: n.title, text: n.text.slice(0, 200), postedAt: n.postedAt ? new Date(n.postedAt).toISOString() : undefined, lagMs: n.lagMs });
     },
     logger,
@@ -919,27 +917,8 @@ export function apply(ctx, config = {}, deps = {}) {
   // What each call lands on, for whoever holds calls back before they run (src/lands.js).
   ctx.effect(() => { const offs = PHONE_TOOLS.map((n) => registerLands(n, (input) => tools.lands(n, input))); return () => { for (const f of offs) f(); }; }, 'dsh-dot/phone: what its calls land on');
 
-  ctx.inject(['systemPrompt'], (scope) => {
-    // The phone section goes to a session of hers that does not hold the phone's tools (her conversation: her hands
-    // hold them) — what the phone is to her. A session that holds them learns the phone from the tools alone; a
-    // session compat hides the phone from (a qq-bridge sandbox) gets nothing.
-    const ownerOf = (c) => { try { return ctx.get?.('dshDotCompat')?.ownerOf?.(c) ?? 'dot'; } catch { return 'dot'; } };
-    scope.effect(() => scope.systemPrompt.section({
-      name: 'phone:device',
-      order: 60,
-      text: (c) => {
-        if (phone.state !== 'ready') return '';
-        const o = ownerOf(c);
-        if (o === 'qqb-sandbox') return '';
-        let held = true; // does this session hold the phone's tools (compat hides them from her conversation: her hands hold them)
-        try { held = !ctx.get?.('dshDotCompat')?.hiddenFor?.(o, ['phone_tap'])?.length; } catch { /* no compat: every session holds them */ }
-        // Whoever holds the tools learns the phone from them alone.
-        return held ? '' : deviceText(cfg.number, { qq: o === 'dot' && Boolean(ctx.get?.('dshQq')) });
-      },
-    }), 'dsh-dot/phone: device section');
-  });
-
   // Her app accounts. Registered whatever the emulator's state, so her conversation and her hands both have it.
+  ctx.effect(() => { const offs = [registerLands('account', async () => null), registerHers('account')]; return () => { for (const f of offs) f(); }; }, 'dsh-dot/phone: account is hers and her hands\'');
   // The password is in the result she reads, never in the audit log.
   ctx.inject(['tools'], (scope) => {
     scope.effect(() => scope.tools.register({

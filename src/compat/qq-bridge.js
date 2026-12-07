@@ -16,7 +16,7 @@
 //   1. `owner(session)`: whose session is this — hers ('dot'), a hand of hers ('hand'), a qq-bridge chat on a whitelist preset
 //      ('qqb-sandbox'), the qq-bridge owner's full private chat ('qqb-owner'), or anybody else ('other').
 //      Every other component asks here instead of guessing.
-//   2. Tool visibility, one `agent/created` hook: dot's own tools (account, qq_send, her SnowLuma actions) in no
+//   2. Tool visibility, one `agent/created` hook: dot's own tools (account, keeping a sticker) in no
 //      session that is not hers and in no hand's; her phone and computer tools not in her own conversation (her hands
 //      use them), and in qq-bridge's owner chat unless ownerDevices is off; nothing of ours in a sandboxed qq-bridge
 //      session (its whitelist would refuse them anyway, but they cost tokens on every message and break its "no local
@@ -36,7 +36,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { sectionOf, dshHome } from '../settings.js';
 import { hasLands } from '../lands.js';
-import { DOT_TOOLS, DOT_TOOL_PREFIXES, isPhoneTool, isComputerTool } from '../tool-prefixes.js';
+import { DOT_TOOLS, isPhoneTool, isComputerTool } from '../tool-prefixes.js';
 
 export const name = 'dsh-dot/compat';
 export const inject = [];
@@ -166,8 +166,8 @@ export function classify({ id = '', cwd = '', preset, header } = {}, bridge, her
   return 'other';
 }
 
-/** Is this tool one of dot's own (hers, nobody else's): account, qq_send, her SnowLuma actions …? */
-export const isDotTool = (n) => DOT_TOOLS.includes(n) || DOT_TOOL_PREFIXES.some((p) => n.startsWith(p));
+/** Is this tool one of dot's own (hers and her hands', nobody else's): account, keeping a sticker? */
+export const isDotTool = (n) => DOT_TOOLS.includes(n);
 /** Is this tool her phone's or her computer's browser (phone_*, browser_*)? */
 export const isDeviceTool = (n) => isPhoneTool(n) || isComputerTool(n);
 /** Is this tool qq-bridge's? */
@@ -184,11 +184,11 @@ export function hiddenFor(owner, names, { ownerDevices = true, hideBridgeTools =
   for (const n of names) {
     // Her conversation: she does not touch the devices herself — her hands do — so their tools are not there to call.
     // (`bash` is the host's shell tool, which runs in her computer: operating the computer all the same.)
-    if (owner === 'dot') { if ((hideBridgeTools && isBridgeTool(n)) || isDeviceTool(n) || n === 'bash' || n === 'qq_send') out.push(n); continue; }
+    if (owner === 'dot') { if ((hideBridgeTools && isBridgeTool(n)) || isDeviceTool(n) || n === 'bash') out.push(n); continue; }
     // A hand of hers (a subagent of her conversation): only a tool some package has said what its calls land on
     // (src/lands.js) — her devices', and the host's rows of its preset as their packages register them — and of those
     // nothing that is hers alone or the bridge's. Whatever else the host or another plugin offers everyone is not a hand's.
-    if (owner === 'hand') { if (!hasLands(n) || isDotTool(n) || isBridgeTool(n)) out.push(n); continue; }
+    if (owner === 'hand') { if (!hasLands(n) || isBridgeTool(n)) out.push(n); continue; }
     if (isDotTool(n)) { out.push(n); continue; }
     if (isDeviceTool(n) && (owner === 'qqb-sandbox' || (owner === 'qqb-owner' && !ownerDevices))) out.push(n);
   }

@@ -154,7 +154,7 @@ test('an attached emulator that stops answering adb (QEMU crash) is noticed and 
   h.stop();
 });
 
-test('phone: installed SDK → AVD written, emulator spawned, booted, settled, its seven tools there (no MCP server); section and /phone reflect it', async () => {
+test('phone: installed SDK → AVD written, emulator spawned, booted, settled, its seven tools there (no MCP server); /phone reflects it', async () => {
   const h = harness();
   assert.ok(await until(() => h.ctx.dshPhone.isReady), 'ready');
   assert.ok(existsSync(join(h.home, 'avd', 'dot.avd', 'config.ini')));
@@ -177,7 +177,6 @@ test('phone: installed SDK → AVD written, emulator spawned, booted, settled, i
   assert.equal(h.plugins.length, 0, 'no MCP server: the tools are the plugin\'s own');
   assert.deepEqual(h.tools.map((t) => t.name).filter((n) => n.startsWith('phone_')), ['phone_look', 'phone_tap', 'phone_type', 'phone_swipe', 'phone_key', 'phone_open', 'phone_wait']);
   assert.ok(h.spawned[0].args.includes('-no-window'), 'headless by default: she is watched on the dot page');
-  assert.equal(h.sections[0].text(), '', 'a session that holds the tools learns the phone from them alone');
   const out = await h.cmd().handler({ rawInput: '' });
   assert.match(out.text, /phone: ready/);
   assert.match(out.text, /live view: http:\/\/127\.0\.0\.1:3080\/dsh-dot\/phone\//, 'the live view lives on dsh\'s own web server');
@@ -246,7 +245,6 @@ test('phone: nothing installed and no license → needs-license; /phone accept r
   const h = harness({ installed: false, license: false });
   assert.ok(await until(() => h.ctx.dshPhone.state === 'needs-license'));
   assert.match(h.ctx.dshPhone.error, /license/);
-  assert.equal(h.sections[0].text(), '');
   const out = await h.cmd().handler({ rawInput: 'accept' });
   assert.match(out.text, /license accepted/);
   assert.ok(await until(() => h.ctx.dshPhone.state === 'error'), 'download attempted (fails offline in tests)');
@@ -469,6 +467,33 @@ test('phone: notifications flow through the policy to /phone; mute persists', as
   h.stop();
 });
 
+test('phone.onNotification: each notification the policy lets through goes to the listeners; a muted app\'s does not', async () => {
+  let dump = shade([SYSTEM, QQ_KUAN('嘿嘿')]);
+  const h = harness();
+  h.ctx.dshPhone.adbExec = async (args) => (args.includes('dumpsys') ? { stdout: dump } : { stdout: '' });
+  const got = [];
+  const off = h.ctx.dshPhone.onNotification((n) => got.push(n));
+  assert.ok(await until(() => h.ctx.dshPhone.isReady));
+  assert.ok(await until(() => h.logcats.length === 1));
+  await new Promise((r) => setTimeout(r, 300));
+  got.length = 0; // whatever the first read of the shade gave
+  dump = shade([SYSTEM, QQ_KUAN('在吗')]);
+  h.logcats[0].stdout.emit('data', '[10171,1234,com.tencent.mobileqq,1,NULL,0,Notification(...)]\n');
+  assert.ok(await until(() => got.length > 0), 'a posted notification reaches the listener');
+  assert.equal(got.at(-1).pkg, 'com.tencent.mobileqq');
+  assert.equal(got.at(-1).title, '宽');
+  assert.match(got.at(-1).text, /在吗/);
+  assert.ok(!got.some((n) => n.pkg === 'android'), 'the system\'s own notification is not taken');
+  await h.cmd().handler({ rawInput: 'notify mute com.tencent.mobileqq' });
+  got.length = 0;
+  dump = shade([SYSTEM, QQ_KUAN('第三条')]);
+  h.logcats[0].stdout.emit('data', '[10171,1234,com.tencent.mobileqq,1,NULL,0,Notification(...)]\n');
+  await new Promise((r) => setTimeout(r, 400));
+  assert.deepEqual(got, [], 'a muted app is not passed on');
+  off();
+  h.stop();
+});
+
 test('phone camera: the AVD has a virtual-scene back camera; showToCamera writes the poster an app\'s camera sees', async () => {
   const { avdConfig } = await import('../src/phone/phone.js');
   assert.match(avdConfig({ avd: 'a', api: 35, tag: 'google_apis', abi: 'arm64-v8a', device: 'pixel', ramMb: 2048, dataGb: 8 }), /^hw\.camera\.back=virtualscene$/m);
@@ -488,20 +513,17 @@ test('phone storage: 16 GB by default, chosen before the phone exists, fixed aft
   h.stop();
 });
 
-test('phone number: /phone number persists and wins over dsh-dot.json; the device section says it, or not', async () => {
+test('phone number: /phone number persists and wins over dsh-dot.json', async () => {
   const h = harness();
-  const get0 = h.ctx.get;
-  h.ctx.get = (n) => (n === 'dshDotCompat' ? { ownerOf: () => 'dot', hiddenFor: () => ['phone_tap'] } : get0(n)); // her conversation: her hands hold the tools
   assert.ok(await until(() => h.ctx.dshPhone.isReady), 'ready');
-  assert.doesNotMatch(h.sections[0].text(), /你的手机号/, 'no number, no sentence');
   assert.match((await h.cmd().handler({ rawInput: '' })).text, /number: \(none: \/phone number <digits>\) · accounts: 0 app\(s\)/);
   assert.match((await h.cmd().handler({ rawInput: 'number 138 0013-8000' })).text, /number set to 13800138000/);
   assert.equal(JSON.parse(readFileSync(join(process.env.DSH_HOME, 'dsh-phone.json'), 'utf8')).number, '13800138000');
-  assert.match(h.sections[0].text(), /\n你的手机号是 13800138000：注册默认用它；已有账号按 account get 的记录登录，验证码会发到用户那里——点了发送就停下来问他要。\n账号密码不用你记/);
+  assert.equal(h.ctx.dshPhone.number(), '13800138000');
   assert.match((await h.cmd().handler({ rawInput: 'number abc' })).text, /digits only/);
   assert.equal(h.ctx.dshPhone.number(), '13800138000', 'a bad number changes nothing');
   assert.match((await h.cmd().handler({ rawInput: 'number -' })).text, /number cleared/);
-  assert.doesNotMatch(h.sections[0].text(), /你的手机号/);
+  assert.equal(h.ctx.dshPhone.number(), '');
   h.stop();
   // dsh-dot.json sets it; one set by /phone number (dsh-phone.json) wins, like /phone size.
   const h2 = harness({ files: { 'dsh-dot.json': { phone: { number: 13900000000 } } } });
@@ -531,7 +553,10 @@ test('account tool: get hands out the number and the default password, set recor
   const log = readFileSync(join(process.env.DSH_HOME, 'dsh-phone-audit.jsonl'), 'utf8');
   assert.match(log, /"kind":"account-get"/); assert.match(log, /"kind":"account-set"/);
   assert.ok(!log.includes(g.password) && !log.includes('Forced-Other-1'), 'no password in the audit log');
+  const { isHers, hasLands } = await import('../src/lands.js');
+  assert.ok(isHers('account') && hasLands('account'), 'hers in her conversation, and her hands\' (it has lands)');
   h.stop();
+  assert.ok(!isHers('account') && !hasLands('account'), 'taken back with the phone');
 });
 
 test('zoomPng: crops screen px (clamped), enlarges ≤ 3× (bilinear), encodes a valid PNG; decodePng reads every filter', async () => {
@@ -601,19 +626,6 @@ test('phone: no lease of its own — who may drive it is dsh-dot\'s one lock a p
   assert.equal((await h.gate('phone_look', {}, 'interlude')).via, 'next', 'not held here, not waited for');
   assert.equal(h.ctx.dshPhone.lease, undefined);
   assert.equal(h.ctx.dshPhone.setPriority, undefined);
-  h.stop();
-});
-
-test('phone: the device section — only her conversation, which does not hold the tools, gets it (what the phone is to her); whoever holds the tools gets nothing', async () => {
-  const h = harness({ running: true });
-  const owners = { s1: 'dot', s2: 'other', s3: 'qqb-sandbox', s4: 'qqb-owner' };
-  const get = h.ctx.get;
-  h.ctx.get = (n) => ({ dshDotCompat: { ownerOf: (c) => owners[c.agent.session.id], hiddenFor: (o) => (o === 'dot' ? ['phone_tap'] : []) }, dshQq: {} }[n] ?? get(n));
-  assert.ok(await until(() => h.ctx.dshPhone.isReady), 'attached and ready');
-  const text = (id) => h.sections[0].text({ agent: { session: { id, header: { cwd: '/x' } } } });
-  assert.match(text('s1'), /^你有一部自己的手机（Android）[\s\S]*表情包/, 'hers: what it is to her, and the sticker album');
-  assert.doesNotMatch(text('s1'), /phone_|mobile_|mcp__/);
-  for (const id of ['s2', 's3', 's4']) assert.equal(text(id), '', id);
   h.stop();
 });
 

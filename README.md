@@ -165,13 +165,6 @@ dsh plugin --profile desktop add github:Kevinwu901113/dsh-dot   # 源码
 </details>
 
 <details>
-<summary><b>聊天时报 429 怎么办？</b></summary>
-
-群消息设成打分（`/qq group score`）时，打分的请求会排在你的对话后面，不抢你的额度。还是报 429，就调小 `llm.backgroundRpm`。
-
-</details>
-
-<details>
 <summary><b>怎么改她说的话、她的提示词？</b></summary>
 
 人设直接改 `~/dot/persona.md`。插件给她的每段提示词也都能改：在插件目录里跑 `npm run prompts`，打开它给的本机网址就能编辑，保存到 `~/dot/prompts/`，覆盖内置版本。

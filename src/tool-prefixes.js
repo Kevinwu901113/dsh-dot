@@ -4,16 +4,12 @@
 /** Her computer's browser (src/computer/browser.js): the three tools there are of it. Her shell is the host's `bash`. */
 export const COMPUTER_TOOLS = ['browser_open', 'browser_look', 'browser_act'];
 export const isComputerTool = (n) => COMPUTER_TOOLS.includes(n);
-// SnowLuma's own MCP server (qq.js, backend 'snowluma'): her 219 OneBot actions, gated by qqToolGate.
-export const QQ_SERVER = 'dot-qq';
-export const QQ_TOOL_PREFIX = `mcp__${QQ_SERVER}__`;
 /** Her phone's tools (src/phone/tools.js): all there is of her phone for a model. */
 export const PHONE_TOOLS = ['phone_look', 'phone_tap', 'phone_type', 'phone_swipe', 'phone_key', 'phone_open', 'phone_wait'];
 export const isPhoneTool = (n) => PHONE_TOOLS.includes(n);
 // Every model-facing tool this plugin registers for all sessions, by who may use it (src/compat/qq-bridge.js hides the
 // rest per session; test/compat.test.js checks the list against the register() calls in src/).
-//   DOT_TOOLS / DOT_TOOL_PREFIXES: hers alone — her accounts, her QQ (qq_send, her stickers and her SnowLuma actions).
-//                                  Never in another plugin's session, nor in a hand's.
+//   DOT_TOOLS: hers and her hands' (src/lands.js says so for each) — her accounts, keeping a sticker. Never in another
+//              plugin's session.
 //   PHONE_TOOLS, COMPUTER_TOOLS: her phone and her computer — her hands', and a qq-bridge owner chat's.
-export const DOT_TOOLS = ['account', 'qq_send', 'qq_sticker_keep'];
-export const DOT_TOOL_PREFIXES = [QQ_TOOL_PREFIX];
+export const DOT_TOOLS = ['account', 'qq_sticker_keep'];

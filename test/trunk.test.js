@@ -11,7 +11,7 @@ import { apply as applyQq } from '../src/qq/qq.js';
 import { apply as applyDot, applyTrunk, TRUNK_PRESET, TRUNK_SECTION, PROBE_FILE } from '../src/trunk/index.js';
 import { NOT_HERS } from '../src/trunk/hands.js';
 import { createPhoneTools } from '../src/phone/tools.js';
-import { registerLands, hasLands, lands } from '../src/lands.js';
+import { registerLands, registerHers, isHers, hasLands, lands } from '../src/lands.js';
 import { PHONE_TOOLS, COMPUTER_TOOLS } from '../src/tool-prefixes.js';
 import { classify as compatClassify } from '../src/compat/qq-bridge.js';
 import { createChannel, placeKey } from '../src/trunk/channel.js';
@@ -54,7 +54,7 @@ function makeAgent(id, cwd, preset, { suppress = true } = {}) {
   };
 }
 
-function host({ settings = {}, agentOpts, refusePreset = false, globals = ['qq_send', 'qq_sticker_keep', 'phone_look', 'phone_tap'] } = {}) {
+function host({ settings = {}, agentOpts, refusePreset = false, globals = ['web_search', 'phone_look', 'phone_tap'] } = {}) {
   const dsh = mkdtempSync(join(tmpdir(), 'dsh-'));
   process.env.DSH_HOME = dsh;
   writeFileSync(join(dsh, 'dsh-dot.json'), JSON.stringify(settings));
@@ -325,10 +325,10 @@ test('trunk wiring: a message opens her conversation with the dot-chat preset; h
   assert.equal(sec.length, 1); assert.equal(sec[0].name, TRUNK_SECTION); assert.equal(sec[0].complete, true); assert.equal(sec[0].interpolate, false);
   assert.equal(sec[0].text(), t.systemNow());
   assert.equal(a.ctx.systemPrompt.suppressed, 1);
-  assert.deepEqual(a.ctx.tools.restricted, [{ deny: ['qq_send', 'qq_sticker_keep', 'phone_look', 'phone_tap'] }, ...NOT_HERS.map((n) => ({ deny: [n] }))], 'everything global hidden from her, and the subagent control tools that are not hers');
+  assert.deepEqual(a.ctx.tools.restricted, [{ deny: ['web_search', 'phone_look', 'phone_tap'] }, ...NOT_HERS.map((n) => ({ deny: [n] }))], 'everything global hidden from her, and the subagent control tools that are not hers');
   // the guard: not hers, or a file outside her folder, is refused; her own files are not
   const guard = a.ctx.tools.guards[0];
-  assert.match(guard({ name: 'qq_send', input: {} }), /这里没有 qq_send/);
+  assert.match(guard({ name: 'web_search', input: {} }), /这里没有 web_search/);
   assert.match(guard({ name: 'bash', input: {} }), /这里没有 bash/);
   assert.match(guard({ name: 'write', input: { file_path: join(h.home, 'persona.md') } }), /不在你的文件夹里/);
   assert.match(guard({ name: 'read', input: { file_path: '../persona.md' } }), /不在你的文件夹里/);
@@ -956,3 +956,58 @@ test('trunk probe: the system prompt compared is the request\'s last system mess
   h.stop();
 });
 
+
+test('registerHers / isHers: a global tool a package says is hers, until it takes that back', () => {
+  assert.equal(isHers('dot_test_tool'), false);
+  const off = registerHers('dot_test_tool');
+  assert.equal(isHers('dot_test_tool'), true);
+  assert.equal(isHers('dot_test_other'), false);
+  off();
+  assert.equal(isHers('dot_test_tool'), false);
+});
+
+test('trunk: a global tool a package says is hers (src/lands.js registerHers) is neither hidden from her nor refused; an unmarked global still is', async () => {
+  const off = registerHers('dot_test_keep');
+  try {
+    const h = host({ globals: ['dot_test_keep', 'web_search', 'phone_look'] });
+    bootNew(h);
+    h.qq.emit(msg({ text: '在吗' }));
+    await new Promise((r) => setTimeout(r, 40));
+    const a = her(h);
+    assert.deepEqual(a.ctx.tools.restricted[0], { deny: ['web_search', 'phone_look'] }, 'hers is not hidden');
+    const guard = a.ctx.tools.guards[0];
+    assert.equal(guard({ name: 'dot_test_keep', input: {} }), undefined, 'hers is not refused');
+    assert.match(guard({ name: 'web_search', input: {} }), /这里没有 web_search/);
+    h.stop();
+  } finally { off(); }
+});
+
+test('trunk: her phone\'s notifications of a few seconds go into her conversation as one message — the notice label first, then one line a notification', async () => {
+  const h = host();
+  const listeners = new Set();
+  const phone = { onNotification(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
+  const get0 = h.ctx.get; h.ctx.get = (n) => (n === 'dshPhone' ? phone : get0(n));
+  bootNew(h, { noticeMs: 30 });
+  assert.equal(listeners.size, 1, 'the trunk listens to her phone');
+  const post = (n) => { for (const fn of listeners) fn({ postedAt: Date.now(), ...n }); };
+  post({ pkg: 'com.tencent.mm', title: '张三', text: '在吗' });
+  post({ pkg: 'com.xingin.xhs', title: '小红书', text: '你关注的人更新了' });
+  post({ pkg: 'com.tencent.mobileqq', title: '宽', text: '' });
+  await settle();
+  assert.equal(h.created.length, 0, 'nothing before the window closes');
+  await new Promise((r) => setTimeout(r, 80));
+  const a = her(h);
+  assert.equal(a.followed.length, 1, 'one message for the three');
+  const [first, ...body] = a.followed[0].content[0].text.split('\n');
+  const { prompt } = await import('../src/prompts.js');
+  assert.ok(first.endsWith(prompt('dot.trunk.notice.label').trim()), first);
+  assert.match(first, /^\[[^\]]+\] /, 'the time first');
+  assert.deepEqual(body, ['com.tencent.mm：张三 — 在吗', 'com.xingin.xhs：小红书 — 你关注的人更新了', 'com.tencent.mobileqq：宽']);
+  // a later one is a message of its own
+  post({ pkg: 'com.tencent.mm', title: '李四', text: '吃了吗' });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(a.followed.length, 2);
+  assert.deepEqual(a.followed[1].content[0].text.split('\n').slice(1), ['com.tencent.mm：李四 — 吃了吗']);
+  h.stop();
+  assert.equal(listeners.size, 0, 'let go with the trunk');
+});

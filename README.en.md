@@ -146,13 +146,6 @@ Her hands' commands run in her own VM and emulator, not on your computer, except
 </details>
 
 <details>
-<summary><b>I get 429s while chatting</b></summary>
-
-With group messages rated (`/qq group score`), the rating requests queue behind your conversation and don't take your quota. If you still hit 429, lower `llm.backgroundRpm`.
-
-</details>
-
-<details>
 <summary><b>How do I change what she says or her prompts?</b></summary>
 
 Edit `~/dot/persona.md` for the persona. Every prompt the plugin gives her is editable too: run `npm run prompts` in the plugin's folder and open the local address it prints; edits are saved to `~/dot/prompts/` and override the built-in ones.

@@ -14,9 +14,8 @@ import { defaults as gateDefaults } from './computer/gate.js';
 import { defaults as qqDefaults } from './qq/qq.js';
 import { defaults as dotDefaults } from './trunk/index.js';
 import { defaults as compatDefaults } from './compat/qq-bridge.js';
-import { defaults as llmDefaults } from './llm-gate.js';
 
-export const COMPONENT_DEFAULTS = { phone: phoneDefaults, computer: computerDefaults, gate: gateDefaults, qq: qqDefaults, dot: dotDefaults, compat: compatDefaults, llm: llmDefaults };
+export const COMPONENT_DEFAULTS = { phone: phoneDefaults, computer: computerDefaults, gate: gateDefaults, qq: qqDefaults, dot: dotDefaults, compat: compatDefaults };
 
 const choice = (...values) => ({ type: 'enum', values });
 const e = (section, key, group, type, apply, zh, extra = {}) => ({ section, key, group, apply, zh, ...(typeof type === 'string' ? { type } : type), ...extra });
@@ -55,8 +54,7 @@ export const SCHEMA = [
   e('qq', 'qq', 'QQ', 'text', 'restart-dsh', '她的 QQ 号'),
   e('qq', 'owner', 'QQ', 'text', 'live', '你的 QQ 号'),
   e('qq', 'githubProxy', 'QQ', 'text', 'restart-dsh', 'GitHub 下载加速前缀（如 https://ghfast.top/）'),
-  e('qq', 'groupPolicy', 'QQ', choice('mention', 'score', 'all', 'none'), 'live', '群消息什么时候叫醒她'),
-  e('qq', 'scoreThreshold', 'QQ', 'int', 'live', 'score 模式的插话门槛（0–10）', { min: 0, max: 10 }),
+  e('qq', 'groupPolicy', 'QQ', choice('mention', 'all', 'none'), 'live', '哪些群消息进到她那里'),
   e('qq', 'sendPolicy', 'QQ', choice('reply', 'always', 'off'), 'live', '发消息审批'),
   e('qq', 'replyWindowMinutes', 'QQ', 'int', 'live', 'reply 模式：多久内算对方找过她（分钟）', { min: 1, max: 1440 }),
   e('qq', 'imageSeeMax', 'QQ', 'int', 'live', '每条消息最多看几张图（0 = 只看文字）', { min: 0, max: 10 }),
@@ -69,12 +67,6 @@ export const SCHEMA = [
   e('dot', 'chance', 'dot', 'object', 'restart-dsh', '安静一阵后偶尔告诉她现在可以找你（{ off, quietMin, everyMin, perDay, hours }；对象，手改文件）', { hidden: true }),
   e('dot', 'memory', 'dot', 'object', 'restart-dsh', '她的记忆（{ limit, box }）：limit 是记忆文件的字数上限，默认 3600，写入会超过时被拒；box 是换用的记忆盒子（一个导出 createMemory 的模块，绝对路径或相对 dot 的家），不写就用自带的（对象，手改文件）', { hidden: true }),
   e('dot', 'recall', 'dot', 'object', 'restart-dsh', '给进来的消息附记忆里翻到的东西时等多久、附多少（{ timeoutMs, maxChars }，默认 400 毫秒、1200 字；现在没有部件会附）', { hidden: true }),
-  // llm (the model-request gate, src/llm-gate.js: one per dsh, whichever components are on)
-  e('llm', 'workEffort', '模型请求', choice('', 'off', 'low', 'high', 'max'), 'restart-dsh', '她后台干活时的思考强度（整理记忆、用法笔记；她的手用 dot.handsEffort）。和对话分开：你在对话里把思考关掉，不影响这里。空 = 跟随 dsh 的模型选择；模型不支持所选强度时也跟随'),
-  e('llm', 'backgroundRpm', '模型请求', 'int', 'restart-dsh', '她后台的请求每分钟最多几次（整理记忆、她的手、群聊评分；和你的对话不限；0 = 不限速）', { min: 0, max: 600 }),
-  e('llm', 'foregroundQuietSeconds', '模型请求', 'int', 'restart-dsh', '你们的对话发完请求后，后台再等几秒（秒）', { min: 0, max: 600 }),
-  e('llm', 'maxBackgroundWaitSeconds', '模型请求', 'int', 'restart-dsh', '一个后台请求最多被压后多久（秒；最多 270：再长她的手会被当成卡住，dot.turnStallMs 是 300 秒）', { min: 10, max: 270 }),
-  e('llm', 'holdRetries', '模型请求', 'bool', 'restart-dsh', '对话被限流（429）后，dsh 的快速重试先等到这一分钟有余量再发（最多等 retryHoldMaxSeconds，默认 30 秒）'),
   // compat (living next to qq-bridge)
   e('compat', 'qqBridge', '兼容·qq-bridge', choice('auto', true, false), 'restart-dsh', '认 qq-bridge（auto = 装了就认）'),
   e('compat', 'qqBridgeRoot', '兼容·qq-bridge', 'text', 'restart-dsh', 'qq-bridge 的目录（自动找不到时填；里面有 config.json）'),

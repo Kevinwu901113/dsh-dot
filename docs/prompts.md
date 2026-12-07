@@ -17,7 +17,7 @@
 | 分组 | 是什么 | 文件 |
 |---|---|---|
 | 她的系统提示词 | 行为说明 / 手的用法 / 提醒的用法 / 问外面的模型的用法（人设卡原文和记忆盒子的块跟在后面） | `dot.trunk.behavior` / `dot.trunk.hands.usage` / `dot.trunk.clock.usage` / `dot.trunk.ask.usage` |
-| 进她会话的消息 | 他在 dsh 界面里直接打的字 / 主动机会 | `dot.trunk.typed` / `dot.trunk.chance` `.chance.ago` `.chance.hands` |
+| 进她会话的消息 | 他在 dsh 界面里直接打的字 / 主动机会 / 手机上的通知（第一行的说明，下面每条一行由代码拼） | `dot.trunk.typed` / `dot.trunk.chance` `.chance.ago` `.chance.hands` / `dot.trunk.notice.label` |
 | | 宿主送进来的：到点的提醒、任务被改、手结束 | `dot.trunk.reminder` `.reminder.raw` `.reminder.change` `.reminder.change.raw` `.reminder.how`；`dot.trunk.result` `.result.how` `.result.none` `.result.omitted` `.result.raw` |
 | | 引用的那条取不到 | `dot.trunk.quote.unsupported` `.quote.none` |
 | 她的工具 | `send` 的说明 / 结果 | `dot.trunk.send-tool`；`dot.trunk.sent` `.sent.cancelled` `.sent.failed` `.sent.lost` `.sent.nothing` `.send.refused` `.send.count` `.send.empty` `.send.offline` `.send.nowhere` `.send.to`；一张图 QQ 报了错 `qq.image.refused`（QQ 的原话；图是路径时附 `qq.image.where`：路径在她的电脑里读） |
@@ -27,13 +27,10 @@
 | 她的手 | 手一开始拿到的那段 | `dot.trunk.hand.note` |
 | | 手机的工具 | `phone.look-tool` `phone.tap-tool` `phone.type-tool` `phone.swipe-tool` `phone.key-tool` `phone.open-tool` `phone.wait-tool`；结果里的话 `phone.said` `phone.kinds` |
 | | 电脑浏览器的工具 | `computer.open-tool` `computer.look-tool` `computer.act-tool`；结果里的话 `computer.said` `computer.roles` |
-| 拿不到手机工具的会话 | 手机的那一段 | `phone.hers` `phone.device.number` `phone.stickers` |
-| QQ | QQ 连上时的那一段（compat 说是她的、或没有 compat 的会话） | `qq.channel` `qq.channel.owner` `qq.channel.score` `qq.stickers` `qq.channel.no-stickers` `qq.faces` |
-| | `qq_send` 发到一半他说了话 | `qq.send-interrupted` |
-| | 群消息打分 | `qq.score.system` `qq.score.who` `qq.score.user` |
+| 表情包 | 她存的表情包清单（`src/qq/stickers.js` 的 `prompt()`；现在没有部件把它放进她的提示词） | `qq.stickers` |
 
 **还在代码里的**：
-- 工具说明（`qq_send` `qq_sticker_keep` `account`）和命令说明：跟参数定义写在一起，启动时注册一次，改了也要重启才生效。
+- 工具说明（`qq_sticker_keep` `account`）和命令说明：跟参数定义写在一起，启动时注册一次，改了也要重启才生效。
 - 信封的格式（时间和地方那一行、行首方括号）：`src/trunk/text.js`。
 - 数据的格式和空值占位、工具返回的话。
 

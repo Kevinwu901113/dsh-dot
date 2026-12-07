@@ -27,7 +27,7 @@ import { createJsonStore } from '../fsstore.js';
 import { dshHome, sectionOf, setValues } from '../settings.js';
 import { runPendingReset } from '../reset.js';
 import { configure as configurePrompts, prompt } from '../prompts.js';
-import { effortFor } from '../llm-gate.js';
+import { effortFor } from '../effort.js';
 import { buildText } from '../build.js';
 import { head } from '../cut.js';
 import { readCard } from '../persona/card.js';
@@ -36,7 +36,7 @@ import { createProbe, textOf } from './probe.js';
 import { createChannel, placeKey, sendTool, typedEvent } from './channel.js';
 import { handNote, handsUsage, settledEvent, HAND_TOOL, NOT_HERS, STOP_TOOL } from './hands.js';
 import { createValve } from './gate.js';
-import { registerLands } from '../lands.js';
+import { isHers, registerLands } from '../lands.js';
 import { clockUsage, createChance, scheduleEvent, scheduleRefusal, SCHEDULE_TOOLS } from './clock.js';
 import { askTool, askUsage } from './ask.js';
 import { pathRefusal, FILE_TOOLS } from './files.js';
@@ -241,6 +241,18 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const channel = createChannel({ qq, deliver, replyTo: () => replyTo, store: () => ctx.get('attachments'), quietMs: deps.quietMs ?? QUIET_MS, maxMs: deps.maxMs ?? MAX_MS, ...(deps.sleep ? { sleep: deps.sleep } : {}), audit, logger });
   ctx.inject(['dshQq'], (c) => c.effect(() => c.dshQq.onMessage?.(channel.heard) ?? (() => {}), 'dsh-dot/trunk: qq messages'));
   ctx.effect(() => () => channel.stop(), 'dsh-dot/trunk: batches waiting');
+  // What her phone shows her (the phone says which apps count): the notifications of a few seconds as one message.
+  const notices = []; let noticeTimer = null;
+  const flushNotices = () => {
+    noticeTimer = null;
+    const text = notices.splice(0).map((n) => `${n.pkg}：${[n.title, n.text].filter(Boolean).join(' — ')}`).join('\n');
+    deliver({ kind: 'notice', label: prompt('dot.trunk.notice.label').trim(), text }).catch((err) => logger.warn(`trunk: phone notification not delivered: ${err.message}`));
+  };
+  ctx.inject(['dshPhone'], (c) => c.effect(() => c.dshPhone.onNotification?.((n) => {
+    notices.push({ pkg: String(n.pkg ?? ''), title: head(String(n.title ?? ''), 80), text: head(String(n.text ?? ''), 300) });
+    if (!noticeTimer) { noticeTimer = setTimeout(flushNotices, deps.noticeMs ?? 5000); noticeTimer.unref?.(); }
+  }) ?? (() => {}), 'dsh-dot/trunk: phone notifications'));
+  ctx.effect(() => () => { clearTimeout(noticeTimer); }, 'dsh-dot/trunk: notifications waiting');
   const busyHands = () => [...hands].filter((id) => ctx.get('agents')?.get?.(id)?.status === 'running').length;
   const chance = createChance({ settings: cfg.chance, store, now, qq, busy: busyHands, inTurn: () => current?.agent?.status === 'running', deliver, audit });
   const tick = setInterval(() => chance.chance().catch((err) => logger.warn(`trunk: chance: ${err.message}`)), deps.tickMs ?? 60_000);
@@ -265,7 +277,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   /** Why her agent may not run this call ('' when it may). */
   const refusal = (exec) => {
     const tool = String(exec?.name ?? ''), input = argsOf(exec);
-    if (!allowed.has(tool)) return prompt('dot.trunk.refused.tool', { tool, tools: [...allowed].join('、') });
+    if (!allowed.has(tool) && !isHers(tool)) return prompt('dot.trunk.refused.tool', { tool, tools: [...allowed].join('、') });
     const why = scheduleRefusal(tool, input) || pathRefusal(herDir, tool, input) || memoryCheck({ who: 'her', tool, input }); // her memory: last
     if (!why && tool === HAND_TOOL) observed({ at: now(), kind: 'task', place: 'hand', text: String(input.prompt ?? '') });
     return why;
@@ -320,7 +332,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     // 2. Her tools, on her agent only; what is global is hidden from her and, should it be called by name, refused.
     let lift = null, hidden;
     const hide = () => {
-      const deny = globalNames().filter((n) => !allowed.has(n)), k = deny.join('\n');
+      const deny = globalNames().filter((n) => !allowed.has(n) && !isHers(n)), k = deny.join('\n');
       if (k === hidden) return;
       hidden = k;
       try { lift?.(); } catch { /* gone with her agent */ }

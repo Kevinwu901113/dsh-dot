@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { apply, classify, hiddenFor, findRoot, readBridge, botUins, doctor, isDotTool, isDeviceTool, BRIDGE_ID_RE, BRIDGE_TOOL_PREFIXES } from '../src/compat/qq-bridge.js';
-import { DOT_TOOLS, DOT_TOOL_PREFIXES, COMPUTER_TOOLS, PHONE_TOOLS } from '../src/tool-prefixes.js';
+import { DOT_TOOLS, COMPUTER_TOOLS, PHONE_TOOLS } from '../src/tool-prefixes.js';
 import { toolDefs } from '../src/phone/tools.js';
 import { toolDefs as browserDefs } from '../src/computer/browser.js';
 import DshComputerSubprocess from '../src/computer/subprocess.js';
@@ -29,8 +29,8 @@ function fakeBridge({ mode = 'reserved2', ownerQQ = 20002, groups = [111, 222], 
   return { root, dsh };
 }
 
-const TOOLS = ['bash', 'read', 'memory', 'recall', 'account', 'qq_send', 'qq_sticker_keep', 'phone_tap',
-  'phone_look', 'browser_act', 'mcp__dot-qq__send_group_msg',
+const TOOLS = ['bash', 'read', 'memory', 'recall', 'account', 'qq_sticker_keep', 'phone_tap',
+  'phone_look', 'browser_act',
   'mcp__snowluma__send_private_msg', 'mcp__snowluma-host__x', 'mcp__web-search-safe__search', 'todo_write'];
 
 test('tool-prefixes: every tool src/ registers is classified as dot\'s own or a device tool', () => {
@@ -42,7 +42,6 @@ test('tool-prefixes: every tool src/ registers is classified as dot\'s own or a 
   assert.deepEqual(toolDefs().map((d) => d.name), PHONE_TOOLS);
   for (const n of names) assert.ok(isDotTool(n) || isDeviceTool(n), `${n} is in neither DOT_TOOLS nor a device prefix (src/tool-prefixes.js)`);
   for (const n of DOT_TOOLS) assert.ok(names.has(n), `DOT_TOOLS lists ${n}, which nothing registers any more`);
-  assert.ok(DOT_TOOL_PREFIXES.length);
   assert.deepEqual(browserDefs().map((d) => d.name), COMPUTER_TOOLS);
 });
 
@@ -107,17 +106,17 @@ test('classify: hers, qq-bridge sandbox, qq-bridge owner chat, everyone else', (
 });
 
 test('hiddenFor: what each kind of session does not see', () => {
-  assert.deepEqual(hiddenFor('dot', TOOLS), ['bash', 'qq_send', 'phone_tap', 'phone_look', 'browser_act', 'mcp__snowluma__send_private_msg', 'mcp__snowluma-host__x', 'mcp__web-search-safe__search']);
-  assert.deepEqual(hiddenFor('dot', TOOLS, { hideBridgeTools: false }), ['bash', 'qq_send', 'phone_tap', 'phone_look', 'browser_act'], 'her conversation never has the device tools: her hands do');
+  assert.deepEqual(hiddenFor('dot', TOOLS), ['bash', 'phone_tap', 'phone_look', 'browser_act', 'mcp__snowluma__send_private_msg', 'mcp__snowluma-host__x', 'mcp__web-search-safe__search']);
+  assert.deepEqual(hiddenFor('dot', TOOLS, { hideBridgeTools: false }), ['bash', 'phone_tap', 'phone_look', 'browser_act'], 'her conversation never has the device tools: her hands do');
   const sandbox = hiddenFor('qqb-sandbox', TOOLS);
   assert.ok(!sandbox.includes('bash') && !sandbox.includes('todo_write') && !sandbox.includes('mcp__snowluma__send_private_msg'), 'only ours are touched');
-  for (const n of ['account', 'qq_send', 'qq_sticker_keep', 'phone_tap', 'phone_look', 'browser_act', 'mcp__dot-qq__send_group_msg']) assert.ok(sandbox.includes(n), `${n} hidden from a sandbox session`);
+  for (const n of ['account', 'qq_sticker_keep', 'phone_tap', 'phone_look', 'browser_act']) assert.ok(sandbox.includes(n), `${n} hidden from a sandbox session`);
   const owner = hiddenFor('qqb-owner', TOOLS);
-  assert.ok(owner.includes('account') && owner.includes('qq_send') && owner.includes('mcp__dot-qq__send_group_msg'), 'her account store and her QQ stay hers');
+  assert.ok(owner.includes('account') && owner.includes('qq_sticker_keep'), 'her account store and her stickers stay hers');
   assert.ok(!owner.includes('phone_tap') && !owner.includes('phone_look') && !owner.includes('browser_act'), 'the owner chat gets her phone and computer');
   assert.ok(hiddenFor('qqb-owner', TOOLS, { ownerDevices: false }).includes('browser_act'));
   const other = hiddenFor('other', TOOLS);
-  assert.ok(other.includes('account') && other.includes('qq_send') && !other.includes('phone_look'), 'another plugin\'s session: her tools no, her devices as before');
+  assert.ok(other.includes('account') && other.includes('qq_sticker_keep') && !other.includes('phone_look'), 'another plugin\'s session: her tools no, her devices as before');
   for (const p of BRIDGE_TOOL_PREFIXES) assert.ok(other.every((n) => !n.startsWith(p)));
 });
 
@@ -152,10 +151,10 @@ test('compat service: finds qq-bridge, restricts each new agent by owner, guards
   assert.equal(h.api.ownerOfCwd(h.api.bridge().slangCwd), 'qqb-sandbox');
   assert.equal(h.api.ownerOfCwd('/home/me/dot/x'), 'dot');
   const hers = h.create('s1', '/home/me/dot');
-  assert.deepEqual(hers.restricts, [{ deny: ['bash', 'qq_send', 'phone_tap', 'phone_look', 'browser_act', 'mcp__snowluma__send_private_msg', 'mcp__snowluma-host__x', 'mcp__web-search-safe__search'] }]);
+  assert.deepEqual(hers.restricts, [{ deny: ['bash', 'phone_tap', 'phone_look', 'browser_act', 'mcp__snowluma__send_private_msg', 'mcp__snowluma-host__x', 'mcp__web-search-safe__search'] }]);
   const group = h.create('qqb-g-111-' + 'b'.repeat(32), h.api.bridge().sessionCwd, 'qq-chat-v2');
-  assert.ok(group.restricts[0].deny.includes('browser_act') && group.restricts[0].deny.includes('qq_send'));
-  assert.equal(group.guards[0]({ name: 'qq_send' }), 'dsh-dot: qq_send is not available in this session (qqb-sandbox)');
+  assert.ok(group.restricts[0].deny.includes('browser_act') && group.restricts[0].deny.includes('qq_sticker_keep'));
+  assert.equal(group.guards[0]({ name: 'qq_sticker_keep' }), 'dsh-dot: qq_sticker_keep is not available in this session (qqb-sandbox)');
   assert.equal(group.guards[0]({ name: 'mcp__snowluma__send_group_msg' }), undefined);
   const owner = h.create('qqb-p-20002-' + 'c'.repeat(32), h.api.bridge().sessionCwd);
   assert.ok(!owner.restricts[0].deny.includes('browser_act') && owner.restricts[0].deny.includes('account'));
@@ -271,4 +270,26 @@ test('a hand gets a tool only if a package said what its calls land on: the dot-
     for (const off of offs) if (typeof off === 'function') off();
     assert.ok(['bash', 'job_kill', 'web_fetch', 'browser_act'].every((n) => hiddenFor('hand', [n]).length === 1));
   } finally { for (const off of [...phoneOffs, ...offs]) if (typeof off === 'function') off(); process.env.DSH_HOME = old; if (old === undefined) delete process.env.DSH_HOME; }
+});
+
+test('account and qq_sticker_keep are hers and her hands\': a hand gets them only once their packages said what they land on; no other session ever does', () => {
+  const names = ['account', 'qq_sticker_keep', 'memory'];
+  assert.deepEqual(hiddenFor('hand', names), names, 'no lands said: not a hand\'s');
+  const offs = [registerLands('account', async () => null), registerLands('qq_sticker_keep', async () => null)];
+  try {
+    assert.deepEqual(hiddenFor('hand', names), ['memory'], 'with lands: a hand\'s');
+    assert.deepEqual(hiddenFor('dot', names), [], 'her own conversation has them');
+    for (const o of ['other', 'qqb-sandbox', 'qqb-owner']) assert.deepEqual(hiddenFor(o, names), ['account', 'qq_sticker_keep'], o);
+    // through the service: a hand of hers has them, another plugin's session is restricted from them and refused
+    const h = harness({ names, bridge: {} });
+    h.ctx.get = ((get) => (n) => (n === 'dshDotTrunk' ? { isHand: (id) => id === 'c1', hers: (id, cwd) => String(cwd ?? '').startsWith('/home/me/dot') } : get(n)))(h.ctx.get);
+    const hand = h.create('c1', '/home/me/dot/her', 'dot-hands');
+    assert.deepEqual(hand.restricts[0].deny, ['memory']);
+    assert.equal(hand.guards[0]({ name: 'account' }), undefined);
+    assert.equal(hand.guards[0]({ name: 'qq_sticker_keep' }), undefined);
+    const other = h.create('s9', '/home/me/code');
+    assert.deepEqual(other.restricts[0].deny, ['account', 'qq_sticker_keep']);
+    assert.equal(other.guards[0]({ name: 'account' }), 'dsh-dot: account is not available in this session (other)');
+  } finally { for (const off of offs) off(); }
+  assert.deepEqual(hiddenFor('hand', names), names, 'taken back with their packages');
 });

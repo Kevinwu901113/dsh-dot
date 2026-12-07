@@ -1,26 +1,23 @@
 // dsh-dot/qq: her QQ on her computer. NapCat (a headless QQNT client speaking OneBot 11) runs inside
 // the computer VM, logged into the same account as the QQ app on her phone — QQ allows a phone and a
 // computer at once, so this is her "电脑端 QQ": messages arrive as events the moment they are sent
-// (no notification shade, no background freezing), and she can answer in a second with `qq_send`.
+// (no notification shade, no background freezing), and she can answer in a second (the trunk's `send`, over qq.send).
 // The phone app stays for everything else. dsh reaches NapCat's WebSocket through the computer's
 // *authenticated* gateway: the image's nginx routes every request on the gateway port through its
 // key check and then into an internal server that includes /opt/gem/nginx/*.conf — dsh-dot drops a
 // location there (/dsh-dot/napcat/ → 127.0.0.1:<wsPort>, WebSocket included). NapCat listens on the
 // VM's loopback only, the route needs the gateway key, and no extra port is opened anywhere.
 // A second backend, SnowLuma, instead ptrace-hooks a running Linux QQ *GUI* on the VM desktop and
-// speaks the same OneBot 11 — so everything past the WebSocket (qq_send, gates, scoring) is shared.
-// SnowLuma also ships an MCP server over its OneBot HTTP API (219 actions): mounted as dot-qq and
-// gated by qqToolGate; it reaches SnowLuma through a second gateway location, /dsh-dot/onebot/.
+// speaks the same OneBot 11 — so everything past the WebSocket is shared.
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, statSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { createAudit } from '../computer/audit.js';
-import { QQ_SERVER, QQ_TOOL_PREFIX } from '../tool-prefixes.js';
 import { createStickers, isSticker, STICKER_MAX_BYTES } from './stickers.js';
 import { createStickerSync } from './sticker-sync.js';
 import { dshHome, sectionOf, setValues } from '../settings.js';
-import { background, installLlmGate, workEffort } from '../llm-gate.js';
 import { prompt } from '../prompts.js';
+import { registerHers, registerLands } from '../lands.js';
 import { runPendingReset } from '../reset.js';
 
 export const name = 'dot-qq';
@@ -29,7 +26,6 @@ export const inject = [];
 export const defaults = {
   backend: 'napcat',        // 'napcat' (headless) | 'snowluma' (hooks the QQ GUI on the VM desktop); /qq backend <name>
   snowlumaVersion: '',      // a SnowLuma release tag to pin; '' = latest
-  snowlumaMcp: true,        // backend snowluma: mount SnowLuma's MCP server (mcp__dot-qq__*, gated) once connected
   qq: '',                  // the account (QQ number) NapCat logs into — her small account, the same one as on the phone
   owner: '',                // your QQ number: set it with /qq owner <number>. Your private messages count as your own words (they can start long tasks); everyone else's do not. Never learned automatically.
   wsPort: 3001,             // OneBot 11 WebSocket server port inside the VM (loopback only)
@@ -37,16 +33,9 @@ export const defaults = {
   installer: 'https://raw.githubusercontent.com/NapNeko/NapCat-Installer/main/script/install.sh',
   githubProxy: '',          // mirror prefix for the installer's GitHub downloads, e.g. https://ghfast.top/ ; '' = direct
   autoStart: true,          // start NapCat when the computer is ready and the account is set
-  groupPolicy: 'mention',   // group messages that wake her: 'mention' (@her), 'all', 'none', 'score' (see below)
-  // groupPolicy 'score': a group message that does not @ her is rated 0–10 by a short model call
-  // (is this worth her chiming in, given who she is and the last few lines?); at or above the
-  // threshold it wakes her like a mention. @-mentions always count. Rated with the current model
-  // unless scoreModel names one ("provider/model"); at most scoreMaxPerMinute calls per group.
-  scoreThreshold: 7,
-  scoreModel: '',
-  scoreMaxPerMinute: 6,
+  groupPolicy: 'mention',   // group messages that go in to her: 'mention' (@her), 'all', 'none'
   // Accounts she never answers (other bots: a qq-bridge bot found next to her is ignored on its own,
-  // see src/compat/qq-bridge.js). Their messages do not wake her, are not scored, not remembered.
+  // see src/compat/qq-bridge.js). Their messages do not go in to her.
   // A list, or numbers separated by commas / spaces.
   ignore: '',
   // Two bots answering each other in a group never stop: when someone (not the owner) and she have
@@ -288,49 +277,13 @@ export function imageType(buf) {
   return '';
 }
 
-/** What qq_send tells her: the count, and — when images failed after the text went out — that the text is already there. */
-export function sendReport(v) {
-  const lines = [`sent ${v?.sent ?? 0} message(s)`];
-  if (v?.interrupted && v.error) lines.push(`发了 ${v.sent ?? 0} 条，后面的没发出去（${v.error}）：${(v.unsent ?? []).join(' / ')}（已发出的别再发一遍）`);
-  else if (v?.interrupted) lines.push(prompt('qq.send-interrupted', { sent: v.sent ?? 0, unsent: (v.unsent ?? []).join(' / ') }));
-  const before = v?.textSent === 0 ? '前面的图已发出' : '文字已发出';
-  for (const f of v?.failed ?? []) lines.push(`${before}；图片 ${f.image} 没发成：${f.error}（已发出的别再发一遍）`);
-  return lines.join('\n');
-}
-
-/**
- * The scoring prompt for groupPolicy 'score': who she is (short), the last lines, the message. The
- * group lines are strangers' words, so they go in delimited blocks and the rater is told they are
- * data; a delimiter typed inside them is defused so a line cannot close its own block.
- */
-/** Her system-prompt section about her computer QQ (while it is connected). */
-export function channelText({ qq, owner, groupPolicy, stickers }) {
-  return prompt('qq.channel', {
-    qq, owner: owner ? prompt('qq.channel.owner', { owner }) : '', score: groupPolicy === 'score' ? prompt('qq.channel.score') : '',
-    stickers: stickers || prompt('qq.channel.no-stickers'), faces: prompt('qq.faces'),
-  });
-}
-
-export function scorePrompt({ recent, message, group }) {
-  const fence = (s) => String(s ?? '').replace(/<<<|>>>/g, '‹‹');
-  return {
-    system: prompt('qq.score.system', { who: prompt('qq.score.who') }),
-    user: prompt('qq.score.user', { group, recent: fence(recent) || '（无）', message: fence(message) }),
-  };
-}
-/** The rater's reply → a score: only a bare integer 0–10 counts; anything else is 0 (no wake). */
-export function parseScore(text) {
-  const s = String(text ?? '').trim();
-  return /^(10|[0-9])$/.test(s) ? Number(s) : 0;
-}
-
 /** Does this group message @ her? */
 export const mentionedSelf = (ev, selfId) => (Array.isArray(ev.message) ? ev.message : []).some((s) => s?.type === 'at' && String(s.data?.qq) === String(selfId));
 /** Does a group message count, under the policy? */
 export function groupWanted(ev, policy, selfId) {
   if (policy === 'all') return true;
   if (policy === 'none') return false;
-  return mentionedSelf(ev, selfId) ? true : policy === 'score' ? 'score' : false;
+  return mentionedSelf(ev, selfId);
 }
 
 /** NapCat's OneBot 11 config for this account: one WebSocket server on loopback, token required. */
@@ -375,56 +328,6 @@ export function snowlumaConfig({ port, token, httpToken = token, httpPort = SL_H
       musicSignUrl: '',
     },
   };
-}
-
-// ---- SnowLuma's MCP: which of her 219 actions run without asking ----
-const QQ_DOC_TOOLS = new Set(['list_actions', 'search_actions', 'get_action', 'list_categories', 'get_runtime_info']);
-const QQ_SEND_ACTIONS = new Set(['send_private_msg', 'send_msg', 'send_group_msg', 'send_private_forward_msg', 'send_group_forward_msg']);
-// Always asked, whatever the prefix says: raw packets, login secrets, her profile, people and groups.
-const QQ_ASK_ACTIONS = new Set(['send_packet', 'get_cookies', 'get_csrf_token', 'get_rkey', 'get_credentials', 'set_qq_profile', 'set_qq_avatar', 'delete_friend', 'set_group_kick', 'set_group_ban', 'set_group_whole_ban', 'set_group_admin', 'set_group_leave', 'set_restart']);
-const QQ_SPACE_WRITE = /(qzone|feed|moment|shuoshuo)/i;
-const qqReadOnly = (a) => /^(get_|fetch_|can_|list_|search_)/.test(a) || a.includes('preview') || a.endsWith('_check') || a === 'ocr_image';
-// download_file fetches a URL onto her computer's disk (11-28: 362 MB left on it): without asking only from QQ's own
-// media hosts — a picture or file someone sent her — and never with headers of its own (a cookie, a token).
-const QQ_MEDIA_HOST = /(^|\.)(qpic\.cn|qq\.com\.cn|qq\.com|qlogo\.cn|gtimg\.cn)$/i;
-const qqMediaDownload = (params) => {
-  if (params?.headers !== undefined && params.headers !== '' && !(Array.isArray(params.headers) && !params.headers.length)) return false;
-  try { const u = new URL(String(params?.url ?? '')); return (u.protocol === 'https:' || u.protocol === 'http:') && QQ_MEDIA_HOST.test(u.hostname); } catch { return false; }
-};
-/** Does any key named file/path appear anywhere in the params (a local file she would send)? */
-const hasFileKey = (v, depth = 0) => depth < 6 && v && typeof v === 'object' && Object.entries(v).some(([k, x]) => k === 'file' || k === 'path' || hasFileKey(x, depth + 1));
-
-/**
- * Approval for a SnowLuma MCP tool call (null = allow, else the reason to ask). The docs/query tools
- * only describe actions; invoke_action* carry an OneBot action in `action` and its params in
- * `params` (or `input`/`args`, JSON string or object). Messages go through the same sendGate as
- * qq_send; files, unknown shapes and everything that changes her account, friends or groups ask.
- * helpers: { recent(k) → ms, now }.
- */
-export function qqToolGate(name, args = {}, cfg = {}, helpers = {}) {
-  const tool = String(name ?? '').startsWith(QQ_TOOL_PREFIX) ? String(name).slice(QQ_TOOL_PREFIX.length) : String(name ?? '');
-  if (QQ_DOC_TOOLS.has(tool)) return null;
-  // query_action* is meant for read-only actions and SnowLuma checks that server-side, but the server
-  // runs in write mode for her: judge the named action here exactly as for invoke_action*.
-  if (!tool.startsWith('invoke_action') && !tool.startsWith('query_action')) return `dsh-dot/qq: unknown QQ tool ${tool}`;
-  const action = typeof args?.action === 'string' ? args.action.trim() : '';
-  if (!action) return `dsh-dot/qq: QQ action call without a readable action name (${tool})`;
-  let params = args.params ?? args.input ?? args.args ?? args.arguments ?? {};
-  if (typeof params === 'string') { try { params = JSON.parse(params); } catch { params = {}; } }
-  if (QQ_ASK_ACTIONS.has(action)) return `dsh-dot/qq: QQ action ${action} (account, people, groups or secrets)`;
-  if (QQ_SPACE_WRITE.test(action) && !/^(get_|fetch_|list_|search_)/.test(action)) return `dsh-dot/qq: QQ action ${action} (QQ space)`;
-  if (qqReadOnly(action)) return null;
-  if (action === 'download_file') return qqMediaDownload(params) ? null : `dsh-dot/qq: QQ action download_file from ${String(params?.url ?? '(no url)').slice(0, 80)} (onto her computer's disk)`;
-  if (QQ_SEND_ACTIONS.has(action)) {
-    if (hasFileKey(params)) return `dsh-dot/qq: QQ action ${action} with a file`;
-    const group = params?.group_id;
-    const to = group ? `group:${group}` : params?.user_id ? `user:${params.user_id}` : '';
-    if (!parseTarget(to, '')) return `dsh-dot/qq: QQ action ${action} without a clear recipient`;
-    const msg = params.message ?? params.messages ?? '';
-    const text = typeof msg === 'string' ? msg : Array.isArray(msg) ? segmentsToText(msg.map((s) => (s?.type === 'node' ? { type: 'text', data: { text: segmentsToText(s.data?.content ?? []) } } : s))) : '';
-    return sendGate({ to, text, images: [] }, { owner: cfg.owner, policy: cfg.sendPolicy, windowMs: (cfg.replyWindowMinutes ?? 30) * 60_000, recent: helpers.recent, now: helpers.now });
-  }
-  return `dsh-dot/qq: QQ action ${action}`;
 }
 
 /**
@@ -521,7 +424,6 @@ export function apply(ctx, config = {}, deps = {}) {
   const ignored = (uin) => { if (cfg.ignore.includes(String(uin))) return 'ignore'; try { if (ctx.get('dshDotCompat')?.ignoredUins?.().includes(String(uin))) return 'qq-bridge'; } catch {} return ''; };
   if (!cfg.token) { cfg.token = randomBytes(24).toString('hex'); writeSettings({ token: cfg.token }); }
   const audit = createAudit(auditFile());
-  installLlmGate(ctx, { name: 'dsh-dot/qq' }); // group scoring is background (scoreAndDeliver); her QQ chats are her conversation
   // Her stickers also live in her phone's album (dot-stickers): re-synced whenever the saved set changes and when the phone comes up.
   let stickerSync = null;
   const stickers = createStickers(join(dshHome(), 'dsh-qq-stickers.json'), { fetch: deps.fetch ?? globalThis.fetch, onChange: () => stickerSync?.schedule() });
@@ -564,28 +466,7 @@ export function apply(ctx, config = {}, deps = {}) {
   /** Is this number his? In a group as in a private chat: the number is what is checked, never a name. */
   qq.isOwner = (userId) => Boolean(qq.owner) && String(userId ?? '') === String(qq.owner);
   qq.status = () => ({ state: qq.state, connected: qq.connected, qq: qq.qq, owner: qq.owner, selfId: qq.selfId, error: qq.error, wsPort: cfg.wsPort, backend: cfg.backend });
-  const setState = (state, error) => { if (qq.state !== state || qq.error !== error) { qq.state = state; qq.error = error; audit({ kind: 'status', state, error }); } if (state === 'connected') void mountMcp(); };
-  // ---- SnowLuma's MCP server (backend snowluma): her 219 OneBot actions as mcp__dot-qq__* ----
-  let mcpFork = null;
-  async function mountMcp() {
-    if (mcpFork || !mcpWanted() || !ctx.plugin) return;
-    const c = computer();
-    const key = gatewayKey();
-    if (!c?.port || !key) { logger.warn(`${QQ_TOOL_PREFIX}* not mounted: no gateway key`); return; }
-    let mcpClient;
-    try { mcpClient = deps.mcpClient ?? await import('@deepseek-ai/dsh-mcp-client'); } catch (err) { logger.error(`${QQ_TOOL_PREFIX}* unavailable: ${err.message}`); return; }
-    if (mcpFork) return;
-    mcpFork = ctx.plugin(mcpClient, {
-      transport: 'stdio', serverName: QQ_SERVER, command: 'npx', args: ['-y', '@snowluma/mcp'],
-      // The key is SnowLuma's HTTP token too (snowlumaConfig): one Bearer satisfies gateway and SnowLuma.
-      env: { SNOWLUMA_MCP_ENDPOINT: `http://127.0.0.1:${c.port}${ONEBOT_ROUTE}`, SNOWLUMA_MCP_TOKEN: key, SNOWLUMA_MCP_MODE: 'write', SNOWLUMA_MCP_EVENTS_URL: '' },
-      failOnStartupError: false, reconnect: { maxAttempts: 1000 },
-    });
-    audit({ kind: 'mcp-mounted' });
-    logger.info(`${QQ_TOOL_PREFIX}* mounted (SnowLuma MCP via the gateway)`);
-  }
-  function unmountMcp() { const f = mcpFork; mcpFork = null; try { f?.dispose?.(); } catch {} }
-
+  const setState = (state, error) => { if (qq.state !== state || qq.error !== error) { qq.state = state; qq.error = error; audit({ kind: 'status', state, error }); } };
   // ---- the VM side: install, configure, start, stop, QR ----
   const vmShell = async (script, timeoutMs = 120_000) => {
     const c = computer();
@@ -712,10 +593,9 @@ export function apply(ctx, config = {}, deps = {}) {
   })());
   /** The gateway key, which the SnowLuma MCP presents as its Bearer token (see snowlumaConfig). */
   const gatewayKey = () => { const c = computer(); const k = String(c?.authHeaders?.()?.[c?.keyHeader ?? 'X-AIO-API-Key'] ?? ''); return /^[\x21-\x7e]{1,256}$/.test(k) ? k : ''; };
-  const mcpWanted = () => sl() && cfg.snowlumaMcp !== false && cfg.snowlumaMcp !== 'false';
   /** Shell lines writing SnowLuma's config. Written into both config/ and data/config/: which one a release reads is not pinned down in its docs. */
   function snowlumaConfigScript() {
-    const { runtime, onebot } = snowlumaConfig({ port: cfg.wsPort, token: cfg.token, httpToken: (mcpWanted() && gatewayKey()) || cfg.token });
+    const { runtime, onebot } = snowlumaConfig({ port: cfg.wsPort, token: cfg.token, httpToken: (sl() && gatewayKey()) || cfg.token });
     return [`${SL_DIR}/config`, `${SL_DIR}/data/config`].map((d) => `mkdir -p ${d}; cat > ${d}/runtime.json <<'EOF'\n${JSON.stringify(runtime, null, 2)}\nEOF\ncat > ${d}/onebot.json <<'EOF'\n${JSON.stringify(onebot, null, 2)}\nEOF`).join('\n');
   }
   qq.configure = async () => {
@@ -777,7 +657,7 @@ export function apply(ctx, config = {}, deps = {}) {
     connect();
     return true;
   };
-  qq.stop = async () => { if (qrFreshTimer) { clearInterval(qrFreshTimer); qrFreshTimer = null; } closeWs(); unmountMcp(); try { await vmShell(KILL_ALL); } catch {} setState('stopped'); audit({ kind: `${cfg.backend}-stopped` }); };
+  qq.stop = async () => { if (qrFreshTimer) { clearInterval(qrFreshTimer); qrFreshTimer = null; } closeWs(); try { await vmShell(KILL_ALL); } catch {} setState('stopped'); audit({ kind: `${cfg.backend}-stopped` }); };
   /** SnowLuma: keep a live code in front of her camera while she scans (QQ's codes last about a minute). */
   let qrFreshTimer = null;
   function keepCameraFresh(phone, firstCode) {
@@ -962,7 +842,7 @@ export function apply(ctx, config = {}, deps = {}) {
     if (ev.self_id !== undefined && ev.self_id !== null) {
       const why = wrongAccount(String(ev.self_id), { qq: qq.qq, owner: qq.owner });
       if (why) {
-        if (qq.state !== 'wrong-account') { closeWs(); unmountMcp(); setState('wrong-account', why); audit({ kind: 'wrong-account', selfId: String(ev.self_id) }); logger.warn(`qq: ${why}`); }
+        if (qq.state !== 'wrong-account') { closeWs(); setState('wrong-account', why); audit({ kind: 'wrong-account', selfId: String(ev.self_id) }); logger.warn(`qq: ${why}`); }
         return;
       }
     }
@@ -999,11 +879,6 @@ export function apply(ctx, config = {}, deps = {}) {
     const text = segmentsToText(segs, selfId);
     if (!text) return;
     const wanted = isGroup ? groupWanted(ev, cfg.groupPolicy, selfId) : true;
-    if (isGroup) {
-      // The last lines of each group, for the scorer's context (kept whether or not she is woken).
-      const g = groupLines.get(String(ev.group_id)) ?? [];
-      g.push(`${who}：${text.slice(0, 120)}`); while (g.length > 8) g.shift(); groupLines.set(String(ev.group_id), g);
-    }
     if (!wanted) return;
     // `fromOwner`: his words in her main line (private only). `owner`: the number is his, wherever it was said — in a
     // group it stays a group message, marked as his.
@@ -1016,7 +891,6 @@ export function apply(ctx, config = {}, deps = {}) {
     if (fromOwner) lastOwnerAt = Date.now();
     recent.set(isGroup ? `group:${msg.groupId}` : `user:${msg.userId}`, Date.now());
     if (recent.size > 500) recent.delete(recent.keys().next().value);
-    if (wanted === 'score') { void scoreAndDeliver(msg, seen); return; }
     deliver(msg, seen);
   }
   /** A sticker someone sent: into her collection (downloaded once, in the background) and named in the text she reads. */
@@ -1097,32 +971,6 @@ export function apply(ctx, config = {}, deps = {}) {
   function emit(msg) {
     audit({ kind: 'message', ...msg, text: msg.text.slice(0, 200), ...(msg.images ? { images: msg.images.length } : {}) });
     for (const fn of listeners) { try { fn(msg); } catch (err) { logger.warn(`qq listener: ${err.message}`); } }
-  }
-  /** groupPolicy 'score': one short model call decides whether this group message wakes her. */
-  const groupLines = new Map();
-  const scoreBudget = new Map(); // group → [timestamps of calls in the last minute]
-  async function scoreAndDeliver(msg, seen = []) {
-    const llm = ctx.get?.('llm');
-    const sel = (() => { try { return ctx.get?.('agentDefaultModel')?.currentSelection?.(); } catch { return null; } })();
-    if (!llm?.stream) return;
-    const now = Date.now();
-    const used = (scoreBudget.get(msg.groupId) ?? []).filter((t) => now - t < 60_000);
-    if (used.length >= cfg.scoreMaxPerMinute) { audit({ kind: 'group-score-skipped', group: msg.groupId, why: 'budget' }); return; }
-    used.push(now); scoreBudget.set(msg.groupId, used);
-    const [provider, model] = cfg.scoreModel ? [cfg.scoreModel.split('/')[0], cfg.scoreModel.split('/').slice(1).join('/')] : [sel?.provider, sel?.model];
-    if (!provider || !model) return;
-    const lines = (groupLines.get(msg.groupId) ?? []).slice(0, -1).join('\n');
-    const { system, user } = scorePrompt({ recent: lines, message: `${msg.who}：${msg.text.slice(0, 300)}`, group: msg.groupId });
-    let text = '';
-    try {
-      const effort = await workEffort(ctx, { provider, model }, 'off'); // one digit out: nothing to think about (and 8 tokens leave no room to)
-      for await (const chunk of llm.stream(background({ provider, model, ...(effort ? { reasoningEffort: effort } : {}), system, maxTokens: 8, messages: [{ role: 'user', content: [{ type: 'text', text: user }] }] }))) {
-        if (chunk?.type === 'text-delta') text += chunk.text ?? chunk.delta ?? '';
-      }
-    } catch (err) { logger.debug(`group score failed: ${err.message}`); return; }
-    const score = parseScore(text);
-    audit({ kind: 'group-score', group: msg.groupId, from: msg.userId, score, raw: text.slice(0, 40), text: msg.text.slice(0, 80) });
-    if (score >= cfg.scoreThreshold) deliver({ ...msg, score }, seen);
   }
   function call(action, params) {
     return new Promise((resolve, reject) => {
@@ -1304,47 +1152,16 @@ export function apply(ctx, config = {}, deps = {}) {
       const off = c.dshComputer.onStatus?.(onState);
       const now = c.dshComputer.status?.();
       if (now) onState(now); else c.dshComputer.ready?.then(() => { if (!gone) void boot(); }); // older computer service: no status()
-      return () => { gone = true; off?.(); closeWs(); unmountMcp(); };
+      return () => { gone = true; off?.(); closeWs(); };
     }, 'dsh-dot/qq: boot with the computer');
-  });
-
-  // Approval in front of qq_send (see defaults.sendPolicy): the owner always; a conversation that is
-  // going on, with text or web images; everything else — new people, silent groups, files from her
-  // devices — is asked, with the live-view-free reason the IM approval card shows.
-  ctx.on('tools/pre-execute', async (exec, next) => {
-    const args = exec.input ?? exec.args ?? exec.arguments ?? {};
-    if (String(exec.name ?? '').startsWith(QQ_TOOL_PREFIX)) {
-      // SnowLuma's MCP tools: docs and reads run; sends go through sendGate; the rest asks.
-      const why = qqToolGate(exec.name, args, { owner: qq.owner, sendPolicy: cfg.sendPolicy, replyWindowMinutes: cfg.replyWindowMinutes }, { recent: (k) => recent.get(k) });
-      if (!why) return next();
-      audit({ kind: 'approval-asked', tool: exec.name, session: exec.agent?.session?.id, action: args?.action, reason: why });
-      return { kind: 'ask', reason: why };
-    }
-    if (exec.name !== 'qq_send') return next();
-    const reason = sendGate(args, { owner: qq.owner, policy: cfg.sendPolicy, windowMs: cfg.replyWindowMinutes * 60_000, recent: (k) => recent.get(k) });
-    if (!reason) return next();
-    audit({ kind: 'approval-asked', tool: exec.name, session: exec.agent?.session?.id, to: args.to, reason });
-    return { kind: 'ask', reason };
   });
 
   /** Would a message to `to` (with these pictures) need his yes? → null, or the reason (sendGate). */
   qq.gateFor = ({ to, text = '', images = [] }) => sendGate({ to, text, images }, { owner: qq.owner, policy: cfg.sendPolicy, windowMs: cfg.replyWindowMinutes * 60_000, recent: (k) => recent.get(k) });
 
-  // The tool she answers with. Only text, only to a user or a group; nothing that manages friends,
-  // groups or files — those are not hers to do from here.
+  // Her stickers: keeping one.
+  ctx.effect(() => { const offs = [registerLands('qq_sticker_keep', async () => null), registerHers('qq_sticker_keep')]; return () => { for (const f of offs) f(); }; }, 'dsh-dot/qq: keeping a sticker is hers');
   ctx.inject(['tools'], (scope) => {
-    scope.effect(() => scope.tools.register({
-      name: 'qq_send',
-      description: '用你的 QQ（电脑端在线）发消息：文字和/或图片。to: "user:<QQ号>"、"group:<群号>" 或 "owner"（和你说话的人）。text 里每一行是单独一条消息，像人打字那样一句一句发。images 是要发的图片，每张直接作为图片发出去（不是链接）："sticker:<id>"（你存的表情包，id 见收到的 [表情包 sticker:…]）；"face:<编号>"（QQ 小黄脸）；图片网址；"phone:screen"（你手机此刻的屏幕截图）；"computer:screen"（你电脑此刻的屏幕截图）；"phone:latest"（你手机里最新的照片/截图/下载）；手机上的路径 "/sdcard/..."；或你电脑上的绝对路径。只在你确实想回或想说时用。',
-      parameters: { type: 'object', properties: { to: { type: 'string' }, text: { type: 'string' }, images: { type: 'array', items: { type: 'string' } } }, required: ['to'], additionalProperties: false },
-      // presentationMeta lands on the durable tool/result: what really went out, for her memory's transcript.
-      output: { schema: { type: 'object', properties: { sent: { type: 'number' } }, required: ['sent'], additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: sendReport(v) }], presentationMeta: (_a, v) => ({ sent: v?.sent ?? 0, said: v?.said ?? [], imagesSent: v?.imagesSent ?? 0, images: v?.images ?? [], ...(v?.interrupted ? { interrupted: true } : {}) }) },
-      async execute(args) {
-        const r = await qq.send(args.to, args.text ?? '', args.images ?? []);
-        const out = { sent: r.sent, said: r.said ?? [], imagesSent: r.imagesSent ?? 0, images: r.images ?? [], ...(r.failed ? { failed: r.failed, textSent: r.textSent } : {}), ...(r.interrupted ? { interrupted: true, unsent: r.unsent, ...(r.error ? { error: r.error } : {}) } : {}) };
-        return r.failed || r.interrupted ? { ...out, note: sendReport(out).split('\n').slice(1).join('\n') } : out;
-      },
-    }), 'dsh-dot/qq: qq_send tool');
     scope.effect(() => scope.tools.register({
       name: 'qq_sticker_keep',
       description: '把一张图存成你自己的表情包，以后说话时会自己挑着用。image：别人发给你的表情包就写它的 "sticker:编号"（消息里 [表情包 sticker:…] 那个）；"phone:latest"（你手机里刚保存的图，在 App 里长按图片保存后用这个）、手机上的路径 "/sdcard/..."，或图片网址。note 是你给它起的名字，照你自己的叫法（比如 "无语"、"又在偷乐"），以后挑的时候看的就是它。你挑过的排在前面。存下的也会同步到手机相册的 dot-stickers 里。',
@@ -1354,24 +1171,11 @@ export function apply(ctx, config = {}, deps = {}) {
     }), 'dsh-dot/qq: qq_sticker_keep tool');
   });
 
-  ctx.inject(['systemPrompt'], (scope) => {
-    // Her QQ is hers: the section goes only to her sessions (compat says whose a session is; without
-    // compat, every session, as before). Another plugin's session has no qq_send to use it with.
-    const hers = (c) => { try { const o = ctx.get('dshDotCompat')?.ownerOf?.(c); return o === undefined || o === 'dot'; } catch { return true; } };
-    scope.effect(() => scope.systemPrompt.section({
-      name: 'qq:channel',
-      order: 61,
-      text: (c) => (qq.connected && hers(c)
-        ? channelText({ qq: qq.qq, owner: qq.owner, groupPolicy: cfg.groupPolicy, stickers: stickers.prompt() })
-        : ''),
-    }), 'dsh-dot/qq: channel section');
-  });
-
   ctx.inject(['commands'], (scope) => {
     scope.effect(() => scope.commands.register({
       name: 'qq',
-      description: 'her QQ on the computer (NapCat or SnowLuma): status; "install" (NapCat + QQ), "install snowluma", "backend <napcat|snowluma>", "account <number>", "start", "stop", "qr" (login QR → her camera and album), "log", "clean [napcat]" (free disk: installer leftovers, caches; with napcat also NapCat itself), "stickers [sync]" (her collection and how much of it is in the phone album; sync pushes now), "owner <number>", "group <mention|all|none|score>" (which group messages wake her)',
-      input: { hint: '[install [snowluma] | backend <napcat|snowluma> | account <n> | start | stop | qr | log | clean [napcat] | stickers [sync] | owner <n> | group <mention|all|none|score>]' },
+      description: 'her QQ on the computer (NapCat or SnowLuma): status; "install" (NapCat + QQ), "install snowluma", "backend <napcat|snowluma>", "account <number>", "start", "stop", "qr" (login QR → her camera and album), "log", "clean [napcat]" (free disk: installer leftovers, caches; with napcat also NapCat itself), "stickers [sync]" (her collection and how much of it is in the phone album; sync pushes now), "owner <number>", "group <mention|all|none>" (which group messages wake her)',
+      input: { hint: '[install [snowluma] | backend <napcat|snowluma> | account <n> | start | stop | qr | log | clean [napcat] | stickers [sync] | owner <n> | group <mention|all|none>]' },
       handler: async ({ rawInput }) => {
         const [verb, arg] = String(rawInput ?? '').trim().split(/\s+/);
         let extra = '';
@@ -1387,8 +1191,8 @@ export function apply(ctx, config = {}, deps = {}) {
           else if (verb === 'account' && arg) { qq.setAccount(arg); extra = `\naccount set: ${arg}; /qq start`; }
           else if (verb === 'owner' && arg) { qq.setOwner(arg); extra = `\nowner set: ${arg}`; }
           else if (verb === 'group') {
-            if (['mention', 'all', 'none', 'score'].includes(arg)) { cfg.groupPolicy = arg; writeSettings({ groupPolicy: arg }); audit({ kind: 'group-policy', policy: arg }); extra = `\ngroup policy: ${arg}`; }
-            else extra = `\ngroup policy: ${cfg.groupPolicy} (mention | all | none | score — score rates each message with a short model call, threshold ${cfg.scoreThreshold})`;
+            if (['mention', 'all', 'none'].includes(arg)) { cfg.groupPolicy = arg; writeSettings({ groupPolicy: arg }); audit({ kind: 'group-policy', policy: arg }); extra = `\ngroup policy: ${arg}`; }
+            else extra = `\ngroup policy: ${cfg.groupPolicy} (mention | all | none)`;
           }
           else if (verb === 'clean') {
             // Installer leftovers, QQ's hot-update downloads, apt's cache, logs trimmed; `clean napcat` also removes NapCat's install.
@@ -1437,7 +1241,7 @@ export function apply(ctx, config = {}, deps = {}) {
           }
         } catch (err) { extra = `\nerror: ${err.message}`; }
         const s = qq.status();
-        return { kind: 'success', text: `qq: ${s.state}${s.error ? ` — ${s.error}` : ''} · backend: ${s.backend}${sl() ? ` · mcp: ${mcpFork ? 'mounted' : 'not mounted'}` : ''}\naccount: ${s.qq || '(not set)'} · owner: ${s.owner || '(not set — /qq owner <your QQ number>)'} · connected: ${s.connected} · ws: ${s.wsPort} in the computer${notAnswered()}${extra}` };
+        return { kind: 'success', text: `qq: ${s.state}${s.error ? ` — ${s.error}` : ''} · backend: ${s.backend}\naccount: ${s.qq || '(not set)'} · owner: ${s.owner || '(not set — /qq owner <your QQ number>)'} · connected: ${s.connected} · ws: ${s.wsPort} in the computer${notAnswered()}${extra}` };
       },
     }), 'dsh-dot/qq: /qq command');
   });

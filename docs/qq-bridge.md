@@ -36,13 +36,13 @@
 
 | 会话 | 藏掉 |
 |---|---|
-| `dot` | qq-bridge 的 `mcp__snowluma__*`、`mcp__snowluma-host__*`、`mcp__web-search-safe__*`（`compat.hideBridgeTools`）；她的手机和电脑的工具、`bash`、`qq_send`（设备是手的事）。她的会话自己还把不是她的全局工具都藏起来（src/trunk/） |
-| `hand` | 只留在 `src/lands.js` 登记过「落在哪」的工具（手机、浏览器、`bash` 和它的 job、查资料），其中她自己的（`account` `qq_send` `qq_sticker_keep`、`mcp__dot-qq__*`）和 qq-bridge 的也不给 |
-| `qqb-sandbox` | dsh-dot 的全部：`account` `qq_send` `qq_sticker_keep`、`phone_*`、`browser_*`、`mcp__dot-qq__*` |
-| `qqb-owner` | 她自己的：`account` `qq_send` `qq_sticker_keep`、`mcp__dot-qq__*`；手机和电脑给（`compat.ownerDevices`） |
+| `dot` | qq-bridge 的 `mcp__snowluma__*`、`mcp__snowluma-host__*`、`mcp__web-search-safe__*`（`compat.hideBridgeTools`）；她的手机和电脑的工具、`bash`（设备是手的事）。她的会话自己还把不是她的全局工具都藏起来（src/trunk/），工具包说是她的（`registerHers`：`account`、`qq_sticker_keep`）除外 |
+| `hand` | 只留在 `src/lands.js` 登记过「落在哪」的工具（手机、浏览器、`bash` 和它的 job、查资料、她的 `account` `qq_sticker_keep`），其中 qq-bridge 的不给 |
+| `qqb-sandbox` | dsh-dot 的全部：`account` `qq_sticker_keep`、`phone_*`、`browser_*` |
+| `qqb-owner` | 她自己的：`account` `qq_sticker_keep`；手机和电脑给（`compat.ownerDevices`） |
 | `other` | 她自己的那些（`account` 里存着她 App 的密码，不给任何第三方会话）；手机电脑照旧 |
 
-名单在 `src/tool-prefixes.js`（`DOT_TOOLS` / `DOT_TOOL_PREFIXES`、`PHONE_TOOLS`、`COMPUTER_TOOLS`），测试会把它和源码里所有 `tools.register` 对账，加工具忘了归类会直接红。
+名单在 `src/tool-prefixes.js`（`DOT_TOOLS`、`PHONE_TOOLS`、`COMPUTER_TOOLS`），测试会把它和源码里所有 `tools.register` 对账，加工具忘了归类会直接红。
 
 **3. 电脑。** subprocess provider 只看得到命令的 cwd：
 

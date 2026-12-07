@@ -13,7 +13,7 @@ Her QQ on her computer: [NapCat](https://github.com/NapNeko/NapCatQQ) (a headles
 - 只在电脑组件报告 `ready`（网关已加密钥、端口转发已关）之后才连；电脑报告 `unsafe` 时 QQ 不连，状态 `blocked`。
 - 连续连不上（每 6 次）会查一下 QQ 进程还在不在，不在就重新 `/qq start`。
 - OneBot token 第一次生成后存在 `~/.dsh/dsh-qq.json`（只有你能读，0600）。
-- **只认她的号**：连上后每个事件都带登录的 QQ 号（`self_id`）。不是 `account` 设的号——尤其是 `owner`（你）的号——立刻断开、卸掉 QQ 工具、不处理任何消息，状态 `wrong-account`。没设 `account` 时也不会接受你的号。
+- **只认她的号**：连上后每个事件都带登录的 QQ 号（`self_id`）。不是 `account` 设的号——尤其是 `owner`（你）的号——立刻断开、不处理任何消息，状态 `wrong-account`。没设 `account` 时也不会接受你的号。
 
 ## 第一次
 
@@ -26,7 +26,7 @@ Her QQ on her computer: [NapCat](https://github.com/NapNeko/NapCatQQ) (a headles
 
 然后她（或你在「手机」标签页里）打开 QQ → 右上角 + → 扫一扫 → 在手机上确认"电脑登录"。这就是真实的 QQ 多端登录流程——她的手机授权她的电脑。登录态保存在 VM 里，以后 `/qq start` 用账号快速登录，不用再扫。
 
-`/qq` 看状态，`/qq stickers [sync]` 看表情包和手机相册的同步（见下面表情包那行），`/qq log` 看日志（NapCat 或 SnowLuma 的日志和进程；SnowLuma 下还有监听端口和 WebUI 密码；安装中就是安装日志），`/qq stop` 停，`/qq owner <号>` 指定"你"——必须手动指定，不会从谁先私聊自动学。全部子命令：`install [snowluma]`、`backend <napcat|snowluma>`、`account <号>`、`start`、`stop`、`qr`、`log`、`owner <号>`、`group <mention|all|none|score>`。
+`/qq` 看状态，`/qq stickers [sync]` 看表情包和手机相册的同步（见下面表情包那行），`/qq log` 看日志（NapCat 或 SnowLuma 的日志和进程；SnowLuma 下还有监听端口和 WebUI 密码；安装中就是安装日志），`/qq stop` 停，`/qq owner <号>` 指定"你"——必须手动指定，不会从谁先私聊自动学。全部子命令：`install [snowluma]`、`backend <napcat|snowluma>`、`account <号>`、`start`、`stop`、`qr`、`log`、`owner <号>`、`group <mention|all|none>`。
 
 ## 扫码登录（`/qq qr`）
 
@@ -47,27 +47,11 @@ QQ 的电脑登录码**不接受相册导入，只认摄像头**。她手机的�
 | 她回 | 只有 `send`：一次一到三条，一条一条按长度隔开发；不写 `to` 就发回刚才消息来的地方。发的途中那边又来了消息，没发的不发，结果里照实告诉她。**要不要先问你**（`sendPolicy: reply`）：发给你、回最近 30 分钟内找过她的人或群不问；发到别处或带图，`qq.js` 的 `sendGate` 判，要问就不发，理由给她。见 INTERFACES.md §2 |
 | 图片网址规则 | 只接受公网 `http`/`https`、端口 80/443、不带账号密码；回环、私网、链路本地（含 169.254.169.254）、组播、`localhost`/`*.local`/`*.internal`/单段主机名一律拒绝并报错（NapCat 在 VM 里下载，防止它访问 VM 内部服务）。公网域名解析到内网（DNS rebinding）这里拦不住 |
 | 别人发图给她 | **她直接看得到**：进她会话的消息里的图和表情包，dot/qq 取到字节（图片走 QQ 给的网址，经同一套公网 URL 检查；表情包用 `stickers.js` 里已下载的那份），存进 dsh 的附件仓库，跟在消息里那张图的文字后面。文字不变：`[表情包 sticker:<id>]`、`[图片 <网址>]`。每条消息最多 `imageSeeMax`（4）张，只收 PNG / JPEG / GIF / WebP。没有附件仓库、取不到、存不进：就是纯文字，日志 warn 一次 |
-| 表情包 | 别人发的表情包（QQ 标 `sub_type: 1`；QQ 自带的大表情 mface 的 summary 是 `[？]`、`[doge]` 这种短方括号，也算）进文本是 `[表情包 sticker:<id>]`，同时下载到 `~/.dsh/stickers/`，列表在 `~/.dsh/dsh-qq-stickers.json`（最多 300 张，先进先出）。她 `send` 的 `sticker` 写它的编号就发出去。存下的每一张都同步到手机相册的 `dot-stickers`；`/qq stickers` 看 `stickers: N saved · phone: N/M synced`，`/qq stickers sync` 立刻推一次 |
-| 手机上 QQ 的通知 | 不进她的会话；手机 QQ 照常可以看空间、看群、发图 |
+| 表情包 | 别人发的表情包（QQ 标 `sub_type: 1`；QQ 自带的大表情 mface 的 summary 是 `[？]`、`[doge]` 这种短方括号，也算）进文本是 `[表情包 sticker:<id>]`，同时下载到 `~/.dsh/stickers/`，列表在 `~/.dsh/dsh-qq-stickers.json`（最多 300 张，先进先出）。她 `send` 的 `sticker` 写它的编号就发出去；她和她的手可以用 `qq_sticker_keep` 自己存一张（手机里刚存的图、手机上的路径、网址）。存下的每一张都同步到手机相册的 `dot-stickers`；`/qq stickers` 看 `stickers: N saved · phone: N/M synced`，`/qq stickers sync` 立刻推一次 |
+| 手机上 QQ 的通知 | 和别的 App 一样：手机的通知设置放行的，几秒内的合成一条通知消息进她的会话（见 [phone.md](phone.md)）。电脑 QQ 连着时不会自动静音，不想重复就 `/phone notify mute com.tencent.mobileqq`。手机 QQ 照常可以看空间、看群、发图 |
 | 她能做什么 | 发文字和图片。加好友、进群、撤回、发文件都没有工具 |
 
 - **早期软件**：SnowLuma 很新，QQ 版本一变钩子可能就失效（所以屏蔽了热更新）。出问题先 `/qq log`，不行就 `/qq backend napcat`。
-
-### 219 个 action（MCP）
-
-`snowlumaMcp: true`（snowluma 后端下默认开）时，WebSocket 连上后挂载 SnowLuma 官方的 MCP 服务器（`npx -y @snowluma/mcp`），工具名 `mcp__dot-qq__*`。它经网关的第二个认证路径 `/dsh-dot/onebot/` → VM 内 `127.0.0.1:3000`（同一个 conf 文件）访问 SnowLuma 的 HTTP API。MCP 只发一个 `Authorization: Bearer`：网关验它、原样透传，SnowLuma 再验同一个头，所以 HTTP 服务器的 accessToken 就是**网关密钥**；WS 仍用 OneBot token。
-
-审批（`qqToolGate`）：
-
-| 调用 | 结果 |
-|---|---|
-| 文档类（`list_actions`、`search_actions`、`get_action`、`list_categories`、`get_runtime_info`、`query_action*`） | 直接跑 |
-| 只读 action（`get_*`、`fetch_*`、`can_*`、`list_*`、`search_*`、`*preview*`、`*_check`、`ocr_image`）；`download_file` 只在网址是 QQ 自己的媒体域名（别人发给她的图和文件）且不带自定义 headers 时 | 直接跑 |
-| 发消息（`send_private_msg`、`send_group_msg`、`send_msg`、两个 forward） | 和 `qq_send` 同一道 `sendPolicy` 审批；参数里有 `file`/`path` 视为本地文件，问 |
-| `send_packet`、`get_cookies`、`get_csrf_token`、`get_rkey`、改资料/头像、删好友、踢人/禁言/设管理/退群、`set_restart`、QQ 空间发/删 | 永远问 |
-| 其他所有 action、读不出 action 名的调用 | 问，理由里写 action 名 |
-
-**前提**：SnowLuma 从工作目录读 `config/`，我们在 `/root/snowluma` 里启动它。它的 MCP（`@snowluma/mcp`）在**宿主机**（你的电脑，不是 VM）上用 `npx -y` 跑，SnowLuma 的说明要求宿主有 `npx` 且 Node ≥ 24.22；不满足时插件不会单独报错，只是 `mcp__dot-qq__*` 不出现，收发消息照常（`/qq` 里看 `mcp: mounted / not mounted`）。
 
 ## 配置
 
@@ -75,13 +59,12 @@ QQ 的电脑登录码**不接受相册导入，只认摄像头**。她手机的�
 |---|---|---|
 | `backend` | `napcat` | `napcat` / `snowluma`；`/qq backend <名>` 可改 |
 | `snowlumaVersion` | 无 | 固定 SnowLuma 的 release tag；空 = latest |
-| `snowlumaMcp` | `true` | snowluma 后端下挂载 SnowLuma 的 MCP（`mcp__dot-qq__*`） |
 | `qq` / `DSH_DOT_QQ_ACCOUNT` | 无 | 账号；`/qq account` 也写进 `dsh-qq.json` |
 | `owner` | 无 | 你的 QQ 号；`/qq owner <号>` 设置。只有它的私聊算你本人的话 |
 | `wsPort` | `3001` | VM 内的 OneBot WS 端口（只听回环）。dsh 经网关的**认证**路径连它：插件在 VM 的 `/opt/gem/nginx/dsh-dot-napcat.conf` 放一个 `location /dsh-dot/napcat/`，网关先验密钥再转进来 |
 | 校验 | 账号和 `owner` 必须是 5–12 位数字，`wsPort` 必须是 1–65535 的整数（它们会拼进 VM 里的 root shell 命令）；`/qq account`、`/qq owner` 输错直接报错，`dsh-qq.json` 里的非法值按未设置处理并警告 |
-| `groupPolicy` | `mention` | 群消息：`mention`（@她）/ `all` / `none` / `score`。`/qq group <值>` 可改。`score`：没 @ 她的群消息先用一次很短的模型调用打 0–10 分（和她相关、问到她、她明显有话说才高分），到 `scoreThreshold`（默认 7）才叫醒她，@ 永远算；每群每分钟最多 `scoreMaxPerMinute`（6）次打分；`scoreModel`（"provider/model"）可指定便宜模型，默认用当前模型。这就是"价值评分插话" |
-| `sendPolicy` | `reply` | `qq_send` 审批：`reply`（见上表）/ `always`（除了你，发谁都问）/ `off`（不问） |
+| `groupPolicy` | `mention` | 群消息：`mention`（@她）/ `all` / `none`。`/qq group <值>` 可改。旧设置文件里的 `score` 按 `mention` 算 |
+| `sendPolicy` | `reply` | 发消息要不要先问你（`sendGate`，她的 `send` 发到别处或带图时用）：`reply`（见上表）/ `always`（除了你，发谁都问）/ `off`（不问） |
 | `replyWindowMinutes` | `30` | `reply` 策略里"最近给她发过消息"的时间窗 |
 | `imageSeeMax` | `4` | 叫醒她的消息里，每条最多让她看几张图 / 表情包；0 = 只给文字 |
 | `githubProxy` / `DSH_DOT_GITHUB_PROXY` | 无 | 安装脚本下载 GitHub 资源的镜像前缀 |

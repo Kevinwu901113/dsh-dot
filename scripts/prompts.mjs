@@ -25,8 +25,6 @@ import { fileURLToPath } from 'node:url';
   }
 }
 const P = await import('../src/prompts.js');
-const Q = await import('../src/qq/qq.js');
-const { deviceText } = await import('../src/phone/phone.js');
 
 // ── samples ──
 // A sample card (<home>/persona.md is his), and a sample of her memory file (<home>/her/记忆.md).
@@ -48,8 +46,6 @@ async function herSystem({ memory = '', ask = false }) {
 }
 
 export const entries = [
-  { id: 'phone', group: 'system', name: '手机', note: '手机开着时才有，只在不拿手机工具的会话里（compat 把手机工具藏起来的会话，如关了 compat.ownerDevices 的 qq-bridge 管理员私聊）；设了手机号（/phone number）才有那一句；表情包段要 qq 组件在。手怎么用手机不在任何系统提示里，只在工具里（下一条）', files: ['phone.hers', 'phone.device.number', 'phone.stickers'],
-    render: () => variant([['设了手机号', deviceText('13800138000')], ['没设手机号', deviceText()], ['没有 qq 组件', deviceText('', { qq: false })]]) },
   { id: 'phone-tools', group: 'system', name: '手机的工具（手拿到的）', note: '手机就是这七个工具：说明（.look-tool 等）和工具的返回就是手知道的全部。每个动作回同一个样子：第一行前台 App 和这一步做了什么，屏幕上读得出的字和上一次一样时照实说只是字一样（图片、网页里的字读不出来），下面一行一个东西 [号] 类型「字」(x,y)（类型词在 phone.kinds）。号、字在动手前对着新读的屏幕再认一次；认不准就不做，带着现在的屏幕说一句为什么。所有返回的句子在 phone.said（每行 键=句子；lands.* 是给闸看的「这一步落在哪」）',
     files: ['phone.look-tool', 'phone.tap-tool', 'phone.type-tool', 'phone.swipe-tool', 'phone.key-tool', 'phone.open-tool', 'phone.wait-tool', 'phone.said', 'phone.kinds'],
     render: async () => {
@@ -81,15 +77,9 @@ export const entries = [
       return variant([...T.toolDefs().map((d) => [`${d.name} 说明`, d.description]), ['browser_open', open.text], ['browser_act（打字并回车）', type.text], ['browser_act（旧 ref）', stale.text], ['browser_act（字有两个）', many.text], ['browser_look（find）', find.text],
         ['browser_act 给闸看的一行', await tools.lands('browser_act', { do: 'click', target: 'e9' })], ['bash 给闸看的一行', P.fill(P.table('computer.said')['lands.bash.in'], { command: 'ls ~/Downloads', workdir: '/home/gem' })]]);
     } },
-  { id: 'qq', group: 'system', name: '电脑上的 QQ', note: 'QQ 连上时才有', files: ['qq.channel', 'qq.channel.owner', 'qq.channel.score', 'qq.stickers', 'qq.channel.no-stickers', 'qq.faces'],
-    render: () => variant([['设了主人、群消息先打分、有表情包', Q.channelText({ qq: '123456789', owner: '987654321', groupPolicy: 'score', stickers: STICKERS })], ['都没有', Q.channelText({ qq: '123456789', owner: '', groupPolicy: 'mention', stickers: '' })]]) },
-  { id: 'qq-send', group: 'wake', name: 'qq_send 的结果', note: 'qq_send 发给他的气泡发到一半他又说话：剩下的不发', files: ['qq.send-interrupted'],
-    render: () => Q.sendReport({ sent: 1, interrupted: true, unsent: ['那家店我去过', '还挺好吃的'] }) },
   { id: 'ask', group: 'call', name: '问外面的模型（ask）', note: '设了 dot.ask.command 才有这个工具（没设时工具列表里没有它，提示词也不提）。她把不懂的梗、词、知识写成一句 question，代码在本机起那个命令（如 agy -p）问一次：发出去的只有 .frame 加她的 question，不带聊天原文、记忆、人设。回答原样给她，后面一行注明是谁说的、没核实、今天还能问几次（.answer）；没问成如实说原因（.failed）。不自动记进记忆',
     files: ['dot.ask-tool', 'dot.ask.frame', 'dot.ask.answer', 'dot.ask.failed'],
     render: () => variant([['ask 工具说明（name: Gemini，perDay: 50）', P.prompt('dot.ask-tool', { name: 'Gemini', limit: '一天最多问 50 次。' })], ['发出去的全部', P.prompt('dot.ask.frame', { question: '「哈基米」是什么梗？' })], ['问到了', P.prompt('dot.ask.answer', { answer: '「哈基米」原是日语「蜂蜜」的音译，后来在网上成了对猫的昵称……', name: 'Gemini', left: '今天还能问 49 次。' })], ['没问成', P.prompt('dot.ask.failed', { why: '等了 90 秒没回，停掉了', left: '今天还能问 48 次。' })]]) },
-  { id: 'score', group: 'call', name: '群消息打分', note: '群消息值不值得她插一句（群消息设成打分时）', files: ['qq.score.system', 'qq.score.who', 'qq.score.user'],
-    render: () => { const r = Q.scorePrompt({ recent: '阿满：今晚谁打瓦\n老王：我', message: '小点你上次说的那个耳机多少钱', group: '123456' }); return variant([['system', r.system], ['user', r.user]]); } },
   { id: 'trunk', group: 'system', name: '她的整段系统提示词', note: '（src/trunk/）她只有这一份系统提示词，挂在她自己的 agent 上（complete 段，宿主的段和运行时上下文都不要）。顺序固定：行为说明（.behavior，800 字以内：怎么读进来的消息、怎么说话、不必句句接、系统消息是什么），各部件自己的用法（各 300 字以内：手 .hands.usage、定时 .clock.usage、问外面的模型 .ask.usage——没设 dot.ask 时没有这一块），人设卡原文（<home>/persona.md，一字不改），她的记忆（<home>/her/记忆.md，她自己用 write / edit 写）：这一块整个是记忆盒子给的（src/memory-box/，它的字在 src/memory-box/texts/ 里，不在这个页面改）：第一行是标题，后面跟代码写的用量（# 你的记忆 [用了多少/上限 字]，上限 dot.memory.limit，默认 3600），下面是用法，再下面是文件原文；写入会超上限时她收到的拒绝也是盒子的字。记忆文件在她的会话起来、恢复时读一次、宿主压缩之后再读一次。',
     files: ['dot.trunk.behavior', 'dot.trunk.hands.usage', 'dot.trunk.clock.usage', 'dot.trunk.ask.usage'],
     render: async () => { const t = await herSystem({ memory: SAMPLE_MEMORY, ask: true }), e = await herSystem({ memory: '' }); return variant([['设了 dot.ask，记忆里有东西', t], ['没设 dot.ask、记忆还是空的：行为说明和最后一段（人设卡同上）', `${e.split('\n\n# 你是')[0]}\n\n……\n\n# 你的记忆${e.split('# 你的记忆')[1]}`]]); } },
@@ -102,6 +92,12 @@ export const entries = [
   { id: 'trunk-host', group: 'wake', name: '宿主自己送进她会话的消息', note: '宿主会绕过入口直接往她的会话里放消息：到点的提醒、她的任务在别处被改的通知（dsh-schedule）、手结束的通知（dsh-subagent）、他在 dsh 界面里直接打的字。主干在每一步开始前（agent/pre-step）把它们换成和别的消息一样的信封：第一行时间和「系统（这不是谁发来的消息）」（他打的字是 .typed，下一行 [他]：），下面只有事实。消息的 id 和来源不变，只换内容。读不出来的，照原文给她并说明。这之后 send 不写 to 就发给他',
     files: ['dot.trunk.reminder', 'dot.trunk.reminder.raw', 'dot.trunk.reminder.change', 'dot.trunk.reminder.how', 'dot.trunk.reminder.change.raw', 'dot.trunk.result', 'dot.trunk.result.how', 'dot.trunk.result.none', 'dot.trunk.result.omitted', 'dot.trunk.result.raw', 'dot.trunk.typed'],
     render: async () => { const C = await import('../src/trunk/clock.js'); const T = await import('../src/trunk/text.js'); const Ch = await import('../src/trunk/channel.js'); const at = Date.parse('2026-12-05T14:30:00+08:00'); const env = (e) => T.envelope({ at, ...e }); const r = (p) => ['[SCHEDULE REMINDER]', 'This is a scheduled message from the user', 'schedule_id_json: "t1"', 'occurrence_at: 2026-12-05T06:30:00.000Z', `reminder_prompt_json: ${JSON.stringify(p)}`].join('\n'); const m = (text) => ({ content: [{ type: 'text', text }] }); return variant([['一条提醒到点', env(C.scheduleEvent(m(r('问他面试怎么样'))))], ['同时到点的几条', env(C.scheduleEvent(m(['[SCHEDULE REMINDER BATCH]', 'This is a scheduled message from the user', `reminders_json: ${JSON.stringify([{ reminder_prompt: '喝水' }, { reminder_prompt: '看天气' }])}`].join('\n'))))], ['读不出来的提醒', env(C.scheduleEvent(m('[SCHEDULE REMINDER]\nreminder_prompt_json: {坏的')))], ['她的提醒在别处被改了', env(C.scheduleEvent(m('[SCHEDULE CHANGE]\nchange: updated\nschedule_id_json: "t1"\nschedule_title_json: "问面试"')))], ['手办完了', env({ kind: 'result', text: P.prompt('dot.trunk.result', { how: '办完了', said: '东莞明天多云，12 到 19 度' }) })], ['手被叫停了', env({ kind: 'result', text: P.prompt('dot.trunk.result', { how: '被叫停了', said: '查到一半' }) })], ['他在 dsh 里直接打字', env(Ch.typedEvent(m('在吗')))], ['手的通知没认出来', env({ kind: 'result', text: P.prompt('dot.trunk.result.raw', { how: '办完了', raw: 'Background subagent agent-1 finished.\nIts last words were:\n…' }) })]]); } },
+  { id: 'trunk-notice', group: 'wake', name: '手机上的通知', note: '她手机上来的通知（手机的通知设置放行的 App）几秒内的合成一条送进她的会话：第一行时间和 .notice.label，下面一行一条「包名：标题 — 内容」（代码拼的）。要看要回得去手机上（交给手）',
+    files: ['dot.trunk.notice.label'],
+    render: async () => { const T = await import('../src/trunk/text.js'); return T.envelope({ at: Date.parse('2026-12-05T14:30:00+08:00'), kind: 'notice', label: P.prompt('dot.trunk.notice.label').trim(), text: 'com.tencent.mm：张三 — 在吗\ncom.xingin.xhs：小红书 — 你关注的人更新了笔记' }); } },
+  { id: 'stickers', group: 'system', name: '她存的表情包清单', note: 'src/qq/stickers.js 的 prompt()：现在没有部件把它放进她的提示词',
+    files: ['qq.stickers'],
+    render: () => STICKERS },
   { id: 'trunk-hands', group: 'wake', name: '交给手、阀门', note: '她的手是宿主原生的子代理（hand 工具，只有一个预设 dot-hands，她只写要办的事），办完宿主送回一条通知；同时交几件都行。手一开始只拿到这三句（.hand.note）。她和手的每一次调用之前都过同一个阀门，只有一条规矩：不花钱（.gate.money）。阀门不认识任何工具：它看调用的输入里有没有付款链接，再看工具包说的「这一步落在哪」（落在哪个 App、哪个页面、哪个元素、打开哪个链接，不含打的字和搜的词）里有没有付款链接、钱的 App 或网站、付款按钮上的字。what 就是那一行；拒绝的原因手看得到，手停下把问题写在最后的话里交回；阀门不记任何状态',
     files: ['dot.trunk.hand.note', 'dot.trunk.gate.money', 'dot.trunk.send.lands'],
     render: () => variant([['手一开始拿到的', P.prompt('dot.trunk.hand.note')], ['她的 send 给阀门看的一行', P.prompt('dot.trunk.send.lands', { to: 'user:987654321' })], ['手机上碰到钱', P.prompt('dot.trunk.gate.money', { what: '在 支付宝（com.eg.android.AlipayGphone） 里点 [7] 按钮「确认支付」(540,2100)' })], ['带着付款链接', P.prompt('dot.trunk.gate.money', { what: '打开一个付款的链接' })]]) },

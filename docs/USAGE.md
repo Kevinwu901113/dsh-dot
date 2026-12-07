@@ -33,7 +33,7 @@ README 讲她是谁、怎么装；这里是装好以后查的东西：组件、�
 /dot [status|trunk probe|trunk chance]
 /phone [on|off|doctor [fix <id>]|accept [GB]|size <GB>|number <号码>|restart|retry|screenshot|notifications|notify [mute|wake <包名>]]
 /computer [on|off]
-/qq [install [snowluma]|backend|account|owner|start|stop|qr|log|clean [napcat]|stickers [sync]|group <mention|all|none|score>]
+/qq [install [snowluma]|backend|account|owner|start|stop|qr|log|clean [napcat]|stickers [sync]|group <mention|all|none>]
 ```
 
 ## 页面
