@@ -50,6 +50,7 @@ key 只用在请求头里：不写进日志、审计、状态和任何文件；�
 | `recall(e)` | 只对 `message`：这条消息的群和发话人的卡（不含他）、今天到期的、她系统提示里那份笔记之后变了的栏（每次变化说一次；她自己用工具改的不说）、事实条（一次模型调用挑，最多等 `factsWaitMs`）、翻出来的原话（最多等 `recallWaitMs`）。主干在 `dot.recall.timeoutMs` 后不再等、截到 `dot.recall.maxChars` |
 | `moment('opened', { how })` | 重新定下她那一块；`start`、`compact` 时开一个新的「段」（`memory.window`，召回不翻这一段里的话，它们在她的上下文里），`resume` 沿用。别的时刻：没有 |
 | `status()` | `/dot status` 里几行：三栏用量、卡、原话和上次整理后的行数、日记到哪天、模型（或没配置时哪些关着）、今天的调用数和 token、召回的后端和状态、最近的警告 |
+| `command(text)` | `/dot memory`：`show`（默认；`memory.md` 的内容加事实条数、原话行数）、`consolidate`（现在就整理一次，回改了什么或为什么没成） |
 
 ## 原话库怎么记
 

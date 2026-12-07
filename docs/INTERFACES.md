@@ -174,6 +174,7 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 
 - `/dot` 或 `/dot status`：会话、预设、工具、系统提示各块字数、QQ 与等着送进去的、主动机会、记忆盒子的 `status()`、降级、探针文件。
 - `/dot trunk probe`：写并显示探针（`<dsh home>/dsh-dot-trunk-probe.json`）。
+- `/dot memory [...]`：后面的字原样交给记忆盒子的 `command(text)`，回它给的字（截到 8000 字）；盒子没有这个调用就说没有。
 - `/dot trunk chance`：见 §5。
 - `dshDotTrunk` 服务（兼容层用）：`home`、`session()`、`hers(id, cwd)`、`isHand(id, cwd, header)`。兼容层把手归为 `hand`：只给在 `src/lands.js` 登记过的工具，其中她自己的和 qq-bridge 的也不给（§3）。
 
@@ -192,6 +193,7 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 | `moment('opened', { how })` | 她的会话可用：`start`（刚开）、`resume`（续上），以及宿主的 `compaction/end` 之后（`compact`） |
 | `moment('hand', { id, live })` | 她的一只手来了（`live: true`）、走了（`false`） |
 | `status()` | `/dot status` 里的一行 |
+| `command(text)`（可选） | 他打 `/dot memory <text>` 时 |
 
 盒子出的错都不挡她：审计 `trunk-part-error`（`part: memory`、哪个调用），当作没有返回；`check` 出错记 `trunk-check-error`，按放行；`status()` 出错少一行。
 

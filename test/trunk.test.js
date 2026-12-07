@@ -426,7 +426,8 @@ test('trunk probe: a request with her own system prompt counts the complete sect
   assert.ok(json.hostVersions.value['dsh-agent'], 'versions, as resolvable from here');
   const st = (await h.cmd().handler({ rawInput: '' })).text;
   assert.match(st, /会话：s1/); assert.match(st, /预设：dot-chat/); assert.match(st, /工具：send, read, write, edit（她最近一次请求里列的）/); assert.match(st, /系统提示：\d+ 字/);
-  assert.match((await h.cmd().handler({ rawInput: 'memory' })).text, /认得 status、trunk probe，别的命令见 \/dot status/);
+  assert.equal((await h.cmd().handler({ rawInput: 'memory' })).text, '这个记忆盒子没有命令'); // the default box has none; a box that has `command` gets what follows "memory"
+  assert.match((await h.cmd().handler({ rawInput: 'nonsense' })).text, /认得 status、memory、trunk probe，别的命令见 \/dot status/);
   assert.match(st, /\/dot trunk chance 立刻送一次/, 'a part\'s command, in its own status line');
   h.stop();
 });

@@ -473,3 +473,15 @@ test('the reasoning effort main used goes with each call: background work at llm
     assert.equal('reasoning_effort' in bodies.at(-1), false);
   } finally { globalThis.fetch = realFetch; }
 });
+
+test('his commands: show gives what it holds now, consolidate runs one right away, anything else lists the two', async () => {
+  const h = box({ reply: (_t, reason) => (reason === 'facts' ? '' : '{"words":[],"open":[{"action":"add","content":"周五交房租","due":null}],"people":[],"same":[],"day":""}') });
+  assert.equal(await h.mem.command('consolidate'), '没有新的话要整理');
+  h.say('周五要交房租');
+  assert.match(await h.mem.command('consolidate'), /^整理了/);
+  assert.ok(h.calls.length >= 1);
+  const shown = await h.mem.command('');
+  assert.match(shown, /周五交房租/);
+  assert.match(shown, /事实条 0 条.*原话 2 行/);
+  assert.match(await h.mem.command('merge a b'), /认得：show.*consolidate.*“merge a b”不认得/);
+});

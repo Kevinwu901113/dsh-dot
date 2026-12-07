@@ -20,6 +20,8 @@
 | 5 | `recall(event)` | 核心问记忆 | 一件进来的事 | `{ text }` 或空 | 一条消息进她的会话之前 |
 | 6 | `moment(name)` | 核心通知记忆 | `opened`（附 `start` / `resume` / `compact`）、`quiet`、`beforeCompact`、`closing` | `quiet` 与 `beforeCompact` 可返回 `{ text }`，是一段要送给她的话 | 对应时刻 |
 
+可选的第七个：`command(text)`——他在宿主里打 `/dot memory <text>` 时，核心把 `<text>` 原样交给盒子，盒子返回一段给他看的字。认得哪些命令由盒子自己定；盒子没有这个调用时，核心回「这个记忆盒子没有命令」。核心不解析命令，也不替盒子做命令里的事。
+
 **盒子。** 记忆是一个盒子：一个目录，对外只有一个入口 `createMemory({ dir, limit })`，返回上面六个调用。盒子不引用 dot 的任何代码，自己带自己的字（`texts/`）；dot 只引用这个入口。换一个盒子：`dsh-dot.json` 里 `dot.memory.box` 写另一个盒子的模块路径（导出 `createMemory`；绝对路径，或相对 dot 的家），重启后核心改用它，六个调用不变；载入失败时用自带的，并记一条警告。`createMemory` 收到 `dir`（她的文件夹）、`texts`（`<home>/prompts/memory-box/`，里面的 `<名字>.txt` 盖过盒子自己的同名文字）和 `dot.memory` 里的其余设置。这两条由 `test/memory-box.test.js` 守着。
 
 ## 2. 一件事的形状

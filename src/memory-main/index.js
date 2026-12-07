@@ -699,6 +699,18 @@ export function createMemory(options = {}) {
         ...(recent.length ? [`最近的警告：${recent.join('；')}`] : []),
       ].join('\n');
     },
+    // His commands for this box (/dot memory …): what it holds now, and a consolidation right away. Text back.
+    command: async (text = '') => {
+      const arg = String(text).trim();
+      if (!arg || arg === 'show') return `${renderMarkdown().trim()}\n\n事实条 ${facts.size} 条（${join(data, 'facts.jsonl')}）· 原话 ${lines.length} 行`;
+      if (arg === 'consolidate') {
+        const left = sinceCursor().length;
+        if (!left) return '没有新的话要整理';
+        const r = await consolidate({ reason: 'command' });
+        return r?.ok ? `整理了（${left} 行里的新话）：${lastChange ? JSON.stringify(lastChange) : '没有改动'}` : `没整理成：${r?.error ?? r?.skipped ?? '不知道为什么'}`;
+      }
+      return `/dot memory 认得：show（现在记着什么，默认）、consolidate（现在就整理）。“${clip(arg, 40)}”不认得`;
+    },
     // For tests and for looking in: the parts, and a promise for the background work to settle.
     consolidate, diary, dayEnd, recallEngine, facts, memory: () => memory, lines: () => lines,
     settled: async () => { while (work.size) await Promise.all([...work]); },

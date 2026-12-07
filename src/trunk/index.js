@@ -465,13 +465,17 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   ctx.inject(['commands'], (c) => c.effect(() => c.commands.register({
     name: 'dot',
     description: 'dot: status; "trunk probe" writes and shows what the host really did with her conversation',
-    input: { hint: '[status | trunk probe]' },
+    input: { hint: '[status | memory [...] | trunk probe]' },
     handler: async ({ rawInput }) => {
       const arg = String(rawInput ?? '').trim();
       if (arg === 'trunk probe') { const s = probe.write(); return { kind: 'success', text: `${join(dshHome(), PROBE_FILE)}\n${JSON.stringify(s, null, 2).slice(0, 8000)}` }; }
       if (!arg || arg === 'status') return { kind: 'success', text: status() };
+      if (arg === 'memory' || arg.startsWith('memory ')) {
+        if (typeof memory.command !== 'function') return { kind: 'success', text: '这个记忆盒子没有命令' };
+        try { return { kind: 'success', text: String(await memory.command(arg.slice(6).trim()) ?? '').slice(0, 8000) || '（盒子没有回话）' }; } catch (err) { return { kind: 'success', text: `记忆盒子的命令出错：${err?.message ?? err}` }; }
+      }
       if (arg === 'trunk chance') return { kind: 'success', text: `主动机会：${await chance.chance(true)}` };
-      return { kind: 'success', text: `/dot 认得 status、trunk probe，别的命令见 /dot status（"${arg}" 不认得）` };
+      return { kind: 'success', text: `/dot 认得 status、memory、trunk probe，别的命令见 /dot status（"${arg}" 不认得）` };
     },
   }), 'dsh-dot/trunk: /dot command'));
 
