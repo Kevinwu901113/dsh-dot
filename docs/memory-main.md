@@ -1,0 +1,88 @@
+# main 的记忆盒子：`src/memory-main/`
+
+2026-12-07。把 main（0.26.6）的记忆系统——`src/memory/{memory,store,recall,facts,when}.js`、它的 `memory.*` 提示词、它的数据格式——原样搬进一个盒子，接在记忆接口协议（[MEMORY-PROTOCOL.md](MEMORY-PROTOCOL.md)）的六个调用后面。算法、默认值、文件格式、措辞照 main；main 怎么工作见 `git show origin/main:docs/memory.md`，这里只写它在盒子里怎么接、和 main 哪里不一样。
+
+自带的盒子（`src/memory-box/`，一个文件）仍是默认；这个盒子要在 `dsh-dot.json` 里指定才用。
+
+## 换用
+
+```json
+{
+  "dot": {
+    "memory": {
+      "box": "/Users/<你>/.dsh/profiles/desktop/node_modules/dsh-dot-life/src/memory-main/index.js",
+      "llm": { "key": "<DeepSeek 的 key>" }
+    },
+    "recall": { "timeoutMs": 9000, "maxChars": 8000 }
+  }
+}
+```
+
+改完重启 dsh。`box` 写绝对路径（相对 dot 的家也行）；载入失败时主干退回自带的盒子，并记一条警告。
+
+## 设置（`dot.memory` 里，盒子读这些）
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `llm.url` | `https://api.deepseek.com/chat/completions` | OpenAI 兼容的 chat-completions 地址，盒子自己用 `fetch` 调 |
+| `llm.model` | `deepseek-chat` | |
+| `llm.key` | `''` | 不写就读 `llm.keyEnv` 指的环境变量 |
+| `llm.keyEnv` | `DEEPSEEK_API_KEY` | |
+| `llm.timeoutMs` | 180000 | 一次调用最多等多久 |
+| `data` | `''` | 数据文件夹；空 = 她的文件夹旁边的 `memory/`（`~/dot/memory`，main 用的那个） |
+| `maxTokens` | 8192 | 一次回复的输出上限（main 是 16384，那是宿主模型的；DeepSeek 的 chat 模型最多 8192） |
+| 其余 | 同 main | `consolidateEveryLines` 120 · `chunkLines` 160 · `minChunkLines` 10 · `inputChars` 40000 · `limits` { owner 1375, self 2200, open 800, impression 80, words 600 } · `openKeepDaysAfterDue` 3 · `openKeepDaysIdle` 14 · `recall*`（同 main，`recallWaitMs` 3000）· `facts` true · `factsShown` 60 · `factsPicked` 6 · `factsWaitMs` 8000 |
+
+main 的 `/dot memory recall …` 命令存下的选择（`$DSH_HOME/dsh-memory.json` 里的 backend、model、rerank、mirror、keys）照旧读，优先于上表；盒子不写这个文件。main 放在 `dsh-dot.json` 顶层 `memory` 段里的设置盒子不读：要用就搬到 `dot.memory` 里。
+
+key 只用在请求头里：不写进日志、审计、状态和任何文件；端点的报错里出现 key 也换成 `***`。
+
+## 六个调用
+
+| 调用 | 做什么 |
+|---|---|
+| `blocks('her')` | 一块（owner her，无标题、无总上限）：main 的 `<memory>`——说明、关于他、你自己记下的、你知道的说法、还没了的事（今天到期的排在最前，带日子）。在她的会话打开时（`opened`：开、续、压缩之后）定下，中间不变（C4）。`blocks('hand')`：没有 |
+| `tools()` | `memory`（main 的：owner / self / open / person / said）和 `recall`（main 的：人和群、还没了的事、原话） |
+| `check()` | 不拦：密码、key 在工具里拒，结果说原因 |
+| `observe(e)` | 记进 `transcript.jsonl`（见下）；按 QQ 号碰人和群的卡；她的话发出去（`said`）时把这一轮建进召回索引；攒满 `consolidateEveryLines` 行整理一次；午夜后第一件事时跑每天那次。不等，模型调用在后台 |
+| `recall(e)` | 只对 `message`：这条消息的群和发话人的卡（不含他）、今天到期的、她系统提示里那份笔记之后变了的栏（每次变化说一次；她自己用工具改的不说）、事实条（一次模型调用挑，最多等 `factsWaitMs`）、翻出来的原话（最多等 `recallWaitMs`）。主干在 `dot.recall.timeoutMs` 后不再等、截到 `dot.recall.maxChars` |
+| `moment('opened', { how })` | 重新定下她那一块；`start`、`compact` 时开一个新的「段」（`memory.window`，召回不翻这一段里的话，它们在她的上下文里），`resume` 沿用。别的时刻：没有 |
+| `status()` | `/dot status` 里几行：三栏用量、卡、原话和上次整理后的行数、日记到哪天、模型（或没配置时哪些关着）、今天的调用数和 token、召回的后端和状态、最近的警告 |
+
+## 原话库怎么记
+
+| 主干的事 | 原话库 |
+|---|---|
+| `message`，他私聊或在 dsh 里打的字 | `owner`：他的话（去掉 `[他]：`） |
+| `message`，别人的私聊、任何群（他在群里说的也算） | `phone`：信封第一行的地方加原样的几行（main 把 QQ 上别人的话也记成 `[手机]`） |
+| `said` | `her`：`to` 是他的私聊时 `owner`，否则 `user:<号>` / `group:<号>`；图记成 `[图 …]` / `[表情包 sticker:…]` |
+| `result` | `note`：去掉括号里的说明行，最多 600 字 |
+| `reminder` | `schedule` |
+| `task`、`system` | 不记（main 也不记她交手的那一下和插件自己的话） |
+
+## 模型什么时候调
+
+- 整理：新原话攒满 120 行一次（main 一样），之后接一次事实条写入；
+- 每天那次：午夜后她的第一件事时，先把没整理的整理掉，再一次（很长的一天分几次）；
+- 事实条挑选：每条进来的 `message` 一次（有事实条才调）。
+
+没有 key：这三样都不调，`status()` 写明关着；原话、索引、召回、她的两个工具、还没了的事的到期照常。
+
+## 和 main 不一样的地方
+
+- 没有交班：主干只有一条会话，宿主压缩。召回不翻的「当前会话」换成盒子自己记的段（见上）。
+- 没有和别的记忆插件共存（`coexist`）、没有回填旧会话、没有 `/dot memory …` 和 `/dot people …` 命令、没有 QQ 好友和群列表同步、没有她在群里看到但没叫醒她的消息计数、没有 llm 闸门和后台排队、没有按价钱记账（`yuan`）、没有日记面板和她自己的时间（`herLife`）、没有 `sayings`。
+- 日子按午夜分，不按她的作息；每天那次在午夜后她的第一件事时跑，不在她睡着时。
+- 今天到期的不在常驻块里，跟在每条消息下面；常驻块里还没了的事只按日子排、不单列。
+- 召回、事实条、卡片和变了的栏一起跟在消息后面，顺序：卡、今天到期的、变了的栏、事实条、原话（主干会截，原话最长，放最后）。
+- 定时提醒不再触发召回（主干只对 `message` 问）。
+- 她的 `said` 只认「这一轮」他的话：主干不报轮次，算法是：她回过话之后，下一条进来的消息开始新的一轮。
+- 群卡的「看到群里说话」只数进到她会话里的消息。
+- 提示词：两处「[手机] 是手机通知」改成「[手机] 是别人发来的消息（QQ 上别人说的，以前还有手机通知）」；每天那次和 `memory` 工具里关于手艺簿、Canon 的半句去掉或改成人设卡；`say` 改成 `send`。新加三段：两个工具的说明（原来写在代码里）、「这一栏后来变了」那一行。
+- `memory` 工具写印象被拒时说原因；`recall` 工具查原话出错时说出错了。
+- 输出上限 8192（见上）。
+- 协议 C10 说模型只在 `quiet` 之后调：这个盒子照 main 在 `observe` 之后（后台）和 `recall` 里（挑事实条）调。
+
+## 文件（`~/dot/memory/`，main 的）
+
+`memory.json`、`memory.md`（给你看）、`transcript.jsonl`、`recall/<后端>-<模型>/`、`facts.jsonl`、`facts/<后端>-<模型>/`、`diary.md`、`calls.jsonl`，照 main 的格式读写，不迁移。新加：`memory-main.log`（盒子的日志）、`memory.json` 里的 `window`（段）。她文件夹里的 `记忆.md`（自带盒子的）不读、不动。

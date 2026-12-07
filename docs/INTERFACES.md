@@ -18,6 +18,7 @@
 | `src/pictures.js` | 图存在哪：看的工具做出的图存成文件的地方（她的电脑登记），结果里说路径 |
 | `src/trunk/probe.js` | 探针：宿主实际做了什么 |
 | `src/memory-box/` | 记忆盒子（协议的另一边） |
+| `src/memory-main/` | 另一个记忆盒子：main 的记忆系统（`dot.memory.box` 指它才用，见 [memory-main.md](memory-main.md)） |
 
 这些都是普通的函数，`index.js` 在用到的地方直接调。
 
