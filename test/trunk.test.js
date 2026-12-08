@@ -125,7 +125,7 @@ test('trunk system prompt: how it works, her card exactly as on disk, her memory
   const at = (w) => text.indexOf(w), order = ['不用句句后面再问一句', '除了聊天，你还能用 hand 把事交给手去办', '你也能给自己定提醒：schedule_create', '你还能用 ask 问外面的模型。', PERSONA, '# 你的记忆'].map(at);
   assert.ok(order.every((x, i) => x > 0 && (!i || x > order[i - 1])), `the note, then how to use hands, reminders and ask, then his card, then her memory: ${order}`);
   assert.doesNotMatch(text.slice(0, mem), /记忆（|write、edit 改/, 'the behaviour note no longer tells her about her memory');
-  assert.ok(text.includes('\n\n除了聊天，你还能用 hand 把事交给手去办：prompt 里把事说全，手看不到你们的聊天，也看不到你的记忆。交出去不用等，办完会有一条系统消息回来，说不说、怎么说你定；手办不下去或者要他点头的，会把问题写在里面带回来。要叫停用 interrupt_agent。每只手一开始都会读到你文件夹里的 手册.md（前 1200 字）：每只手都该知道的做法和坑写在那里。某一类事才用得上的做法（howto/），交那类事时写进 prompt。\n\n'), 'how to hand a thing over: the task only, no place, no preset, no one-at-a-time — and what she worked out before goes with it');
+  assert.ok(text.includes('\n\n除了聊天，你还能用 hand 把事交给手去办：prompt 里把事说全，手看不到你们的聊天，也看不到你的记忆。交出去不用等，办完会有一条系统消息回来，说不说、怎么说你定；手办不下去或者要他点头的，会把问题写在里面带回来。要叫停用 interrupt_agent。你文件夹里的 手册.md（前 1200 字）会自动放进每只手的开场里：每只手都该知道的做法和坑写在那里，不用在 prompt 里叫手去读，也不用再抄一遍——手碰不到你的文件夹。某一类事才用得上的做法（howto/），交那类事时写进 prompt。\n\n'), 'how to hand a thing over: the task only, no place, no preset, no one-at-a-time — and what she worked out before goes with it');
   assert.doesNotMatch(systemText({ memory: '' }), /ask/, 'no ask set up: not mentioned');
   assert.match(systemText({ memory: '  ' }), /# 你的记忆 \[0% — 2\/3,600 字\][\s\S]*\n\n（还是空的）$/);
   h.stop();
@@ -1176,7 +1176,7 @@ test('trunk night: once a day, in the first quiet after dot.night.after — the 
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(sent(), before + 1, 'her turn is in; the fold waits for its end');
   assert.deepEqual(folded, []);
-  assert.equal(a.followed.at(-1).content[0].text, '[12-08 04:10] 系统（这不是谁发来的消息）\n有一阵没人说话了。这条不是谁发来的，不用回；这一轮是收拾用的，不是找他的时候。\n这是你一天一次收拾自己东西的时候。今天手做过的事抄在 记录/2026-12-8.md 里（每只手办的什么、每一步、哪步出错、用了多少），想看就读。\n答应了还没办完的事，看一眼：办完的划掉，该提醒的定个提醒，过时的删掉。值得留的记进记忆。\n哪件事的做法今天摸清楚了，或者手在哪一步老是出错，记下来，只记试出来管用的：每只手都该知道的写进你文件夹的 手册.md（现在 0/1,200 字；每只手一开始都会读到它，超出上限的部分读不到）；某一类事才用得上的写进 howto/（一类事一个文件），交那类事的时候带上。\n这一轮之后，这场对话前面的部分会被收起来，只剩一段摘要：没记下来的，之后可能就不在了。\n\n还没了的事：\n- 等阿满的封面');
+  assert.equal(a.followed.at(-1).content[0].text, '[12-08 04:10] 系统（这不是谁发来的消息）\n有一阵没人说话了。这条不是谁发来的，不用回；这一轮是收拾用的，不是找他的时候。\n这是你一天一次收拾自己东西的时候。今天手做过的事抄在 记录/2026-12-8.md 里（每只手办的什么、每一步、哪步出错、用了多少），想看就读。\n答应了还没办完的事，看一眼：办完的划掉，该提醒的定个提醒，过时的删掉。值得留的记进记忆。\n哪件事的做法今天摸清楚了，或者手在哪一步老是出错，记下来，只记试出来管用的：每只手都该知道的写进你文件夹的 手册.md（现在 0/1,200 字；它会自动放进每只手的开场里，超出上限的部分手读不到）；某一类事才用得上的写进 howto/（一类事一个文件），交那类事的时候带上。\n这一轮之后，这场对话前面的部分会被收起来，只剩一段摘要：没记下来的，之后可能就不在了。\n\n还没了的事：\n- 等阿满的封面');
   assert.equal(a.followed.at(-1).source.own, true); assert.equal(t.own(), true);
   await h.emit('session/event', { id: 's1' }, { type: 'turn/end' });
   await new Promise((r) => setTimeout(r, 20));
