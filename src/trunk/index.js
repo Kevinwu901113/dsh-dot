@@ -34,7 +34,7 @@ import { readCard } from '../persona/card.js';
 import { envelope, MESSAGE_SOURCE, withImages, withRecall } from './text.js';
 import { createProbe, textOf } from './probe.js';
 import { createChannel, placeKey, sendTool, typedEvent } from './channel.js';
-import { handNote, handsUsage, settledEvent, HAND_TOOL, NOT_HERS, STOP_TOOL } from './hands.js';
+import { handBook, handbook, handNote, handsUsage, settledEvent, HANDBOOK_FILE, HANDBOOK_LIMIT, HAND_TOOL, NOT_HERS, STOP_TOOL } from './hands.js';
 import { createOwn, tokensOf } from './own.js';
 import { version, writeRecord } from './record.js';
 import { createValve } from './gate.js';
@@ -295,6 +295,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const night = createNight({
     settings: cfg.night, store, now, has: () => Boolean(sessionId), busy: busyHands, inTurn: () => current?.agent?.status === 'running',
     record: (t) => { const r = writeRecord({ files: [join(dshHome(), 'dsh-computer-audit.jsonl'), join(dshHome(), 'dsh-phone-audit.jsonl')], dir: herDir, now: t, owner: qq()?.owner }); versioned('day'); return r; },
+    book: () => { const b = handbook(herDir); return { file: HANDBOOK_FILE, used: b.used.toLocaleString('en-US'), limit: HANDBOOK_LIMIT.toLocaleString('en-US') }; },
     moment: (name) => box('moment', name), turn: nightTurn, fold, version: versioned, audit,
   });
   const tick = setInterval(() => chance.chance().then(() => night.night()).catch((err) => logger.warn(`trunk: clock: ${err.message}`)), deps.tickMs ?? 60_000);
@@ -428,8 +429,8 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       origins.set(agent.id, { ...from, tokens: 0 });
       for (const id of origins.keys()) { if (origins.size <= KEPT) break; origins.delete(id); }
       probe.note('hands.created', { n: hands.size, agentPreset: h.agentPreset ?? null, origin: h.origin ?? null, parentSession: h.parentSession ?? null, cwd: h.cwd ?? null });
-      // What a hand starts with: its note, and what her memory has for it.
-      try { agent.ctx?.systemPrompt?.section?.({ name: 'dot-trunk:hand', order: 5, interpolate: false, text: () => systemFrom(ordered([handNote(), ...(box('blocks', 'hand') ?? [])])) }); } catch { /* the hand goes without */ }
+      // What a hand starts with: its note, her handbook, and what her memory has for it.
+      try { agent.ctx?.systemPrompt?.section?.({ name: 'dot-trunk:hand', order: 5, interpolate: false, text: () => systemFrom(ordered([handNote(), ...handBook(herDir), ...(box('blocks', 'hand') ?? [])])) }); } catch { /* the hand goes without */ }
       unsayFolder(agent, h.cwd);
       box('moment', 'hand', { id: agent.id, live: true }); // her memory: a hand came
       void thinkAt(agent, cfg.handEffort);
@@ -449,6 +450,15 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     const why = (await valve(tool, input, s?.id)) || (hand ? memoryCheck({ who: 'hand', tool, input, exec }) : '');
     return why ? deny(why) : next();
   }, { prepend: true });
+  // Each step of a hand, whatever the tool (her phone's, her computer's, the host's, a lent plugin's): what the day's
+  // record is made of (record.js).
+  ctx.on('tools/result', (exec, result) => {
+    const id = exec?.agent?.session?.id;
+    if (!origins.has(id)) return;
+    let args = '';
+    try { const a = argsOf(exec); args = typeof a === 'string' ? a : JSON.stringify(a); } catch { /* not sayable */ }
+    audit('trunk-hand-step', { hand: id, tool: String(exec.name ?? ''), args: head(args, 400), ok: !result?.isError, ...(result?.isError ? { error: head(String(result.error?.code ?? result.error?.message ?? result.error ?? ''), 200) } : {}) });
+  });
   ctx.on('tools/change', () => current?.hide());
   // What the host puts into her conversation itself, by its source.kind, as the thing it is: a reminder due or a task of
   // hers changed (schedule), a hand's end (subagent-settled), his words typed into dsh (user).

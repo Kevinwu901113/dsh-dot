@@ -23,8 +23,8 @@ const rowsOf = (file) => {
 
 /**
  * Her hands between `since` and `until` (ms), from audit rows: → [{ id, at, task, from, steps: [{ at, tool, args, ok,
- * ms, error }], failed, stop, tokens }] — a hand by its trunk-hand-started row, its steps the tool rows of its session,
- * its end the trunk-result row.
+ * error }], failed, stop, tokens }] — a hand by its trunk-hand-started row, its steps its trunk-hand-step rows, its end
+ * the trunk-result row.
  */
 export function handsOf(rows, { since = 0, until = Infinity } = {}) {
   const hands = new Map();
@@ -33,7 +33,7 @@ export function handsOf(rows, { since = 0, until = Infinity } = {}) {
     if (!(at >= since && at < until)) continue;
     if (r.kind === 'dot' && r.event === 'trunk-hand-started') hands.set(r.session, { id: r.session, at, task: r.task ?? '', from: { to: r.to, own: r.own }, steps: [], failed: 0, stop: '', tokens: 0 });
     else if (r.kind === 'dot' && r.event === 'trunk-result' && hands.has(r.hand)) Object.assign(hands.get(r.hand), { stop: r.stop ?? '', tokens: r.tokens ?? 0 });
-    else if (r.kind === 'tool' && hands.has(r.session)) { const h = hands.get(r.session); h.steps.push({ at, tool: r.tool, args: r.args, ok: r.ok !== false, ms: r.ms, error: r.error }); if (r.ok === false) h.failed++; }
+    else if (r.kind === 'dot' && r.event === 'trunk-hand-step' && hands.has(r.hand)) { const h = hands.get(r.hand); h.steps.push({ at, tool: r.tool, args: r.args, ok: r.ok !== false, error: r.error }); if (r.ok === false) h.failed++; }
   }
   return [...hands.values()];
 }
@@ -52,6 +52,7 @@ export function recordText(hands, { day, owner = '', maxSteps = 80 } = {}) {
   const clock = (ms) => stampOf(ms).split(' ').pop();
   const out = [w({ day }).title, w({}).note];
   if (!hands.length) out.push('', w({}).none);
+  else { const sum = (f) => hands.reduce((n, h) => n + f(h), 0); out.push('', w({ hands: hands.length, steps: sum((h) => h.steps.length), failed: sum((h) => h.failed), tokens: sum((h) => Number(h.tokens || 0)).toLocaleString('en-US') }).total); }
   for (const h of hands) {
     const hows = table('dot.trunk.result.how', { stop: h.stop }), how = h.stop ? (Object.hasOwn(hows, h.stop) ? hows[h.stop] : hows.other) : w({}).running;
     out.push('', w({ at: clock(h.at), task: oneLine(h.task) || w({}).untold, where: setAt(h.from, owner), how, steps: h.steps.length, failed: h.failed, tokens: Number(h.tokens || 0).toLocaleString('en-US') }).hand);

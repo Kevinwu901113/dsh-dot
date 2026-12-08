@@ -125,7 +125,7 @@ test('trunk system prompt: how it works, her card exactly as on disk, her memory
   const at = (w) => text.indexOf(w), order = ['不用句句后面再问一句', '除了聊天，你还能用 hand 把事交给手去办', '你也能给自己定提醒：schedule_create', '你还能用 ask 问外面的模型。', PERSONA, '# 你的记忆'].map(at);
   assert.ok(order.every((x, i) => x > 0 && (!i || x > order[i - 1])), `the note, then how to use hands, reminders and ask, then his card, then her memory: ${order}`);
   assert.doesNotMatch(text.slice(0, mem), /记忆（|write、edit 改/, 'the behaviour note no longer tells her about her memory');
-  assert.ok(text.includes('\n\n除了聊天，你还能用 hand 把事交给手去办：prompt 里把事说全，手看不到你们的聊天，也看不到你的记忆。交出去不用等，办完会有一条系统消息回来，说不说、怎么说你定；手办不下去或者要他点头的，会把问题写在里面带回来。要叫停用 interrupt_agent。同一类事以前摸清过做法的（你文件夹里的 howto/），交出去时把做法一起写进 prompt。\n\n'), 'how to hand a thing over: the task only, no place, no preset, no one-at-a-time — and what she worked out before goes with it');
+  assert.ok(text.includes('\n\n除了聊天，你还能用 hand 把事交给手去办：prompt 里把事说全，手看不到你们的聊天，也看不到你的记忆。交出去不用等，办完会有一条系统消息回来，说不说、怎么说你定；手办不下去或者要他点头的，会把问题写在里面带回来。要叫停用 interrupt_agent。每只手一开始都会读到你文件夹里的 手册.md（前 1200 字）：每只手都该知道的做法和坑写在那里。某一类事才用得上的做法（howto/），交那类事时写进 prompt。\n\n'), 'how to hand a thing over: the task only, no place, no preset, no one-at-a-time — and what she worked out before goes with it');
   assert.doesNotMatch(systemText({ memory: '' }), /ask/, 'no ask set up: not mentioned');
   assert.match(systemText({ memory: '  ' }), /# 你的记忆 \[0% — 2\/3,600 字\][\s\S]*\n\n（还是空的）$/);
   h.stop();
@@ -638,7 +638,18 @@ test('trunk hands: a hand is a subagent of her conversation — no place, no one
   // the child gets none of her tools and not her prompt: only the note a hand starts with
   assert.equal(kid.ctx.tools.registered.length, 0);
   assert.deepEqual(kid.ctx.systemPrompt.sections.map((x) => x.name), ['dot-trunk:hand']);
-  assert.equal(kid.ctx.systemPrompt.sections[0].text(), '你在替她办一件事，用的是她自己的设备和账号。不花钱。不以他的名义对外说话。不是自己的东西不删。拿不准就停下，把情况写在最后的话里带回去。');
+  const NOTE = '你在替她办一件事，用的是她自己的设备和账号。不花钱。不以他的名义对外说话。不是自己的东西不删。拿不准就停下，把情况写在最后的话里带回去。';
+  assert.equal(kid.ctx.systemPrompt.sections[0].text(), NOTE);
+  // her handbook, when she has written one: every hand starts with it, up to its limit; read at each assembly
+  writeFileSync(join(h.home, 'her', '手册.md'), '- 看电量：下拉状态栏就有，不用进设置\r\n- 页面变了就重新看一眼再点\n');
+  assert.equal(kid.ctx.systemPrompt.sections[0].text(), `${NOTE}\n\n她以前办事时记下的做法和坑（照着来能少走弯路；和你眼前看到的不一样时，以眼前的为准）：\n- 看电量：下拉状态栏就有，不用进设置\n- 页面变了就重新看一眼再点`);
+  writeFileSync(join(h.home, 'her', '手册.md'), '坑'.repeat(1500));
+  assert.equal([...kid.ctx.systemPrompt.sections[0].text()].filter((c) => c === '坑').length, 1201, 'the first 1200 characters of it (and the one in the line above it)');
+  // each step of a hand is audited by the trunk, whatever the tool; someone else's call is not
+  await h.emit('tools/result', { name: 'phone_tap', agent: kid, input: { ref: '12' } }, { isError: true, error: { message: '找不到这个元素了' } });
+  await h.emit('tools/result', { name: 'email_list', agent: kid, input: { folder: 'inbox' } }, {});
+  await h.emit('tools/result', { name: 'bash', agent: makeAgent('x1', '/elsewhere'), input: {} }, {});
+  assert.deepEqual(h.audit.filter((e) => e.event === 'trunk-hand-step').map(({ hand, tool, args, ok, error }) => ({ hand, tool, args, ok, error })), [{ hand: 'c1', tool: 'phone_tap', args: '{"ref":"12"}', ok: false, error: '找不到这个元素了' }, { hand: 'c1', tool: 'email_list', args: '{"folder":"inbox"}', ok: true, error: undefined }]);
   await h.emit('agent/disposed', { agent: kid });
   assert.ok(h.audit.some((e) => e.event === 'trunk-hand-started' && e.session === 'c1' && !('place' in e)));
   h.stop();
@@ -1165,7 +1176,7 @@ test('trunk night: once a day, in the first quiet after dot.night.after — the 
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(sent(), before + 1, 'her turn is in; the fold waits for its end');
   assert.deepEqual(folded, []);
-  assert.equal(a.followed.at(-1).content[0].text, '[12-08 04:10] 系统（这不是谁发来的消息）\n有一阵没人说话了。这条不是谁发来的，不用回；这一轮是收拾用的，不是找他的时候。\n这是你一天一次收拾自己东西的时候。今天手做过的事抄在 记录/2026-12-8.md 里（每只手办的什么、每一步、哪步出错、用了多少），想看就读。\n答应了还没办完的事，看一眼：办完的划掉，该提醒的定个提醒，过时的删掉。哪件事的做法今天摸清楚了，或者手在哪一步老是出错，把做法写进你文件夹的 howto/ 里（一类事一个文件，只写试出来管用的），下次交给手的时候带上。值得留的记进记忆。\n这一轮之后，这场对话前面的部分会被收起来，只剩一段摘要：没记下来的，之后可能就不在了。\n\n还没了的事：\n- 等阿满的封面');
+  assert.equal(a.followed.at(-1).content[0].text, '[12-08 04:10] 系统（这不是谁发来的消息）\n有一阵没人说话了。这条不是谁发来的，不用回；这一轮是收拾用的，不是找他的时候。\n这是你一天一次收拾自己东西的时候。今天手做过的事抄在 记录/2026-12-8.md 里（每只手办的什么、每一步、哪步出错、用了多少），想看就读。\n答应了还没办完的事，看一眼：办完的划掉，该提醒的定个提醒，过时的删掉。值得留的记进记忆。\n哪件事的做法今天摸清楚了，或者手在哪一步老是出错，记下来，只记试出来管用的：每只手都该知道的写进你文件夹的 手册.md（现在 0/1,200 字；每只手一开始都会读到它，超出上限的部分读不到）；某一类事才用得上的写进 howto/（一类事一个文件），交那类事的时候带上。\n这一轮之后，这场对话前面的部分会被收起来，只剩一段摘要：没记下来的，之后可能就不在了。\n\n还没了的事：\n- 等阿满的封面');
   assert.equal(a.followed.at(-1).source.own, true); assert.equal(t.own(), true);
   await h.emit('session/event', { id: 's1' }, { type: 'turn/end' });
   await new Promise((r) => setTimeout(r, 20));
@@ -1202,10 +1213,11 @@ test('trunk record: her hands of the last day from the audit log — what each w
   const rows = [
     { ts: iso(2000), kind: 'dot', event: 'trunk-hand-started', session: 'old', task: '前天的' },
     { ts: iso(600), kind: 'dot', event: 'trunk-hand-started', session: 'c1', to: 'group:777', own: false, task: '换封面' },
-    { ts: iso(599), kind: 'tool', tool: 'computer_open', session: 'c1', args: '{"url":"https://example.com"}', ok: true, ms: 900 },
-    { ts: iso(599), kind: 'tool', tool: 'bash', session: 'c1', args: '{"description":"看截图多大","command":"file a.jpg"}', ok: true, ms: 30 },
-    { ts: iso(598), kind: 'tool', tool: 'computer_act', session: 'c1', args: '{"ref":"12"}', ok: false, ms: 40, error: '找不到这个元素了\n页面变了' },
-    { ts: iso(598), kind: 'tool', tool: 'bash', session: 'someone-else', args: '{}', ok: true },
+    { ts: iso(599), kind: 'dot', event: 'trunk-hand-step', hand: 'c1', tool: 'computer_open', args: '{"url":"https://example.com"}', ok: true },
+    { ts: iso(599), kind: 'dot', event: 'trunk-hand-step', hand: 'c1', tool: 'bash', args: '{"description":"看截图多大","command":"file a.jpg"}', ok: true },
+    { ts: iso(598), kind: 'dot', event: 'trunk-hand-step', hand: 'c1', tool: 'phone_tap', args: '{"ref":"12"}', ok: false, error: '找不到这个元素了\n页面变了' },
+    { ts: iso(598), kind: 'dot', event: 'trunk-hand-step', hand: 'someone-else', tool: 'bash', args: '{}', ok: true },
+    { ts: iso(598), kind: 'tool', tool: 'bash', session: 'c1', args: '{}', ok: true },
     { ts: iso(597), kind: 'dot', event: 'trunk-result', hand: 'c1', stop: 'completed', to: 'group:777', own: false, tokens: 31200 },
     { ts: iso(30), kind: 'dot', event: 'trunk-hand-started', session: 'c2', to: 'owner', own: true, task: '' },
   ];
@@ -1215,10 +1227,11 @@ test('trunk record: her hands of the last day from the audit log — what each w
   const clock = (min) => { const d = new Date(now - min * 60_000); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
   assert.equal(recordText(hands, { day: '2026-12-8', owner: HIM }), [
     '# 2026-12-8 你的手做过的事', '（从日志里抄来的，每晚换新，留七天；改这里没有用）', '',
+    '这一天：2 只手，一共 3 步，1 步出错，31,200 token。', '',
     `## ${clock(600)} 换封面（来处：群 777） — 办完了，3 步，1 步出错，31,200 token`,
     `- ${clock(599)} computer_open {"url":"https://example.com"} ✓`,
     `- ${clock(599)} bash 看截图多大：{"command":"file a.jpg"} ✓`,
-    `- ${clock(598)} computer_act {"ref":"12"} ✗ 找不到这个元素了 / 页面变了`, '',
+    `- ${clock(598)} phone_tap {"ref":"12"} ✗ 找不到这个元素了 / 页面变了`, '',
     `## ${clock(30)} （没记下交的是什么）（来处：没有人交代，是你自己要办的） — 还没回来，0 步，0 步出错，0 token`, '',
   ].join('\n'));
   assert.match(recordText([], { day: '2026-12-8' }), /这一天手没有做事。\n$/);

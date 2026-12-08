@@ -110,13 +110,14 @@ export const NIGHT_DEFAULTS = Object.freeze({ off: false, after: 3, quietMin: 60
 /**
  * The night (MEMORY-PROTOCOL C15: saved before folded): once a local day, at the first quiet after dot.night.after
  * o'clock — he and she silent for quietMin, no hand busy, she not in a turn. In order: the day's record is written into
- * her folder (`record` → { name } or nothing); she gets one turn of her own with that and what her memory asks for at
+ * her folder (`record` → { name } or nothing); she gets one turn of her own with that, her handbook's use (`book` →
+ * { file, used, limit }) and what her memory asks for at
  * `quiet`; her memory is told `beforeCompact`, and what it gives back is one more turn; her conversation is folded
  * (`fold`); her folder is versioned (`version`). A step that fails is audited and the rest goes on. `turn(text)` puts
  * the text into her conversation and resolves when that turn has ended; `has()`: her conversation exists (the night
  * does not open it). Kept in `store` ("night").
  */
-export function createNight({ settings, store, now, has, busy, inTurn, record, moment, turn, fold, version, audit }) {
+export function createNight({ settings, store, now, has, busy, inTurn, record, book, moment, turn, fold, version, audit }) {
   const s = { ...NIGHT_DEFAULTS, ...(settings && typeof settings === 'object' ? settings : {}) };
   let running = false;
   async function night(forced = false) {
@@ -133,7 +134,7 @@ export function createNight({ settings, store, now, has, busy, inTurn, record, m
       const rec = await step('record', () => record(t));
       const quiet = await step('quiet', () => moment('quiet'));
       const said = table('dot.trunk.night.record', { name: rec?.name ?? '' });
-      await step('turn', () => turn([prompt('dot.trunk.night', { record: rec?.name ? said.some : said.none }).trim(), String(quiet?.text ?? '').trim()].filter(Boolean).join('\n\n')));
+      await step('turn', () => turn([prompt('dot.trunk.night', { record: rec?.name ? said.some : said.none, ...book() }).trim(), String(quiet?.text ?? '').trim()].filter(Boolean).join('\n\n')));
       const before = await step('beforeCompact', () => moment('beforeCompact'));
       if (String(before?.text ?? '').trim()) await step('saved', () => turn(String(before.text).trim()));
       await step('fold', fold);

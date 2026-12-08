@@ -1,8 +1,12 @@
 // dsh-dot/trunk/hands: her hands are the host's own subagents (preset-dot-chat: `hand`, `interrupt_agent`, with the one
 // hands preset). A hand is a subagent of her conversation, nothing more: no place, no device, no count of how many at
 // once. Here only: how she hands a thing over, the note a hand starts with, and the host's notice that a hand ended —
-// which says where the thing was handed over, and goes back there.
+// which says where the thing was handed over, and goes back there. And her handbook: one file of hers (手册.md, what
+// every hand should know — ways that worked, traps), which every hand starts with, up to HANDBOOK_LIMIT characters:
+// what she learned about doing things reaches the next hand without her remembering to pass it on.
 // What holds a hand's call back is the valve (gate.js), the same as hers.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { prompt, table } from '../prompts.js';
 import { backTo, setAt } from './text.js';
 
@@ -15,6 +19,17 @@ export const NOT_HERS = ['send_message', 'wait_agent', 'list_agents', 'list_suba
 export const handsUsage = () => ({ name: 'hands', owner: 'us', limit: 300, text: prompt('dot.trunk.hands.usage') });
 /** A hand: what it starts with — whose device this is and the three things not to do. */
 export const handNote = () => ({ name: 'hand', owner: 'us', limit: 300, text: prompt('dot.trunk.hand.note') });
+
+export const HANDBOOK_FILE = '手册.md', HANDBOOK_LIMIT = 1200;
+/** Her handbook as it is now: { text, used } — `text` what a hand gets (the first HANDBOOK_LIMIT characters), `used` the file's length. */
+export function handbook(herDir) {
+  let all = '';
+  try { all = readFileSync(join(herDir, HANDBOOK_FILE), 'utf8').replace(/\r\n?/g, '\n').trim(); } catch { /* none yet */ }
+  const used = [...all].length;
+  return { text: used > HANDBOOK_LIMIT ? [...all].slice(0, HANDBOOK_LIMIT).join('') : all, used };
+}
+/** A hand: her handbook, when there is one. */
+export const handBook = (herDir) => { const b = handbook(herDir); return b.text ? [{ name: 'handbook', owner: 'her', limit: null, text: prompt('dot.trunk.hand.book', { book: b.text }) }] : []; };
 
 /**
  * The host's notice that a hand of hers ended (dsh-subagent createSettlementMessage) as one thing she reads; the closing

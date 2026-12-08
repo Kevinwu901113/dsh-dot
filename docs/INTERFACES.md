@@ -181,9 +181,13 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 
 一件进她会话的事可以带 `own: true`：没人交代的。主动机会、夜里那一轮、手机通知带；QQ 消息、他打的字不带；手的结果和提醒跟它们的来处。当前这一轮是不是 `own`，由最后进会话的那件事定。`own` 的轮里她每一步的 token、以及其中交出去的手每一步的 token，记进 `dsh-dot-trunk.json` 的 `own`（每个本地日一个数，轮末和手结束时落盘）。到了 `dot.ownTokens`：`own` 轮里的 `hand` 在 guard 被拒，主动机会不送。审计 `trunk-own-over`（一天一次）。
 
+### 5.2.1 手册
+
+她文件夹里的 `手册.md`：每只手都该知道的做法和坑。每只手的开场段是三句说明（`dot.trunk.hand.note`）之后接它的前 1200 字（`dot.trunk.hand.book`），再接记忆盒子的 `blocks('hand')`。她用文件工具自己写；超过上限的部分手读不到，夜里那条消息里写着现在用了多少。这是她学到的做法到达下一只手的固定通路，不靠她记得带，也不靠手自己去翻。某一类事才用得上的仍在 `howto/`，由她交事时写进 `prompt`。
+
 ### 5.3 夜里收拾（协议 C15）
 
-`dot.night`（`after` 3、`quietMin` 60、`off`）。每个本地日一次，条件满足的那一分钟：写记录（`src/trunk/record.js`：审计里过去 24 小时的手 → `<她的文件夹>/记录/<日>.md`，留七份）并给她的文件夹记一个版本（git，`记录/` 除外）→ `moment('quiet')` → 送一条 `system`（`dot.trunk.night` + 盒子给的字，`own: true`），等她的 `turn/end`（最多 15 分钟）→ `moment('beforeCompact')`，有字就再送一条、再等 → `compactNow(她的 agent)`（`agentPresets.serviceFor(agent, 'compaction')`，没有就 `ctx.get('compaction')`）→ 再记一个版本。哪一步出错记 `trunk-night-error { step, why }`，后面的照做。审计 `trunk-fold`、`trunk-night`。她的会话还没开过时不做。
+`dot.night`（`after` 3、`quietMin` 60、`off`）。每个本地日一次，条件满足的那一分钟：写记录（`src/trunk/record.js`：审计里过去 24 小时的手——`trunk-hand-started`、每一步 `trunk-hand-step { hand, tool, args, ok, error }`（主干在 `tools/result` 记，手用的任何工具都在）、`trunk-result`——→ `<她的文件夹>/记录/<日>.md`，留七份）并给她的文件夹记一个版本（git，`记录/` 除外）→ `moment('quiet')` → 送一条 `system`（`dot.trunk.night` + 盒子给的字，`own: true`），等她的 `turn/end`（最多 15 分钟）→ `moment('beforeCompact')`，有字就再送一条、再等 → `compactNow(她的 agent)`（`agentPresets.serviceFor(agent, 'compaction')`，没有就 `ctx.get('compaction')`）→ 再记一个版本。哪一步出错记 `trunk-night-error { step, why }`，后面的照做。审计 `trunk-fold`、`trunk-night`。她的会话还没开过时不做。
 
 ## 6. /dot 与给别处的服务
 
