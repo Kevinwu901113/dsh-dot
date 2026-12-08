@@ -63,7 +63,7 @@ QQ 的电脑登录码**不接受相册导入，只认摄像头**。她手机的�
 | `owner` | 无 | 你的 QQ 号；`/qq owner <号>` 设置。只有它的私聊算你本人的话 |
 | `wsPort` | `3001` | VM 内的 OneBot WS 端口（只听回环）。dsh 经网关的**认证**路径连它：插件在 VM 的 `/opt/gem/nginx/dsh-dot-napcat.conf` 放一个 `location /dsh-dot/napcat/`，网关先验密钥再转进来 |
 | 校验 | 账号和 `owner` 必须是 5–12 位数字，`wsPort` 必须是 1–65535 的整数（它们会拼进 VM 里的 root shell 命令）；`/qq account`、`/qq owner` 输错直接报错，`dsh-qq.json` 里的非法值按未设置处理并警告 |
-| `groupPolicy` | `mention` | 群消息：`mention`（@她）/ `all` / `none`。`/qq group <值>` 可改。旧设置文件里的 `score` 按 `mention` 算 |
+| `groupPolicy` | `mention` | 群消息：`mention`（@她的，或者引用了她发的消息、引用了一条 @ 过她的消息的——回她的话、回别人交代她的那条，也算对她说；只认最近 400 条，重启后重新记）/ `all` / `none`。`/qq group <值>` 可改。旧设置文件里的 `score` 按 `mention` 算 |
 | `sendPolicy` | `reply` | 发消息要不要先问你（`sendGate`，她的 `send` 发到别处或带图时用）：`reply`（见上表）/ `always`（除了你，发谁都问）/ `off`（不问） |
 | `replyWindowMinutes` | `30` | `reply` 策略里"最近给她发过消息"的时间窗 |
 | `imageSeeMax` | `4` | 叫醒她的消息里，每条最多让她看几张图 / 表情包；0 = 只给文字 |

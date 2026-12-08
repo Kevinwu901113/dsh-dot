@@ -58,7 +58,7 @@ dsh-dot 的所有个人设置都写在**一个文件**里：
 | 国内网络下载慢 | QQ 安装：`qq.githubProxy`；虚拟机镜像：`computer.image` 换镜像源 | |
 | 她能去问外面的模型（不懂的梗、知识） | `dot.ask`，见下「问外面的模型」 | 不配就没有这个工具；发出去的只有她写的问题 |
 | 她主动找你 | `dot.chance`，见下「主动机会」 | 只是告诉她现在可以找你；找不找由她 |
-| 群聊里插话的规则 | `qq.groupPolicy`：`mention`（被 @ 才回，默认）/ `all` / `none` | |
+| 群聊里插话的规则 | `qq.groupPolicy`：`mention`（被 @，或有人引用她的消息、引用一条 @ 过她的消息时才进来，默认）/ `all` / `none` | |
 | 回复不拆条、不模拟打字 | `qq.typingMsPerChar: 0` | |
 | 发 QQ 的审批松紧 | `qq.sendPolicy`：`reply`（默认）/ `always` / `off` | |
 | 电脑审批多 / 少 | `gate.mode`：`risky`（默认）/ `browser`（每个浏览器动作都问）/ `off` | |

@@ -12,6 +12,8 @@ test('segmentsToText, groupWanted, parseTarget, onebotConfig', () => {
   assert.ok(groupWanted({ message: [{ type: 'at', data: { qq: '111' } }] }, 'mention', '111'));
   assert.ok(!groupWanted({ message: [{ type: 'text', data: { text: 'hi' } }] }, 'mention', '111'));
   assert.ok(groupWanted({ message: [] }, 'all', '111') && !groupWanted({ message: [] }, 'none', '111'));
+  const quoting = { message: [{ type: 'reply', data: { id: 77 } }, { type: 'text', data: { text: '好了' } }] };
+  assert.deepEqual([groupWanted(quoting, 'mention', '111', (id) => id === '77'), groupWanted(quoting, 'mention', '111', () => false), groupWanted(quoting, 'mention', '111'), groupWanted(quoting, 'none', '111', () => true)], [true, false, false, false], 'a quote of a message known as hers or as one that @-ed her counts under mention');
   // a 'score' left in an older settings file is 'mention': an @ counts, nothing else does
   assert.equal(groupWanted({ message: [{ type: 'at', data: { qq: '111' } }] }, 'score', '111'), true);
   assert.equal(groupWanted({ message: [{ type: 'text', data: { text: 'hi' } }] }, 'score', '111'), false);
@@ -99,6 +101,13 @@ test('qq: boots with the computer — configures, starts NapCat, connects throug
   const before = got.length;
   sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'group', group_id: 777, user_id: 20002, self_id: 10001, message: [{ type: 'text', data: { text: '随便聊聊' } }], sender: { card: '宽' } }));
   assert.equal(got.length, before);
+  // but an answer to what she was asked is spoken to her too: a message that quotes one that @-ed her (9001) goes in,
+  // un-mentioned; one that quotes anything else does not, nor does a quote of that answer (one level)
+  sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'group', group_id: 777, user_id: 30004, message_id: 9002, self_id: 10001, message: [{ type: 'reply', data: { id: '9001' } }, { type: 'text', data: { text: '封面在这' } }], sender: { card: '阿满' } }));
+  assert.deepEqual([got.length, got.at(-1).text, got.at(-1).replyTo, got.at(-1).mentioned], [before + 1, '[回复]封面在这', '9001', false]);
+  sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'group', group_id: 777, user_id: 30005, message_id: 9003, self_id: 10001, message: [{ type: 'reply', data: { id: '9002' } }, { type: 'text', data: { text: '这张不行' } }], sender: { card: '路人' } }));
+  sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'group', group_id: 777, user_id: 30005, self_id: 10001, message: [{ type: 'reply', data: { id: '4242' } }, { type: 'text', data: { text: '无关' } }], sender: { card: '路人' } }));
+  assert.equal(got.length, before + 1);
   got.splice(1);
   // own messages and un-mentioned group chatter are ignored; an @ wakes
   sock.emit('message', JSON.stringify({ post_type: 'message', message_type: 'private', user_id: 10001, self_id: 10001, message: [{ type: 'text', data: { text: 'me' } }] }));

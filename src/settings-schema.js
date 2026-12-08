@@ -54,7 +54,7 @@ export const SCHEMA = [
   e('qq', 'qq', 'QQ', 'text', 'restart-dsh', '她的 QQ 号'),
   e('qq', 'owner', 'QQ', 'text', 'live', '你的 QQ 号'),
   e('qq', 'githubProxy', 'QQ', 'text', 'restart-dsh', 'GitHub 下载加速前缀（如 https://ghfast.top/）'),
-  e('qq', 'groupPolicy', 'QQ', choice('mention', 'all', 'none'), 'live', '哪些群消息进到她那里'),
+  e('qq', 'groupPolicy', 'QQ', choice('mention', 'all', 'none'), 'live', '哪些群消息进到她那里（mention：@她的，或引用了她的消息、引用了一条 @ 过她的消息的）'),
   e('qq', 'sendPolicy', 'QQ', choice('reply', 'always', 'off'), 'live', '发消息审批'),
   e('qq', 'replyWindowMinutes', 'QQ', 'int', 'live', 'reply 模式：多久内算对方找过她（分钟）', { min: 1, max: 1440 }),
   e('qq', 'imageSeeMax', 'QQ', 'int', 'live', '每条消息最多看几张图（0 = 只看文字）', { min: 0, max: 10 }),

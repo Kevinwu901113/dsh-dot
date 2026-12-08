@@ -283,11 +283,16 @@ export function imageType(buf) {
 
 /** Does this group message @ her? */
 export const mentionedSelf = (ev, selfId) => (Array.isArray(ev.message) ? ev.message : []).some((s) => s?.type === 'at' && String(s.data?.qq) === String(selfId));
-/** Does a group message count, under the policy? */
-export function groupWanted(ev, policy, selfId) {
+/**
+ * Does a group message count, under the policy? With 'mention': one that @s her, or one that quotes a message
+ * `known(id)` says was hers or @-ed her — an answer to what she said or to what she was asked is spoken to her too.
+ */
+export function groupWanted(ev, policy, selfId, known = () => false) {
   if (policy === 'all') return true;
   if (policy === 'none') return false;
-  return mentionedSelf(ev, selfId);
+  if (mentionedSelf(ev, selfId)) return true;
+  const quoted = (Array.isArray(ev.message) ? ev.message : []).find((s) => s?.type === 'reply')?.data?.id;
+  return quoted !== undefined && quoted !== null && known(String(quoted));
 }
 
 /** NapCat's OneBot 11 config for this account: one WebSocket server on loopback, token required. */
@@ -446,7 +451,8 @@ export function apply(ctx, config = {}, deps = {}) {
   // Her own messages as the backend reports them: what this plugin sent itself is known (by message id, or a send
   // to that conversation under way) and is not news; anything else went out some other way — the backend's own
   // tools, her phone — and is audited, so it is on record as said wherever it was said.
-  const ownIds = new Set(), sendingTo = new Map(), selfSeen = new Set();
+  // toHer: the group messages that @-ed her — quoting one of those, or one of hers, counts as speaking to her (groupWanted).
+  const ownIds = new Set(), sendingTo = new Map(), selfSeen = new Set(), toHer = new Set();
   const cap = (set, n) => { while (set.size > n) set.delete(set.values().next().value); };
   const own = (id) => { if (id !== undefined && id !== null) { ownIds.add(String(id)); cap(ownIds, 400); } return id; };
   let selfReported = false;
@@ -903,8 +909,9 @@ export function apply(ctx, config = {}, deps = {}) {
     }) : ev.message;
     const text = segmentsToText(segs, selfId);
     if (!text) return;
-    const wanted = isGroup ? groupWanted(ev, cfg.groupPolicy, selfId) : true;
+    const wanted = isGroup ? groupWanted(ev, cfg.groupPolicy, selfId, (id) => ownIds.has(id) || toHer.has(id)) : true;
     if (!wanted) return;
+    if (isGroup && mentionedSelf(ev, selfId) && ev.message_id !== undefined && ev.message_id !== null) { toHer.add(String(ev.message_id)); cap(toHer, 400); }
     // `fromOwner`: his words in her main line (private only). `owner`: the number is his, wherever it was said — in a
     // group it stays a group message, marked as his.
     const owner = qq.isOwner(ev.user_id), fromOwner = !isGroup && owner;
