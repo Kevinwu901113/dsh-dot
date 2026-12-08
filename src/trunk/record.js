@@ -38,6 +38,14 @@ export function handsOf(rows, { since = 0, until = Infinity } = {}) {
   return [...hands.values()];
 }
 
+/** One step's input in a line: what the hand said it was doing (a `description`, when the tool has one) before the rest. */
+function stepText(args) {
+  const raw = String(args ?? '');
+  let said = '', rest = raw;
+  try { const a = JSON.parse(raw); if (a && typeof a.description === 'string' && a.description.trim()) { const { description, ...others } = a; said = `${oneLine(description)}：`; rest = JSON.stringify(others); } } catch { /* cut short in the log, or not JSON: as it is */ }
+  return `${said}${head(oneLine(rest), 160)}`;
+}
+
 /** The record as she reads it (the words: dot.trunk.record). */
 export function recordText(hands, { day, owner = '', maxSteps = 80 } = {}) {
   const w = (vars) => table('dot.trunk.record', vars);
@@ -48,7 +56,7 @@ export function recordText(hands, { day, owner = '', maxSteps = 80 } = {}) {
     const hows = table('dot.trunk.result.how', { stop: h.stop }), how = h.stop ? (Object.hasOwn(hows, h.stop) ? hows[h.stop] : hows.other) : w({}).running;
     out.push('', w({ at: clock(h.at), task: oneLine(h.task) || w({}).untold, where: setAt(h.from, owner), how, steps: h.steps.length, failed: h.failed, tokens: Number(h.tokens || 0).toLocaleString('en-US') }).hand);
     const shown = h.steps.length > maxSteps ? [...h.steps.slice(0, maxSteps / 2), null, ...h.steps.slice(-maxSteps / 2)] : h.steps;
-    for (const s of shown) out.push(s ? `- ${clock(s.at)} ${s.tool} ${head(oneLine(String(s.args ?? '')), 160)} ${s.ok ? '✓' : `✗ ${head(oneLine(String(s.error ?? '')), 160)}`}` : w({ n: h.steps.length - maxSteps }).skipped);
+    for (const s of shown) out.push(s ? `- ${clock(s.at)} ${s.tool} ${stepText(s.args)} ${s.ok ? '✓' : `✗ ${head(oneLine(String(s.error ?? '')), 160)}`}` : w({ n: h.steps.length - maxSteps }).skipped);
   }
   return `${out.join('\n')}\n`;
 }

@@ -1165,7 +1165,7 @@ test('trunk night: once a day, in the first quiet after dot.night.after — the 
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(sent(), before + 1, 'her turn is in; the fold waits for its end');
   assert.deepEqual(folded, []);
-  assert.equal(a.followed.at(-1).content[0].text, '[12-08 04:10] 系统（这不是谁发来的消息）\n夜里了，有一阵没人说话。这条不是谁发来的，不用回；他多半睡了，要找他的话留到白天。\n这是你一天里收拾自己东西的时候。今天手做过的事抄在 记录/2026-12-8.md 里（每只手办的什么、每一步、哪步出错、用了多少），想看就读。\n答应了还没办完的事，看一眼：办完的划掉，该提醒的定个提醒，过时的删掉。哪件事的做法今天摸清楚了，或者手在哪一步老是出错，把做法写进你文件夹的 howto/ 里（一类事一个文件，只写试出来管用的），下次交给手的时候带上。值得留的记进记忆。\n这一轮之后，这场对话前面的部分会被收起来，只剩一段摘要：没记下来的，之后可能就不在了。\n\n还没了的事：\n- 等阿满的封面');
+  assert.equal(a.followed.at(-1).content[0].text, '[12-08 04:10] 系统（这不是谁发来的消息）\n有一阵没人说话了。这条不是谁发来的，不用回；这一轮是收拾用的，不是找他的时候。\n这是你一天一次收拾自己东西的时候。今天手做过的事抄在 记录/2026-12-8.md 里（每只手办的什么、每一步、哪步出错、用了多少），想看就读。\n答应了还没办完的事，看一眼：办完的划掉，该提醒的定个提醒，过时的删掉。哪件事的做法今天摸清楚了，或者手在哪一步老是出错，把做法写进你文件夹的 howto/ 里（一类事一个文件，只写试出来管用的），下次交给手的时候带上。值得留的记进记忆。\n这一轮之后，这场对话前面的部分会被收起来，只剩一段摘要：没记下来的，之后可能就不在了。\n\n还没了的事：\n- 等阿满的封面');
   assert.equal(a.followed.at(-1).source.own, true); assert.equal(t.own(), true);
   await h.emit('session/event', { id: 's1' }, { type: 'turn/end' });
   await new Promise((r) => setTimeout(r, 20));
@@ -1203,6 +1203,7 @@ test('trunk record: her hands of the last day from the audit log — what each w
     { ts: iso(2000), kind: 'dot', event: 'trunk-hand-started', session: 'old', task: '前天的' },
     { ts: iso(600), kind: 'dot', event: 'trunk-hand-started', session: 'c1', to: 'group:777', own: false, task: '换封面' },
     { ts: iso(599), kind: 'tool', tool: 'computer_open', session: 'c1', args: '{"url":"https://example.com"}', ok: true, ms: 900 },
+    { ts: iso(599), kind: 'tool', tool: 'bash', session: 'c1', args: '{"description":"看截图多大","command":"file a.jpg"}', ok: true, ms: 30 },
     { ts: iso(598), kind: 'tool', tool: 'computer_act', session: 'c1', args: '{"ref":"12"}', ok: false, ms: 40, error: '找不到这个元素了\n页面变了' },
     { ts: iso(598), kind: 'tool', tool: 'bash', session: 'someone-else', args: '{}', ok: true },
     { ts: iso(597), kind: 'dot', event: 'trunk-result', hand: 'c1', stop: 'completed', to: 'group:777', own: false, tokens: 31200 },
@@ -1210,12 +1211,13 @@ test('trunk record: her hands of the last day from the audit log — what each w
   ];
   writeFileSync(log, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n{broken\n`);
   const hands = handsOf(rows, { since: now - 24 * 3600_000, until: now });
-  assert.deepEqual(hands.map((x) => [x.id, x.steps.length, x.failed, x.stop, x.tokens]), [['c1', 2, 1, 'completed', 31200], ['c2', 0, 0, '', 0]]);
+  assert.deepEqual(hands.map((x) => [x.id, x.steps.length, x.failed, x.stop, x.tokens]), [['c1', 3, 1, 'completed', 31200], ['c2', 0, 0, '', 0]]);
   const clock = (min) => { const d = new Date(now - min * 60_000); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
   assert.equal(recordText(hands, { day: '2026-12-8', owner: HIM }), [
     '# 2026-12-8 你的手做过的事', '（从日志里抄来的，每晚换新，留七天；改这里没有用）', '',
-    `## ${clock(600)} 换封面（来处：群 777） — 办完了，2 步，1 步出错，31,200 token`,
+    `## ${clock(600)} 换封面（来处：群 777） — 办完了，3 步，1 步出错，31,200 token`,
     `- ${clock(599)} computer_open {"url":"https://example.com"} ✓`,
+    `- ${clock(599)} bash 看截图多大：{"command":"file a.jpg"} ✓`,
     `- ${clock(598)} computer_act {"ref":"12"} ✗ 找不到这个元素了 / 页面变了`, '',
     `## ${clock(30)} （没记下交的是什么）（来处：没有人交代，是你自己要办的） — 还没回来，0 步，0 步出错，0 token`, '',
   ].join('\n'));
@@ -1225,7 +1227,7 @@ test('trunk record: her hands of the last day from the audit log — what each w
   // written, old ones dropped
   mkdirSync(join(dir, '记录'), { recursive: true });
   for (let d = 20; d <= 30; d++) writeFileSync(join(dir, '记录', `2026-11-${d}.md`), 'x');
-  assert.deepEqual(writeRecord({ files: [log, join(dir, 'none.jsonl')], dir, now, owner: HIM }), { name: '2026-12-8.md', hands: 2, steps: 2, failed: 1, tokens: 31200 });
+  assert.deepEqual(writeRecord({ files: [log, join(dir, 'none.jsonl')], dir, now, owner: HIM }), { name: '2026-12-8.md', hands: 2, steps: 3, failed: 1, tokens: 31200 });
   const { readdirSync, existsSync } = await import('node:fs');
   assert.deepEqual(readdirSync(join(dir, '记录')).sort(), ['2026-11-25.md', '2026-11-26.md', '2026-11-27.md', '2026-11-28.md', '2026-11-29.md', '2026-11-30.md', '2026-12-8.md']);
   // versions (real git, when this machine has it)
