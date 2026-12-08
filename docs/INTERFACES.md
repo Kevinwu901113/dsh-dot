@@ -173,6 +173,18 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 
 安静一阵后偶尔往她会话里送一条 `system`：现在几点、他和她上次说话、手在不在办事，只有事实，`replyTo` 是他的私聊。设置 `dot.chance`（`quietMin` 90、`everyMin` 120 ±30%、`perDay` 3、`hours` [9, 23]、`off`），状态存在 `dsh-dot-trunk.json` 的 `chance`。他说话（任何地方）、她在他私聊里发了话，安静重新算。她在一轮里、有手在办事、QQ 没连上时不送。`/dot trunk chance` 立刻送一次（照样计数）。
 
+### 5.1 她发起、之后才回来的事：来处
+
+手和提醒是她发起、过后才由宿主送回来的。发起那一刻主干记下来处 `{ to, own }`：`to` 是那时 `send` 不写 `to` 会去的地方，`own` 是那一轮是不是没人交代的（见 5.2）。手的来处按子会话 id 记在内存里（手活不过重启），提醒的按它的字记在 `dsh-dot-trunk.json` 的 `set` 里（最近 200 条）。回来时：正文里写一个括号（`dot.trunk.where`：你和他的私聊 / 和某人的私聊 / 某个群 / 没有人交代），`replyTo` 设成来处——来处不知道的和她自己要办的，是他的私聊。审计：`trunk-hand-started { session, to, own, task }`、`trunk-result { hand, stop, to, own, tokens }`。
+
+### 5.2 自己做事
+
+一件进她会话的事可以带 `own: true`：没人交代的。主动机会、夜里那一轮、手机通知带；QQ 消息、他打的字不带；手的结果和提醒跟它们的来处。当前这一轮是不是 `own`，由最后进会话的那件事定。`own` 的轮里她每一步的 token、以及其中交出去的手每一步的 token，记进 `dsh-dot-trunk.json` 的 `own`（每个本地日一个数，轮末和手结束时落盘）。到了 `dot.ownTokens`：`own` 轮里的 `hand` 在 guard 被拒，主动机会不送。审计 `trunk-own-over`（一天一次）。
+
+### 5.3 夜里收拾（协议 C15）
+
+`dot.night`（`after` 3、`quietMin` 60、`off`）。每个本地日一次，条件满足的那一分钟：写记录（`src/trunk/record.js`：审计里过去 24 小时的手 → `<她的文件夹>/记录/<日>.md`，留七份）并给她的文件夹记一个版本（git，`记录/` 除外）→ `moment('quiet')` → 送一条 `system`（`dot.trunk.night` + 盒子给的字，`own: true`），等她的 `turn/end`（最多 15 分钟）→ `moment('beforeCompact')`，有字就再送一条、再等 → `compactNow(她的 agent)`（`agentPresets.serviceFor(agent, 'compaction')`，没有就 `ctx.get('compaction')`）→ 再记一个版本。哪一步出错记 `trunk-night-error { step, why }`，后面的照做。审计 `trunk-fold`、`trunk-night`。她的会话还没开过时不做。
+
 ## 6. /dot 与给别处的服务
 
 - `/dot` 或 `/dot status`：会话、预设、工具、系统提示各块字数、QQ 与等着送进去的、主动机会、记忆盒子的 `status()`、降级、探针文件。
@@ -180,7 +192,8 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 - `/dot trunk probe`：写并显示探针（`<dsh home>/dsh-dot-trunk-probe.json`）。
 - `/dot memory [...]`：后面的字原样交给记忆盒子的 `command(text)`，回它给的字（截到 8000 字）；盒子没有这个调用就说没有。
 - `/dot trunk chance`：见 §5。
-- `dshDotTrunk` 服务（兼容层用）：`home`、`session()`、`hers(id, cwd)`、`isHand(id, cwd, header)`。兼容层把手归为 `hand`：只给在 `src/lands.js` 登记过的工具，其中 qq-bridge 的不给（§3）。
+- `/dot trunk night`：立刻做一次夜里收拾（§5.3）；马上回话，结果看 `/dot status` 和审计。
+- `dshDotTrunk` 服务（兼容层用）：`home`、`session()`、`hers(id, cwd)`、`isHand(id, cwd, header)`。兼容层把手归为 `hand`：只给在 `src/lands.js` 登记过的工具，加上 `compat.handTools` 里写的别的插件的工具（名字，或以 `*` 结尾的前缀）；其中 qq-bridge 的不给（§3）。
 
 ## 7. 主干在哪几处调记忆
 
@@ -196,6 +209,7 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 | `recall(event)` | 一条 `message` 进会话之前（`deliver`，以及他在宿主界面打的字）。等 `dot.recall.timeoutMs`（默认 400 毫秒），过时当空；结果截到 `dot.recall.maxChars`（默认 1200 字），附在消息末尾，前面一行「（记忆里翻到的，旧的，不一定准）」 |
 | `moment('opened', { how })` | 她的会话可用：`start`（刚开）、`resume`（续上），以及宿主的 `compaction/end` 之后（`compact`） |
 | `moment('hand', { id, live })` | 她的一只手来了（`live: true`）、走了（`false`） |
+| `moment('quiet')`、`moment('beforeCompact')` | 夜里收拾时各一次（§5.3）；返回 `{ text }` 就送进她的会话 |
 | `status()` | `/dot status` 里的一行 |
 | `command(text)`（可选） | 他打 `/dot memory <text>` 时 |
 
@@ -223,9 +237,11 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 
 ## 9. 还没做
 
-- 记忆的 `quiet`、`beforeCompact`、`closing` 时刻（协议 C15）：主干还不发。
+- 记忆的 `closing` 时刻：主干还不发。`quiet` 和 `beforeCompact` 只在夜里收拾时发；白天宿主到阈值自己压缩的那一次之前没有（宿主没有压缩前的钩子）。
+- 压缩摘要仍是宿主写死的英文检查点。要换成保住口吻的摘要，只能自己继承宿主的压缩引擎（`summarize()` 是它留的唯一入口），和宿主版本绑得紧，没做。
+- 自己做事的「不比原来差才留」：现在有的是材料（每晚的记录、她文件夹的版本），判断和退回还是人来做。
 - 主动机会并进宿主的定时任务。
 - 手没有宿主的读文件工具（`read` / `read_image` 走宿主进程，能读他 Mac 上任何路径，12-06 从手的预设里拿掉）：手读文件用命令行，在她的虚拟机里；看屏幕和页面用设备自己的「看」工具。
 - 阀门和「落在哪」出错时：记审计，放行（他 12-06 定的）。
 - 她的会话搜索（宿主的五个工具）开不开、给哪几个。
-- 群聊：信封已支持，真机没测过。
+- 群聊：信封已支持；`mention` 下引用她的消息或引用一条 @ 过她的消息也进来（`src/qq/qq.js`）。

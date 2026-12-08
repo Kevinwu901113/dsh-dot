@@ -53,6 +53,9 @@ export const defaults = {
   ownerComputer: 'vm',
   // Hide qq-bridge's MCP tools (mcp__snowluma__*, mcp__snowluma-host__*, mcp__web-search-safe__*) from her sessions.
   hideBridgeTools: true,
+  // Tools of other plugins that her hands may use as well (a mail, calendar or notes plugin's reading tools): names,
+  // a trailing * for every name that starts so; a list, or one text with commas or spaces between. None by default.
+  handTools: [],
   // Reread qq-bridge's config.json / state/mode.json at most this often (ms).
   refreshMs: 5000,
 };
@@ -166,6 +169,8 @@ export function classify({ id = '', cwd = '', preset, header } = {}, bridge, her
   return 'other';
 }
 
+/** compat.handTools as names: a list, or one text with commas or spaces between. */
+export const lentTools = (v) => (Array.isArray(v) ? v : String(v ?? '').split(/[\s,，、]+/)).map((x) => String(x).trim()).filter((x) => x && x !== '*');
 /** Is this tool one of dot's own (hers and her hands', nobody else's): account, keeping a sticker? */
 export const isDotTool = (n) => DOT_TOOLS.includes(n) || DOT_TOOL_PREFIXES.some((p) => n.startsWith(p));
 /** Is this tool her phone's or her computer's browser (phone_*, browser_*)? */
@@ -178,17 +183,20 @@ export const isBridgeTool = (n) => BRIDGE_TOOL_PREFIXES.some((p) => n.startsWith
  * @param owner - from classify()
  * @param opts.ownerDevices - whether qq-bridge's owner chat gets the device tools
  * @param opts.hideBridgeTools - whether her sessions lose qq-bridge's MCP tools
+ * @param opts.handTools - other plugins' tools her hands may use too (names; a trailing * for every name that starts so)
  */
-export function hiddenFor(owner, names, { ownerDevices = true, hideBridgeTools = true } = {}) {
-  const out = [];
+export function hiddenFor(owner, names, { ownerDevices = true, hideBridgeTools = true, handTools = [] } = {}) {
+  const out = [], lent = lentTools(handTools), isLent = (n) => lent.some((l) => (l.endsWith('*') ? n.startsWith(l.slice(0, -1)) : n === l));
   for (const n of names) {
     // Her conversation: she does not touch the devices herself — her hands do — so their tools are not there to call.
     // (`bash` is the host's shell tool, which runs in her computer: operating the computer all the same.)
     if (owner === 'dot') { if ((hideBridgeTools && isBridgeTool(n)) || isDeviceTool(n) || n === 'bash') out.push(n); continue; }
     // A hand of hers (a subagent of her conversation): only a tool some package has said what its calls land on
     // (src/lands.js) — her devices', and the host's rows of its preset as their packages register them — and of those
-    // nothing that is hers alone or the bridge's. Whatever else the host or another plugin offers everyone is not a hand's.
-    if (owner === 'hand') { if (!hasLands(n) || isBridgeTool(n)) out.push(n); continue; }
+    // nothing that is hers alone or the bridge's. Whatever else the host or another plugin offers everyone is not a
+    // hand's, unless his settings lend it (compat.handTools: a mail, calendar or notes plugin's reading tools, say) —
+    // such a call lands nowhere a line could say, and the valve judges it on its input alone.
+    if (owner === 'hand') { if ((!hasLands(n) && !isLent(n)) || isBridgeTool(n)) out.push(n); continue; }
     if (isDotTool(n)) { out.push(n); continue; }
     if (isDeviceTool(n) && (owner === 'qqb-sandbox' || (owner === 'qqb-owner' && !ownerDevices))) out.push(n);
   }

@@ -120,6 +120,14 @@ test('hiddenFor: what each kind of session does not see', () => {
   for (const p of BRIDGE_TOOL_PREFIXES) assert.ok(other.every((n) => !n.startsWith(p)));
 });
 
+test('hiddenFor: a hand sees only what a package of ours speaks for — and what compat.handTools lends it from other plugins (a name, or a prefix with *); her own conversation and everyone else are as before; the bridge\'s tools are never lent', () => {
+  const names = ['email_list', 'email_read', 'email_send', 'calendar_list', 'molio_kb_search', 'web_search', 'mcp__snowluma__send_private_msg'];
+  assert.deepEqual(hiddenFor('hand', names), names, 'none of them is a hand\'s by itself');
+  assert.deepEqual(hiddenFor('hand', names, { handTools: ['email_list', 'email_read', 'calendar_*', 'mcp__snowluma__*'] }), ['email_send', 'molio_kb_search', 'web_search', 'mcp__snowluma__send_private_msg']);
+  assert.deepEqual(hiddenFor('hand', names, { handTools: 'email_list， molio_kb_* , *' }), ['email_read', 'email_send', 'calendar_list', 'web_search', 'mcp__snowluma__send_private_msg'], 'one text with commas or spaces; a bare * lends nothing');
+  for (const o of ['dot', 'other', 'qqb-sandbox']) assert.deepEqual(hiddenFor(o, names, { handTools: ['email_*'] }), hiddenFor(o, names), `${o}: unchanged`);
+});
+
 /** A ctx with a tools registry: schemas() lists `names`, agents created through `create()` get restrict/guard captured. */
 function harness({ names = TOOLS, bridge = {}, config = {} } = {}) {
   const { root } = fakeBridge(bridge);
