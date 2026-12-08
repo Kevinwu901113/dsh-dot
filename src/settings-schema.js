@@ -65,8 +65,8 @@ export const SCHEMA = [
   e('qq', 'token', 'QQ', 'text', 'restart-dsh', 'OneBot 令牌', { secret: true, hidden: true }),
   // dot
   e('dot', 'chance', 'dot', 'object', 'restart-dsh', '安静一阵后偶尔告诉她现在可以找你（{ off, quietMin, everyMin, perDay, hours }；对象，手改文件）', { hidden: true }),
-  e('dot', 'night', 'dot', 'object', 'restart-dsh', '夜里收拾：每天这个点之后第一次安静时，抄一份手的记录、给她一轮收拾自己的东西、再把对话收起来（{ off, after, quietMin }；对象，手改文件）', { hidden: true }),
-  e('dot', 'ownTokens', 'dot', 'int', 'restart-dsh', '她一天里花在自己做事上的 token 上限（没人交代的那些轮和其中交出去的手；到了就不再自己交事给手、不再有主动机会；0 = 不设）', { min: 0, max: 2000000000 }),
+  e('dot', 'night', 'dot', 'object', 'restart-dsh', '每天一次的收拾：这个点之后第一次安静时给她一轮收拾自己的东西，那一轮干净结束且对话够长时把对话收起来（{ off, after, quietMin, foldOver }；对象，手改文件）', { hidden: true }),
+  e('dot', 'handTokens', 'dot', 'int', 'restart-dsh', '她的手一天一共能用多少 token（到了就不再交新的事给手、不再送主动机会，第二天重新算；0 = 不设）', { min: 0, max: 2000000000 }),
   e('dot', 'memory', 'dot', 'object', 'restart-dsh', '她的记忆（{ limit, box }）：limit 是记忆文件的字数上限，默认 3600，写入会超过时被拒；box 是换用的记忆盒子（一个导出 createMemory 的模块，绝对路径或相对 dot 的家），不写就用自带的（对象，手改文件）', { hidden: true }),
   e('dot', 'recall', 'dot', 'object', 'restart-dsh', '给进来的消息附记忆里翻到的东西时等多久、附多少（{ timeoutMs, maxChars }，默认 400 毫秒、1200 字；现在没有部件会附）', { hidden: true }),
   // compat (living next to qq-bridge)

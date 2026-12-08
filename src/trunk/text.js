@@ -114,14 +114,11 @@ export function sentText(v) {
   return out.join('\n');
 }
 
-// A thing she sets going — a hand, a reminder — comes back later as a thing of the host's. `from`: where she set it
-// going and whether anyone asked for it ({ to, own }; index.js keeps it until then).
-/** Where it comes back to: where it was set going — him, when that is not known or it was her own doing. */
-export const backTo = (from) => (!from?.own && from?.to) || 'owner';
-/** Where it was set going, in the words of dot.trunk.where ('' when not known). */
-export function setAt(from, owner) {
-  const to = String(from?.to ?? ''), w = table('dot.trunk.where', { n: to.slice(to.indexOf(':') + 1) });
-  if (from?.own) return w.own;
-  if (to === 'owner' || (owner && to === `user:${owner}`)) return w.owner;
-  return to.startsWith('group:') ? w.group : to.startsWith('user:') ? w.user : '';
+// A thing she sets going — a hand, a reminder — comes back later as a thing of the host's, and says where a send went
+// when she set it going (index.js keeps that by the host's own id of the hand or the reminder).
+/** That place in the words of dot.trunk.where; not known: said so, and that a send must name its `to`. */
+export function setAt(to, owner) {
+  const t = String(to ?? ''), w = table('dot.trunk.where', { n: t.slice(t.indexOf(':') + 1) });
+  if (t === 'owner' || (owner && t === `user:${owner}`)) return w.owner;
+  return t.startsWith('group:') ? w.group : t.startsWith('user:') ? w.user : w.none;
 }
