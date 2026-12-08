@@ -1,0 +1,7 @@
+title=# {day} 你的手做过的事
+note=（从日志里抄来的，每晚换新，留七天；改这里没有用）
+none=这一天手没有做事。
+hand=## {at} {task}{where} — {how}，{steps} 步，{failed} 步出错，{tokens} token
+running=还没回来
+untold=（没记下交的是什么）
+skipped=- ……中间 {n} 步略

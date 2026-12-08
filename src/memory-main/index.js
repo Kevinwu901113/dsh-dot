@@ -683,8 +683,11 @@ export function createMemory(options = {}) {
     observe: safe('observe', observe, undefined),
     // 5 recall: what goes under a message that is about to reach her.
     recall: safe('recall', recallFor, null),
-    // 6 moment: her conversation opened (started, resumed, compacted): her block is made again.
+    // 6 moment: her conversation opened (started, resumed, compacted): her block is made again. In the quiet of the
+    // night: the things not yet done, as they are now (her block is from when her conversation was opened), for her
+    // to go over before her conversation is folded.
     moment: safe('moment', (name, info = {}) => {
+      if (name === 'quiet') return memory.open.length ? { text: prompt('quiet', { open: memory.open.map((x) => `- ${renderItem(x)}`).join('\n') }) } : undefined;
       if (name !== 'opened') return;
       if (info.how === 'start' || info.how === 'compact' || !memory.window) newWindow(info.how ?? 'start');
       freeze();

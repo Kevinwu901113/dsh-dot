@@ -7,7 +7,7 @@
 // made bracket-free and one line (cut.js), the words on one line. A line he quoted comes under his line, marked by the
 // code, with the quoted words as QQ has them; when they cannot be had, that is said.
 import { head, nameText, nickText, oneLine, tagged } from '../cut.js';
-import { prompt } from '../prompts.js';
+import { prompt, table } from '../prompts.js';
 
 /** Source of what the trunk itself puts into her conversation (the one way in). */
 export const MESSAGE_SOURCE = Object.freeze({ kind: 'dsh-dot', form: 'trunk-message' });
@@ -112,4 +112,16 @@ export function sentText(v) {
   if (v?.cancelled) out.push(prompt('dot.trunk.sent.cancelled', { n: v.cancelled, unsent: quote(v.unsent ?? []) }));
   if (v?.failed) out.push(prompt('dot.trunk.sent.failed', { why: v.failed }));
   return out.join('\n');
+}
+
+// A thing she sets going — a hand, a reminder — comes back later as a thing of the host's. `from`: where she set it
+// going and whether anyone asked for it ({ to, own }; index.js keeps it until then).
+/** Where it comes back to: where it was set going — him, when that is not known or it was her own doing. */
+export const backTo = (from) => (!from?.own && from?.to) || 'owner';
+/** Where it was set going, in the words of dot.trunk.where ('' when not known). */
+export function setAt(from, owner) {
+  const to = String(from?.to ?? ''), w = table('dot.trunk.where', { n: to.slice(to.indexOf(':') + 1) });
+  if (from?.own) return w.own;
+  if (to === 'owner' || (owner && to === `user:${owner}`)) return w.owner;
+  return to.startsWith('group:') ? w.group : to.startsWith('user:') ? w.user : '';
 }

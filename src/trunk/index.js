@@ -29,15 +29,17 @@ import { runPendingReset } from '../reset.js';
 import { configure as configurePrompts, prompt } from '../prompts.js';
 import { effortFor } from '../effort.js';
 import { buildText } from '../build.js';
-import { head } from '../cut.js';
+import { head, oneLine } from '../cut.js';
 import { readCard } from '../persona/card.js';
 import { envelope, MESSAGE_SOURCE, withImages, withRecall } from './text.js';
 import { createProbe, textOf } from './probe.js';
 import { createChannel, placeKey, sendTool, typedEvent } from './channel.js';
 import { handNote, handsUsage, settledEvent, HAND_TOOL, NOT_HERS, STOP_TOOL } from './hands.js';
+import { createOwn, tokensOf } from './own.js';
+import { version, writeRecord } from './record.js';
 import { createValve } from './gate.js';
 import { isHers, registerLands } from '../lands.js';
-import { clockUsage, createChance, scheduleEvent, scheduleRefusal, SCHEDULE_TOOLS } from './clock.js';
+import { clockUsage, createChance, createNight, reminderKey, scheduleEvent, scheduleRefusal, SCHEDULE_TOOLS } from './clock.js';
 import { askTool, askUsage } from './ask.js';
 import { pathRefusal, FILE_TOOLS } from './files.js';
 import { createMemory } from '../memory-box/index.js';
@@ -105,6 +107,11 @@ export const defaults = {
   ask: null,
   // The chance (clock.js, which holds the defaults): { off, quietMin, everyMin, perDay, hours }.
   chance: null,
+  // The night (clock.js, which holds the defaults): { off, after, quietMin }.
+  night: null,
+  // What she may spend in a local day on her own doing, in tokens (own.js): the turns nobody asked for and the hands
+  // handed over in them. 0: not held.
+  ownTokens: 30_000_000,
   // Her memory (memory-box/): { limit } — her memory file's limit in characters (default 3600); { box } — another memory box's module.
   memory: null,
   // recall below: { timeoutMs, maxChars } — how long a part's recall is waited for (default 400) and how much of what it
@@ -160,6 +167,15 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
 
   // Her hands now (child session ids): a hand is a subagent of her conversation, by the session header the host writes.
   const hands = new Set();
+  // A thing she sets going — a hand, a reminder — comes back later as a thing of the host's. Where she set it going and
+  // whether anyone asked for it ({ to, own }) is kept until then: a hand's by its session id (handed over: waiting
+  // for the hand the host then makes; a hand does not outlive this process), a reminder's by its words
+  // (dsh-dot-trunk.json "set": it does).
+  const handed = [], origins = new Map();
+  const KEPT = 200;
+  const setGoing = (words) => { const all = { ...(store.get('set') ?? {}) }; delete all[words]; all[words] = { to: replyTo, own }; store.set('set', Object.fromEntries(Object.entries(all).slice(-KEPT))); };
+  const reminderFrom = (words) => store.get('set')?.[words];
+  const meter = createOwn({ limit: cfg.ownTokens, store, now, audit });
   const isHand = (h) => Boolean(sessionId && h?.origin === 'subagent' && h.parentSession === sessionId);
   const valve = createValve({ audit, note: probe.note });
 
@@ -208,7 +224,10 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       if (effort && effort !== cur.reasoningEffort) m.select({ provider: cur.provider, model: cur.model, reasoningEffort: effort });
     } catch (err) { logger.warn(`trunk: reasoning effort not set: ${err.message}`); }
   }
-  const reply = (to) => { if (to && to !== replyTo) { replyTo = to; store.set('replyTo', to); } };
+  // What her turn is of: where the last thing that went in came from (replyTo), and whether it was her own doing — a
+  // thing nobody asked for (`own`: a chance, the night, what her phone shows, a hand or a reminder set going in one).
+  let own = false;
+  const reply = (to, mine = false) => { own = Boolean(mine); if (to && to !== replyTo) { replyTo = to; store.set('replyTo', to); } };
   /** What her memory recalls for a message, within dot.recall's time and length (MEMORY-PROTOCOL.md C6). */
   async function recall(e) {
     const r = cfg.recall ?? {}, ms = Number(r.timeoutMs) >= 0 ? Number(r.timeoutMs) : 400, max = Number(r.maxChars) > 0 ? Number(r.maxChars) : 1200;
@@ -232,8 +251,8 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     await thinkAt(agent);
     const e = { at: now(), ...event };
     const text = withRecall(envelope(e), e.kind === 'message' ? await recall(e) : '');
-    reply(e.replyTo);
-    const message = createUserMessage({ content: e.images?.length ? withImages(text, e.images) : [{ type: 'text', text }], source: { ...MESSAGE_SOURCE, place: e.place ?? '', replyTo: e.replyTo ?? '' } });
+    reply(e.replyTo, e.own);
+    const message = createUserMessage({ content: e.images?.length ? withImages(text, e.images) : [{ type: 'text', text }], source: { ...MESSAGE_SOURCE, place: e.place ?? '', replyTo: e.replyTo ?? '', own: Boolean(e.own) } });
     if (agent.status === 'running' && typeof agent.steer === 'function') agent.steer(message); else agent.followup(message);
     observed(e);
   }
@@ -247,7 +266,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const flushNotices = () => {
     noticeTimer = null;
     const text = notices.splice(0).map((n) => `${n.pkg}：${[n.title, n.text].filter(Boolean).join(' — ')}`).join('\n');
-    deliver({ kind: 'notice', label: prompt('dot.trunk.notice.label').trim(), text }).catch((err) => logger.warn(`trunk: phone notification not delivered: ${err.message}`));
+    deliver({ kind: 'notice', label: prompt('dot.trunk.notice.label').trim(), text, own: true }).catch((err) => logger.warn(`trunk: phone notification not delivered: ${err.message}`));
   };
   ctx.inject(['dshPhone'], (c) => c.effect(() => c.dshPhone.onNotification?.((n) => {
     notices.push({ pkg: String(n.pkg ?? ''), title: head(String(n.title ?? ''), 80), text: head(String(n.text ?? ''), 300) });
@@ -255,10 +274,32 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   }) ?? (() => {}), 'dsh-dot/trunk: phone notifications'));
   ctx.effect(() => () => { clearTimeout(noticeTimer); }, 'dsh-dot/trunk: notifications waiting');
   const busyHands = () => [...hands].filter((id) => ctx.get('agents')?.get?.(id)?.status === 'running').length;
-  const chance = createChance({ settings: cfg.chance, store, now, qq, busy: busyHands, inTurn: () => current?.agent?.status === 'running', deliver, audit });
-  const tick = setInterval(() => chance.chance().catch((err) => logger.warn(`trunk: chance: ${err.message}`)), deps.tickMs ?? 60_000);
+  const chance = createChance({ settings: cfg.chance, store, now, qq, busy: busyHands, inTurn: () => current?.agent?.status === 'running', over: meter.over, deliver, audit });
+  // The night (clock.js): a turn of hers that is waited for to its end, then her conversation folded by the host's own
+  // compaction, asked for now instead of at its threshold.
+  const turnEnds = new Set();
+  const nightTurn = async (text) => {
+    const ended = new Promise((ok) => { const done = () => { clearTimeout(t); turnEnds.delete(done); ok(); }; const t = setTimeout(done, deps.nightMs ?? 15 * 60_000); t.unref?.(); turnEnds.add(done); });
+    await deliver({ kind: 'system', text, replyTo: 'owner', own: true });
+    await ended;
+  };
+  const versioned = (label) => { const v = version(herDir, label, deps.git); if (!v.ok) audit('trunk-version-skipped', { label, why: v.why }); return v; };
+  async function fold() {
+    const agent = sessionId ? await live(sessionId) : null;
+    const service = agent && (ctx.get('agentPresets')?.serviceFor?.(agent, 'compaction') ?? ctx.get('compaction'));
+    if (typeof service?.compactNow !== 'function') throw new Error('the host offers no compactNow for her conversation');
+    const r = await service.compactNow(agent, AbortSignal.timeout(deps.foldMs ?? 5 * 60_000));
+    audit('trunk-fold', { session: sessionId, folded: r != null });
+    return r != null;
+  }
+  const night = createNight({
+    settings: cfg.night, store, now, has: () => Boolean(sessionId), busy: busyHands, inTurn: () => current?.agent?.status === 'running',
+    record: (t) => { const r = writeRecord({ files: [join(dshHome(), 'dsh-computer-audit.jsonl'), join(dshHome(), 'dsh-phone-audit.jsonl')], dir: herDir, now: t, owner: qq()?.owner }); versioned('day'); return r; },
+    moment: (name) => box('moment', name), turn: nightTurn, fold, version: versioned, audit,
+  });
+  const tick = setInterval(() => chance.chance().then(() => night.night()).catch((err) => logger.warn(`trunk: clock: ${err.message}`)), deps.tickMs ?? 60_000);
   tick.unref?.();
-  ctx.effect(() => () => clearInterval(tick), 'dsh-dot/trunk: chances');
+  ctx.effect(() => () => { clearInterval(tick); for (const f of [...turnEnds]) f(); }, 'dsh-dot/trunk: chances and the night');
 
   // ── what she may call ──
   // Her own tools (send; ask when dot.ask is set; her memory's), and the host tools her preset carries for her.
@@ -279,9 +320,13 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const refusal = (exec) => {
     const tool = String(exec?.name ?? ''), input = argsOf(exec);
     if (!allowed.has(tool) && !isHers(tool)) return prompt('dot.trunk.refused.tool', { tool, tools: [...allowed].join('、') });
-    const why = scheduleRefusal(tool, input) || pathRefusal(herDir, tool, input) || memoryCheck({ who: 'her', tool, input }); // her memory: last
-    if (!why && tool === HAND_TOOL) observed({ at: now(), kind: 'task', place: 'hand', text: String(input.prompt ?? '') });
-    return why;
+    const why = scheduleRefusal(tool, input) || pathRefusal(herDir, tool, input) || (tool === HAND_TOOL && own ? meter.refusal() : '') || memoryCheck({ who: 'her', tool, input }); // her memory: last
+    if (why) return why;
+    if (tool === HAND_TOOL) {
+      observed({ at: now(), kind: 'task', place: 'hand', text: String(input.prompt ?? '') });
+      handed.push({ to: replyTo, own, at: now(), task: head(oneLine(String(input.description || input.prompt || '')), 80) });
+    } else if (SCHEDULE_TOOLS.includes(tool) && typeof input.prompt === 'string') setGoing(reminderKey(input.prompt));
+    return '';
   };
   const globalNames = () => { try { return (ctx.get('tools')?.schemas?.() ?? []).map((s) => s.name); } catch { return []; } };
   // Her system prompt. A block of ours past its limit is not cut: it is audited once (the built-in ones are held to theirs by a test).
@@ -378,18 +423,22 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     const h = agent?.session?.header;
     if (isHand(h)) {
       hands.add(agent.id);
+      while (handed.length && now() - handed[0].at > 60_000) handed.shift(); // a call that passed here and made no hand
+      const from = handed.shift() ?? {};
+      origins.set(agent.id, { ...from, tokens: 0 });
+      for (const id of origins.keys()) { if (origins.size <= KEPT) break; origins.delete(id); }
       probe.note('hands.created', { n: hands.size, agentPreset: h.agentPreset ?? null, origin: h.origin ?? null, parentSession: h.parentSession ?? null, cwd: h.cwd ?? null });
       // What a hand starts with: its note, and what her memory has for it.
       try { agent.ctx?.systemPrompt?.section?.({ name: 'dot-trunk:hand', order: 5, interpolate: false, text: () => systemFrom(ordered([handNote(), ...(box('blocks', 'hand') ?? [])])) }); } catch { /* the hand goes without */ }
       unsayFolder(agent, h.cwd);
       box('moment', 'hand', { id: agent.id, live: true }); // her memory: a hand came
       void thinkAt(agent, cfg.handEffort);
-      audit('trunk-hand-started', { session: agent.id });
+      audit('trunk-hand-started', { session: agent.id, to: from.to ?? null, own: Boolean(from.own), task: from.task ?? '' });
     } else if (hers(agent)) setup(agent, making > 0 ? 'start' : 'resume');
   });
   ctx.on('agent/disposed', ({ agent } = {}) => {
     if (current?.agent === agent) current = null;
-    if (hands.delete(agent?.id)) box('moment', 'hand', { id: agent.id, live: false }); // her memory: a hand went
+    if (hands.delete(agent?.id)) { box('moment', 'hand', { id: agent.id, live: false }); meter.keep(); } // her memory: a hand went
   });
   // Every call of hers and of her hands, first of the hooks: the valve; for a hand's, then her memory's check (who = hand).
   ctx.on('tools/pre-execute', async (exec, next) => {
@@ -404,8 +453,13 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   // What the host puts into her conversation itself, by its source.kind, as the thing it is: a reminder due or a task of
   // hers changed (schedule), a hand's end (subagent-settled), his words typed into dsh (user).
   const fromHost = {
-    schedule: scheduleEvent,
-    'subagent-settled': settledEvent,
+    schedule: (m) => scheduleEvent(m, reminderFrom, qq()?.owner),
+    'subagent-settled': (m) => {
+      const id = String(m?.source?.senderSessionId ?? ''), from = origins.get(id);
+      const e = settledEvent(m, from, qq()?.owner);
+      if (from && !from.told) { from.told = true; audit('trunk-result', { hand: id, stop: String(m?.source?.stopReason ?? 'completed'), to: e.replyTo, own: e.own, tokens: from.tokens }); }
+      return e;
+    },
     user: typedEvent,
   };
   // At the step it goes in, it goes in the envelope too. The message keeps its id, role and source; only its content
@@ -419,7 +473,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       const messages = [];
       for (const m of decision.messages) {
         const kind = String(m?.source?.kind ?? ''), at = now();
-        if (ours(m)) { reply(m.source.replyTo); messages.push(m); continue; }
+        if (ours(m)) { reply(m.source.replyTo, m.source.own); messages.push(m); continue; }
         if (AS_IS.includes(kind) || m?.role !== 'user') { messages.push(m); continue; }
         if (!Object.hasOwn(fromHost, kind)) {
           if (!unknown.has(kind)) { unknown.add(kind); audit('trunk-unknown-inbound', { kind }); }
@@ -428,18 +482,22 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
         const e = { at, ...fromHost[kind](m) };
         const text = withRecall(envelope(e), e.kind === 'message' ? await recall(e) : '');
         messages.push({ ...m, content: [{ type: 'text', text }, ...(Array.isArray(m.content) ? m.content.filter((b) => b?.type === 'image') : [])] });
-        reply(e.replyTo); observed(e);
+        reply(e.replyTo, e.own); observed(e);
       }
       return { ...decision, messages };
     } catch (err) { audit('trunk-pre-step-error', { why: head(err?.message, 200) }); return decision; }
   }, { prepend: true });
+  // Every session's events (her hands' are other sessions): what a hand's model calls cost, and hers in a turn of her own.
   ctx.on('session/event', (session, event) => {
+    const hand = origins.get(session?.id);
+    if (hand && event?.type === 'assistant/message') { hand.tokens += tokensOf(event.data?.usage); if (hand.own) meter.spent(event.data?.usage); }
     if (!sessionId || session?.id !== sessionId) return;
+    if (own && event?.type === 'assistant/message') meter.spent(event.data?.usage);
     probe.event(event);
     if (event?.type === 'user/message' && event.data?.source?.kind === 'subagent-settled') probe.note('hands.notice', head(textOf(event.data.content), 300));
     if (event?.type === 'compaction/end') box('moment', 'opened', { how: 'compact' }); // her memory: opened again after a compaction
-    if (event?.type === 'turn/end') probe.write();
-  });
+    if (event?.type === 'turn/end') { probe.write(); meter.keep(); for (const f of [...turnEnds]) f(); }
+  }, { global: true });
   // Her requests as they go to the model: what the probe reports, and the one check that tells whether the complete
   // section really is all of her system prompt (if not, the old way takes over from the next step).
   ctx.on('llm/stream', (options, next) => {
@@ -471,6 +529,8 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       `系统提示：${sys.length} 字（${blocks.map((b) => `${b.name} ${b.used ?? chars(b.text)}${b.limit ? `/${b.limit}` : ''}`).join('，')}）`,
       `QQ：${q?.connected ? `连着，主人 ${q.owner || '没设'}` : '没连上'} · 来处：${replyTo || '还没有'} · 等着送进去的：${JSON.stringify(channel.pending())}`,
       chance.status(),
+      night.status(),
+      meter.status(),
       memoryLine,
       `降级：${snap.degraded.length ? snap.degraded.map((d) => `${d.what}（${d.why}）`).join('；') : '没有'}`,
       `探针：/dot trunk probe（${join(dshHome(), PROBE_FILE)}）`,
@@ -479,7 +539,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   ctx.inject(['commands'], (c) => c.effect(() => c.commands.register({
     name: 'dot',
     description: 'dot: status; "trunk probe" writes and shows what the host really did with her conversation',
-    input: { hint: '[status | memory [...] | trunk probe]' },
+    input: { hint: '[status | memory [...] | trunk probe | trunk chance | trunk night]' },
     handler: async ({ rawInput }) => {
       const arg = String(rawInput ?? '').trim();
       if (arg === 'trunk probe') { const s = probe.write(); return { kind: 'success', text: `${join(dshHome(), PROBE_FILE)}\n${JSON.stringify(s, null, 2).slice(0, 8000)}` }; }
@@ -489,6 +549,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
         try { return { kind: 'success', text: String(await memory.command(arg.slice(6).trim()) ?? '').slice(0, 8000) || '（盒子没有回话）' }; } catch (err) { return { kind: 'success', text: `记忆盒子的命令出错：${err?.message ?? err}` }; }
       }
       if (arg === 'trunk chance') return { kind: 'success', text: `主动机会：${await chance.chance(true)}` };
+      if (arg === 'trunk night') { void night.night(true).then((said) => audit('trunk-night-asked', { said }), (err) => logger.warn(`trunk: night: ${err.message}`)); return { kind: 'success', text: '夜里收拾：开始了（她这一轮跑完才收起对话；结果看 /dot status 和审计里的 trunk-night）' }; }
       return { kind: 'success', text: `/dot 认得 status、memory、trunk probe，别的命令见 /dot status（"${arg}" 不认得）` };
     },
   }), 'dsh-dot/trunk: /dot command'));
@@ -496,5 +557,5 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   probe.note('hands.subagents', typeof ctx.get('subagents')?.startActivation === 'function');
   probe.write();
   logger.info(`dot ready — ${buildText()} — her folder ${herDir}${sessionId ? `, conversation ${sessionId}` : ''}`);
-  return { probe, status, systemNow, refusal, hands, deliver, chance: chance.chance, session: () => sessionId, replyTo: () => replyTo };
+  return { probe, status, systemNow, refusal, hands, deliver, chance: chance.chance, night: night.night, session: () => sessionId, replyTo: () => replyTo, own: () => own };
 }

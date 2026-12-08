@@ -65,8 +65,14 @@ export function createMemory({ dir, limit: asked, texts } = {}) {
     observe() {},
     // 5 recall: nothing is added to a message (C8).
     recall: () => null,
-    // 6 moment: the file is read again when her conversation is opened.
-    moment(name) { if (name === 'opened') now = read(); },
+    // 6 moment: the file is read again when her conversation is opened; in the quiet of the night, what she is asked
+    // to look over in it before her conversation is folded (C15). Nothing more at beforeCompact: that turn was it.
+    moment(name) {
+      if (name === 'opened') now = read();
+      if (name !== 'quiet') return undefined;
+      const f = (x) => x.toLocaleString('en-US'), fresh = read();
+      return fresh.error ? undefined : { text: text('quiet', { used: f(count(lf(fresh.text))), limit: f(limit) }) };
+    },
     status: () => `记忆文件：${now.error ? `读不到（${now.error.message}）` : `${count(lf(now.text))}/${limit} 字`}（${file}）`,
   };
 }

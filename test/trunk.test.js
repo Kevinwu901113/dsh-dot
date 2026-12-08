@@ -121,10 +121,11 @@ test('trunk system prompt: how it works, her card exactly as on disk, her memory
   assert.ok(text.includes(PERSONA), 'the card, byte for byte ({name} and {{model}} untouched)');
   assert.match(text, /\n\n# 你的记忆 \[1% — 21\/3,600 字\]\n这是你自己的记忆，存在 [^\n]*记忆\.md，[^\n]*以你那次工具结果为准。\n\n## 想说还没说的\n- \{x\} 粉店关门了$/, 'the core\'s header, the memory\'s own usage, the file as she wrote it');
   assert.ok(text.includes(memoryFile));
+  assert.ok(text.includes('\n\n没人交代的时候，你也可以自己去做事：想查的、想看的、想学的、想做的，用你自己的设备和账号，交给手就行，做出来的东西是你的。他的东西（他的账号、文件、邮件、日程）只看不动；要动他的东西、要用他的名义对外说话，先在聊天里问他。花钱的事办不了。\n\n别人交代、你答应了的事办到底：当时办不完的记下来，等的东西到了接着办，办完回交代的那个地方说一声。\n\n'), 'her own doing and its edge; what she promised is seen through');
   const at = (w) => text.indexOf(w), order = ['不用句句后面再问一句', '除了聊天，你还能用 hand 把事交给手去办', '你也能给自己定提醒：schedule_create', '你还能用 ask 问外面的模型。', PERSONA, '# 你的记忆'].map(at);
   assert.ok(order.every((x, i) => x > 0 && (!i || x > order[i - 1])), `the note, then how to use hands, reminders and ask, then his card, then her memory: ${order}`);
   assert.doesNotMatch(text.slice(0, mem), /记忆（|write、edit 改/, 'the behaviour note no longer tells her about her memory');
-  assert.ok(text.includes('\n\n除了聊天，你还能用 hand 把事交给手去办：prompt 里把事说全，手看不到你们的聊天，也看不到你的记忆。交出去不用等，办完会有一条系统消息回来，说不说、怎么说你定；手办不下去或者要他点头的，会把问题写在里面带回来。要叫停用 interrupt_agent。\n\n'), 'how to hand a thing over: the task only, no place, no preset, no one-at-a-time');
+  assert.ok(text.includes('\n\n除了聊天，你还能用 hand 把事交给手去办：prompt 里把事说全，手看不到你们的聊天，也看不到你的记忆。交出去不用等，办完会有一条系统消息回来，说不说、怎么说你定；手办不下去或者要他点头的，会把问题写在里面带回来。要叫停用 interrupt_agent。同一类事以前摸清过做法的（你文件夹里的 howto/），交出去时把做法一起写进 prompt。\n\n'), 'how to hand a thing over: the task only, no place, no preset, no one-at-a-time — and what she worked out before goes with it');
   assert.doesNotMatch(systemText({ memory: '' }), /ask/, 'no ask set up: not mentioned');
   assert.match(systemText({ memory: '  ' }), /# 你的记忆 \[0% — 2\/3,600 字\][\s\S]*\n\n（还是空的）$/);
   h.stop();
@@ -1010,4 +1011,244 @@ test('trunk: her phone\'s notifications of a few seconds go into her conversatio
   assert.deepEqual(a.followed[1].content[0].text.split('\n').slice(1), ['com.tencent.mm：李四 — 吃了吗']);
   h.stop();
   assert.equal(listeners.size, 0, 'let go with the trunk');
+});
+
+// ── what she sets going comes back to where she set it going; her own doing; the night ──
+const stepOf = (h) => (messages, agent = her(h)) => h.handlers['agent/pre-step'].at(-1)({ agent, messages }, async () => ({ kind: 'enter', messages }));
+const textsOf = (d) => d.messages.map((m) => m.content.map((b) => b.text ?? `<${b.type}>`).join(''));
+const used = (n) => ({ type: 'assistant/message', data: { usage: { inputTokens: n - 10, outputTokens: 10, totalTokens: n } } });
+
+test('trunk origins: a hand\'s end and a due reminder say where she set them going and go back there — the group it was asked in, though the last thing in was from elsewhere; her own doing and what is not known go to him', async () => {
+  const h = host();
+  let clock = new Date(2026, 11, 5, 14, 30).getTime();
+  let t = bootNew(h, { now: () => clock, tickMs: 1e9 });
+  const inGroup = () => h.qq.emit({ ...msg({ text: '@木槿 等阿满发封面，换到介绍页' }), kind: 'group', groupId: '777', userId: '123', owner: false });
+  inGroup();
+  await new Promise((r) => setTimeout(r, 40));
+  const guard = her(h).ctx.tools.guards[0], step = stepOf(h), S = '[12-05 14:30] 系统（这不是谁发来的消息）\n';
+  // handed over and a reminder set in the group's turn
+  assert.equal(guard({ name: 'hand', input: { prompt: '把介绍页的封面换成这张，截一张预览', description: '换封面' } }), undefined);
+  assert.equal(guard({ name: 'schedule_create', input: { title: '封面', prompt: '看阿满发封面了没', rrule: 'x', target: 'this_session' } }), undefined);
+  const kid = asChild(child('c1'));
+  await h.emit('agent/created', { agent: kid });
+  assert.deepEqual(h.audit.filter((e) => e.event === 'trunk-hand-started').map(({ session, to, own, task }) => ({ session, to, own, task })), [{ session: 'c1', to: 'group:777', own: false, task: '换封面' }]);
+  // he writes in private meanwhile: that is where a send goes now
+  h.qq.emit(msg({ text: '晚上吃什么' }));
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(t.replyTo(), `user:${HIM}`);
+  // the hand ends: it says the group, and a send without `to` goes there
+  await h.emit('session/event', { id: 'c1' }, used(1200));
+  await h.emit('agent/disposed', { agent: kid });
+  let d = await step([settledMsg('c1', 'completed', ['Its closing message:', '换好了'])]);
+  assert.deepEqual(textsOf(d), [`${S}交给手的事办完了（来处：群 777）：换好了`]);
+  assert.equal(t.replyTo(), 'group:777'); assert.equal(t.own(), false);
+  assert.deepEqual(h.audit.filter((e) => e.event === 'trunk-result').map(({ hand, stop, to, own, tokens }) => ({ hand, stop, to, own, tokens })), [{ hand: 'c1', stop: 'completed', to: 'group:777', own: false, tokens: 1200 }]);
+  await step([settledMsg('c1', 'completed', ['Its closing message:', '换好了'])]);
+  assert.equal(h.audit.filter((e) => e.event === 'trunk-result').length, 1, 'the same notice read again: audited once');
+  // the reminder, due after a restart: still the group
+  h.qq.emit(msg({ text: '在吗' }));
+  await new Promise((r) => setTimeout(r, 40));
+  h.stop();
+  t = bootNew(h, { now: () => clock, tickMs: 1e9 });
+  d = await step([hostMsg('schedule', reminder('看阿满发封面了没'))]);
+  assert.deepEqual(textsOf(d), [`${S}你给自己定的提醒到点了（来处：群 777）：看阿满发封面了没`]);
+  assert.equal(t.replyTo(), 'group:777');
+  // one nobody knows of (set before, or elsewhere): no place said, to him
+  d = await step([hostMsg('schedule', reminder('喝水')), settledMsg('c9', 'completed', ['Its closing message:', '好了'])]);
+  assert.deepEqual(textsOf(d), [`${S}你给自己定的提醒到点了：喝水`, `${S}交给手的事办完了：好了`]);
+  assert.equal(t.replyTo(), 'owner');
+  // her own doing — a chance — and what she sets going in it: said so, back to him, and own again when it returns
+  await t.chance(true);
+  assert.equal(t.own(), true);
+  const g2 = her(h).ctx.tools.guards.at(-1);
+  assert.equal(g2({ name: 'hand', input: { prompt: '看看周末有什么展' } }), undefined);
+  assert.equal(g2({ name: 'schedule_create', input: { title: '展', prompt: '明早看展的票', rrule: 'x', target: 'this_session' } }), undefined);
+  await h.emit('agent/created', { agent: asChild(child('c2')) });
+  inGroup();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(t.own(), false, 'a message is not her own doing');
+  d = await step([settledMsg('c2', 'completed', ['Its closing message:', '有两个'])]);
+  assert.deepEqual(textsOf(d), [`${S}交给手的事办完了（来处：没有人交代，是你自己要办的）：有两个`]);
+  assert.equal(t.replyTo(), 'owner'); assert.equal(t.own(), true);
+  d = await step([hostMsg('schedule', reminder('明早看展的票'))]);
+  assert.deepEqual(textsOf(d), [`${S}你给自己定的提醒到点了（来处：没有人交代，是你自己要办的）：明早看展的票`]);
+  assert.equal(t.own(), true);
+  // a private chat with him reads as that; someone else's by the number
+  const { setAt, backTo } = await import('../src/trunk/text.js');
+  assert.deepEqual([setAt({ to: `user:${HIM}` }, HIM), setAt({ to: 'owner' }), setAt({ to: 'user:42' }, HIM), setAt(undefined), backTo({ to: 'user:42' }), backTo({ to: 'group:1', own: true }), backTo(undefined)], ['（来处：你和他的私聊）', '（来处：你和他的私聊）', '（来处：和 42 的私聊）', '', 'user:42', 'owner', 'owner']);
+  h.stop();
+});
+
+test('trunk own: what she spends on her own doing is counted a local day against dot.ownTokens — her steps in a turn nobody asked for and the hands handed over in it; past it no hand is handed over in such a turn and no chance comes; what he asks is neither counted nor held', async () => {
+  const h = host();
+  let clock = new Date(2026, 11, 5, 14, 30).getTime();
+  const t = applyTrunk(h.ctx, { home: h.home, herEffort: '', ownTokens: 2000, chance: { quietMin: 1, everyMin: 1 } }, { logger: h.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, now: () => clock, tickMs: 1e9 } });
+  h.qq.emit(msg({ text: '在吗' }));
+  await new Promise((r) => setTimeout(r, 40));
+  const guard = her(h).ctx.tools.guards[0], hand = (p) => guard({ name: 'hand', input: { prompt: p } });
+  // his turn: not counted, whatever it costs
+  await h.emit('session/event', { id: 's1' }, used(5000));
+  assert.equal(hand('他要的'), undefined);
+  await h.emit('agent/created', { agent: asChild(child('c1')) });
+  await h.emit('session/event', { id: 'c1' }, used(5000));
+  assert.match(t.status(), /自己做事：今天用了 0 token \/ 2,000/);
+  // her own turn: her steps and the hand's are counted
+  await t.chance(true);
+  await h.emit('session/event', { id: 's1' }, used(600));
+  assert.equal(hand('自己想查的'), undefined);
+  const mine = asChild(child('c2'));
+  await h.emit('agent/created', { agent: mine });
+  await h.emit('session/event', { id: 'c2' }, used(900));
+  await h.emit('session/event', { id: 'c1' }, used(900));
+  assert.match(t.status(), /自己做事：今天用了 1,500 token \/ 2,000/);
+  assert.equal(hand('还没到'), undefined);
+  await h.emit('agent/created', { agent: asChild(child('c3')) });
+  await h.emit('session/event', { id: 'c2' }, used(600));
+  await h.emit('agent/disposed', { agent: mine });
+  assert.equal(JSON.parse(readFileSync(join(h.dsh, 'dsh-dot-trunk.json'), 'utf8')).own.tokens, 2100, 'kept when a hand ends');
+  assert.equal(hand('到了'), '今天你自己要做的事已经用了 2,100 token，到了上限（2,000），这件先不交给手。他交代的事不受这个限制；自己想做的，记下来明天再做。');
+  assert.equal(h.audit.filter((e) => e.event === 'trunk-own-over').length, 1);
+  clock += 10 * 60_000;
+  assert.equal(await t.chance(), '', 'no chance while over');
+  // he asks: handed over all the same
+  h.qq.emit(msg({ text: '帮我查个东西' }));
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(hand('他要的'), undefined);
+  // the next day: from nothing
+  await t.chance(true);
+  assert.notEqual(hand('今天不行'), undefined);
+  clock += 24 * 3600_000;
+  assert.equal(hand('第二天'), undefined);
+  assert.match(t.status(), /自己做事：今天用了 0 token/);
+  h.stop();
+  // 0: not held
+  const h2 = host(), t2 = applyTrunk(h2.ctx, { home: h2.home, herEffort: '', ownTokens: 0 }, { logger: h2.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, tickMs: 1e9 } });
+  h2.qq.emit(msg({ text: '在吗' }));
+  await new Promise((r) => setTimeout(r, 40));
+  await t2.chance(true);
+  await h2.emit('session/event', { id: 's1' }, used(9e9));
+  assert.equal(her(h2).ctx.tools.guards[0]({ name: 'hand', input: { prompt: 'x' } }), undefined);
+  assert.match(t2.status(), /dot\.ownTokens 是 0：不设上限/);
+  h2.stop();
+});
+
+test('trunk night: once a day, in the first quiet after dot.night.after — the day\'s record into her folder, one turn of her own with what her memory asks for at quiet, beforeCompact and its turn, then the host folds her conversation; each waited for; not twice a day, not while he is around, not before her conversation exists', async () => {
+  const h = host();
+  let clock = new Date(2026, 11, 8, 1, 0).getTime();
+  const moments = [], folded = [], git = [];
+  const box = () => ({ blocks: () => [], tools: () => ({}), check: () => null, observe() {}, recall: () => null, moment: (name) => { moments.push(name); return name === 'quiet' ? { text: '还没了的事：\n- 等阿满的封面' } : name === 'beforeCompact' ? { text: '要收起来了，最后看一眼。' } : undefined; } });
+  const get = h.ctx.get;
+  let compaction = { compactNow: async (agent, signal) => { assert.ok(signal instanceof AbortSignal); folded.push(agent.id); return { ok: true }; } };
+  h.ctx.get = (n) => (n === 'compaction' ? compaction : get(n));
+  const run = (cmd, args) => { git.push(args.filter((a) => !a.includes('=') && a !== '-c' && a !== '-C').slice(1).join(' ')); return { status: 0, stdout: '', stderr: '' }; };
+  const t = applyTrunk(h.ctx, { home: h.home, herEffort: '' }, { logger: h.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, now: () => clock, tickMs: 1e9, createMemory: box, git: run } });
+  assert.equal(await t.night(), '她的对话还没开过');
+  h.qq.emit(msg({ text: '睡了' }));
+  await new Promise((r) => setTimeout(r, 40));
+  const a = her(h), sent = () => a.followed.length;
+  // too early; then past three but he spoke minutes ago; a hand busy
+  assert.equal(await t.night(), '');
+  clock = new Date(2026, 11, 8, 3, 0, 30).getTime();
+  h.qq.emit(msg({ text: '还没睡' }));
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(await t.night(), '', 'he spoke a moment ago');
+  clock = new Date(2026, 11, 8, 4, 10).getTime();
+  const kid = asChild(child('c1')); kid.status = 'running';
+  h.agents.set('c1', kid);
+  await h.emit('agent/created', { agent: kid });
+  assert.equal(await t.night(), '', 'a hand is busy');
+  kid.status = 'idle';
+  // the night: each turn waited for to its end
+  const before = sent();
+  let done = false;
+  const p = t.night().finally(() => { done = true; });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sent(), before + 1, 'her turn is in; the fold waits for its end');
+  assert.deepEqual(folded, []);
+  assert.equal(a.followed.at(-1).content[0].text, '[12-08 04:10] 系统（这不是谁发来的消息）\n夜里了，有一阵没人说话。这条不是谁发来的，不用回；他多半睡了，要找他的话留到白天。\n这是你一天里收拾自己东西的时候。今天手做过的事抄在 记录/2026-12-8.md 里（每只手办的什么、每一步、哪步出错、用了多少），想看就读。\n答应了还没办完的事，看一眼：办完的划掉，该提醒的定个提醒，过时的删掉。哪件事的做法今天摸清楚了，或者手在哪一步老是出错，把做法写进你文件夹的 howto/ 里（一类事一个文件，只写试出来管用的），下次交给手的时候带上。值得留的记进记忆。\n这一轮之后，这场对话前面的部分会被收起来，只剩一段摘要：没记下来的，之后可能就不在了。\n\n还没了的事：\n- 等阿满的封面');
+  assert.equal(a.followed.at(-1).source.own, true); assert.equal(t.own(), true);
+  await h.emit('session/event', { id: 's1' }, { type: 'turn/end' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(a.followed.at(-1).content[0].text, '[12-08 04:10] 系统（这不是谁发来的消息）\n要收起来了，最后看一眼。');
+  assert.deepEqual(folded, []); assert.equal(done, false);
+  await h.emit('session/event', { id: 's1' }, { type: 'turn/end' });
+  assert.equal(await p, '收拾过了（记录：2026-12-8.md；收起对话：收了）');
+  assert.deepEqual(folded, ['s1']);
+  assert.deepEqual(moments.filter((m) => m !== 'opened' && m !== 'hand'), ['quiet', 'beforeCompact']);
+  assert.match(readFileSync(join(h.home, 'her', '记录', '2026-12-8.md'), 'utf8'), /^# 2026-12-8 你的手做过的事\n/);
+  assert.deepEqual(git, ['init -q', 'add -A', 'diff --cached --quiet', 'add -A', 'diff --cached --quiet'], 'a version before her turn (the day) and one after the fold (the night)');
+  assert.deepEqual(h.audit.filter((e) => e.event === 'trunk-night' || e.event === 'trunk-fold').map(({ event, folded: f, record }) => ({ event, f, record })), [{ event: 'trunk-fold', f: true, record: undefined }, { event: 'trunk-night', f: true, record: '2026-12-8.md' }]);
+  // not twice a day; the next day again; a host without compactNow: audited, the rest done
+  clock += 3600_000;
+  assert.equal(await t.night(), '');
+  clock = new Date(2026, 11, 9, 5, 0).getTime();
+  compaction = undefined;
+  const q = t.night();
+  for (let i = 0; i < 4; i++) { await new Promise((r) => setTimeout(r, 15)); await h.emit('session/event', { id: 's1' }, { type: 'turn/end' }); }
+  assert.equal(await q, '收拾过了（记录：2026-12-9.md；收起对话：没做成）');
+  assert.ok(h.audit.some((e) => e.event === 'trunk-night-error' && e.step === 'fold' && /compactNow/.test(e.why)));
+  assert.match(t.status(), /夜里收拾：每天 3 点后第一次安静（他和她都 60 分钟没说话、手上没事） · 上一次 12-09 05:00/);
+  h.stop();
+  // off
+  const h2 = host(), t2 = applyTrunk(h2.ctx, { home: h2.home, herEffort: '', night: { off: true } }, { logger: h2.ctx.logger(), deps: { tickMs: 1e9 } });
+  assert.equal(await t2.night(true), 'dot.night.off 是 true：关着');
+  h2.stop();
+});
+
+test('trunk record: her hands of the last day from the audit log — what each was handed and from where, its steps, what failed, how it ended, what it cost; the last seven kept; her folder versioned with 记录/ left out', async () => {
+  const { handsOf, recordText, writeRecord, version } = await import('../src/trunk/record.js');
+  const dir = mkdtempSync(join(tmpdir(), 'her-')), log = join(mkdtempSync(join(tmpdir(), 'log-')), 'audit.jsonl');
+  const now = new Date(2026, 11, 8, 3, 10).getTime(), iso = (min) => new Date(now - min * 60_000).toISOString();
+  const rows = [
+    { ts: iso(2000), kind: 'dot', event: 'trunk-hand-started', session: 'old', task: '前天的' },
+    { ts: iso(600), kind: 'dot', event: 'trunk-hand-started', session: 'c1', to: 'group:777', own: false, task: '换封面' },
+    { ts: iso(599), kind: 'tool', tool: 'computer_open', session: 'c1', args: '{"url":"https://example.com"}', ok: true, ms: 900 },
+    { ts: iso(598), kind: 'tool', tool: 'computer_act', session: 'c1', args: '{"ref":"12"}', ok: false, ms: 40, error: '找不到这个元素了\n页面变了' },
+    { ts: iso(598), kind: 'tool', tool: 'bash', session: 'someone-else', args: '{}', ok: true },
+    { ts: iso(597), kind: 'dot', event: 'trunk-result', hand: 'c1', stop: 'completed', to: 'group:777', own: false, tokens: 31200 },
+    { ts: iso(30), kind: 'dot', event: 'trunk-hand-started', session: 'c2', to: 'owner', own: true, task: '' },
+  ];
+  writeFileSync(log, `${rows.map((r) => JSON.stringify(r)).join('\n')}\n{broken\n`);
+  const hands = handsOf(rows, { since: now - 24 * 3600_000, until: now });
+  assert.deepEqual(hands.map((x) => [x.id, x.steps.length, x.failed, x.stop, x.tokens]), [['c1', 2, 1, 'completed', 31200], ['c2', 0, 0, '', 0]]);
+  const clock = (min) => { const d = new Date(now - min * 60_000); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  assert.equal(recordText(hands, { day: '2026-12-8', owner: HIM }), [
+    '# 2026-12-8 你的手做过的事', '（从日志里抄来的，每晚换新，留七天；改这里没有用）', '',
+    `## ${clock(600)} 换封面（来处：群 777） — 办完了，2 步，1 步出错，31,200 token`,
+    `- ${clock(599)} computer_open {"url":"https://example.com"} ✓`,
+    `- ${clock(598)} computer_act {"ref":"12"} ✗ 找不到这个元素了 / 页面变了`, '',
+    `## ${clock(30)} （没记下交的是什么）（来处：没有人交代，是你自己要办的） — 还没回来，0 步，0 步出错，0 token`, '',
+  ].join('\n'));
+  assert.match(recordText([], { day: '2026-12-8' }), /这一天手没有做事。\n$/);
+  const long = recordText([{ ...hands[0], steps: Array.from({ length: 100 }, (_, i) => ({ at: now, tool: `t${i}`, args: '{}', ok: true })) }], { day: 'x' });
+  assert.ok(long.includes('- ……中间 20 步略') && long.includes(' t39 ') && !long.includes(' t40 ') && long.includes(' t60 '));
+  // written, old ones dropped
+  mkdirSync(join(dir, '记录'), { recursive: true });
+  for (let d = 20; d <= 30; d++) writeFileSync(join(dir, '记录', `2026-11-${d}.md`), 'x');
+  assert.deepEqual(writeRecord({ files: [log, join(dir, 'none.jsonl')], dir, now, owner: HIM }), { name: '2026-12-8.md', hands: 2, steps: 2, failed: 1, tokens: 31200 });
+  const { readdirSync, existsSync } = await import('node:fs');
+  assert.deepEqual(readdirSync(join(dir, '记录')).sort(), ['2026-11-25.md', '2026-11-26.md', '2026-11-27.md', '2026-11-28.md', '2026-11-29.md', '2026-11-30.md', '2026-12-8.md']);
+  // versions (real git, when this machine has it)
+  const { spawnSync } = await import('node:child_process');
+  if (spawnSync('git', ['--version']).status !== 0) { assert.equal(version(dir, 'day').ok, false); return; }
+  writeFileSync(join(dir, '记忆.md'), '## 答应了还没办完的\n');
+  assert.deepEqual(version(dir, 'day'), { ok: true, changed: true });
+  assert.deepEqual(version(dir, 'night'), { ok: true, changed: false });
+  writeFileSync(join(dir, '记忆.md'), '## 答应了还没办完的\n- 等阿满的封面\n');
+  assert.deepEqual(version(dir, 'night'), { ok: true, changed: true });
+  const said = (...a) => spawnSync('git', ['-C', dir, ...a], { encoding: 'utf8' }).stdout;
+  assert.deepEqual(said('log', '--format=%s').trim().split('\n'), ['night', 'day']);
+  assert.equal(said('ls-files').trim(), '"\\350\\256\\260\\345\\277\\206.md"', 'her memory in, 记录/ out');
+  assert.ok(existsSync(join(dir, '.git', 'info', 'exclude')));
+  assert.deepEqual(version(join(dir, 'no', 'such'), 'x', () => ({ error: new Error('spawn git ENOENT') })), { ok: false, why: 'spawn git ENOENT' });
+});
+
+test('memory box: at quiet it asks her to go over what she promised and has not done, with the file\'s use; nothing at beforeCompact; its usage says how such a thing is written down', async () => {
+  const { createMemory } = await import('../src/memory-box/index.js');
+  const dir = mkdtempSync(join(tmpdir(), 'her-'));
+  writeFileSync(join(dir, '记忆.md'), '## 答应了还没办完的\n- 阿满（群 777）：等最终封面，换到介绍页，预览发回群\n');
+  const m = createMemory({ dir });
+  assert.deepEqual(m.moment('quiet'), { text: '你的记忆现在 42/3,600 字。「答应了还没办完的」一条一条看：等的东西到了没有，办完的删掉，该催的、该到点再看的定个提醒。「想说还没说的」也看一遍。快满了就把以后用不上的删掉。' });
+  assert.equal(m.moment('beforeCompact'), undefined); assert.equal(m.moment('opened'), undefined);
+  assert.match(m.blocks('her')[0].text, /答应了谁、还没办完的事，记在「答应了还没办完的」那一节，一件一行：谁交代的，在哪交代的（私聊还是哪个群），在等什么，办完发到哪；办完了，或者不办了，就删掉。/);
 });
