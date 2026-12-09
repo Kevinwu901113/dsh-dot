@@ -115,14 +115,14 @@ export const NIGHT_DEFAULTS = Object.freeze({ off: false, after: 3, quietMin: 60
  * into her conversation with what her memory asks for at `quiet`. `ended` — when her turn then ends: if it was that
  * turn alone (no message came in meanwhile: `heard`), she and her hands are idle, and her conversation is past
  * foldOver tokens (`context()`), her memory is told `beforeCompact` — what it gives back goes in as one more message
- * and nothing is folded this time — and otherwise the host folds her conversation (`fold`); her folder is versioned
+ * and nothing is folded this time, nor when it fails — and otherwise the host folds her conversation (`fold`); her folder is versioned
  * again; only then is the day kept as done ("night"). Nothing waits on a timer: a turn that never ends is a day not
  * done, tried again at the next quiet.
  */
 export function createNight({ settings, store, now, since, has, busy, inTurn, context, moment, deliver, fold, version, audit }) {
   const s = { ...NIGHT_DEFAULTS, ...(settings && typeof settings === 'object' ? settings : {}) };
   const why = (err) => head(String(err?.message ?? err), 200);
-  let pending = null; // { day, at, forced, mixed }: her tidy-up message is in and its turn has not ended
+  let pending = null; // { day, at, forced, in, mixed }: her tidy-up message is in and its turn has not ended
   async function start(forced = false) {
     const t = now(), c = store.get('chance') ?? {}, n = store.get('night') ?? {};
     if (s.off) return 'dot.night.off 是 true：关着';
@@ -134,12 +134,12 @@ export function createNight({ settings, store, now, since, has, busy, inTurn, co
       await version('day');
       const quiet = await moment('quiet');
       await deliver({ kind: 'system', text: [prompt('dot.trunk.night').trim(), String(quiet?.text ?? '').trim()].filter(Boolean).join('\n\n'), replyTo: 'owner' });
+      pending.in = true;
     } catch (err) { pending = null; audit('trunk-night-error', { step: 'start', why: why(err) }); return `没做成（${why(err)}）`; }
     return '收拾的那条送进去了';
   }
-  async function ended() {
-    const p = pending;
-    if (!p) return;
+  async function ended(p) {
+    if (!p || p !== pending) return;
     pending = null;
     let folded = false, skipped = '';
     try {
@@ -157,6 +157,9 @@ export function createNight({ settings, store, now, since, has, busy, inTurn, co
   }
   return {
     start, ended,
+    /** A turn of hers ended: the tidy-up it closes — none unless the tidy-up's message was already in (a turn that
+     *  ended before that is an earlier one). Given to `ended` once the turn has settled. */
+    closing: () => (pending?.in ? pending : null),
     /** A thing went into her conversation: a message during the tidy-up turn makes that turn not the tidy-up alone. */
     heard(e) { if (pending && e?.kind === 'message') pending.mixed = true; },
     status: () => { const n = store.get('night') ?? {}; return `收拾：${s.off ? '关着（dot.night.off）' : `每天 ${s.after} 点后第一次安静（他和她都 ${s.quietMin} 分钟没说话、手上没事）`} · 上一次 ${n.at ? `${stampOf(n.at)}${n.folded ? '，收起了对话' : '，没收对话'}` : '还没有'}${pending ? ' · 正在收拾' : ''} · /dot trunk night 立刻做一次`; },

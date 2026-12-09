@@ -3,6 +3,7 @@
 // with their own ctx (tools, systemPrompt, on), the session controller, and a QQ service that records what it sends.
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import { createNight } from '../src/trunk/clock.js';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1160,7 +1161,7 @@ test('trunk hands\' day: what all her hands use in a local day is counted agains
 test('trunk tidy-up: once a day at the first quiet after dot.night.after, counted from this start at the earliest — her folder versioned and one message with what her memory asks for at quiet; when her turn ends, folded only if that turn was the tidy-up alone, all idle, and her conversation long enough, her memory asked beforeCompact first; the day is kept as done only then, and nothing waits on a timer', async () => {
   const boot = (h, over = {}) => {
     const moments = [], folded = [], git = [], state = { before: '', compact: true };
-    const box = () => ({ blocks: () => [], tools: () => ({}), check: () => null, observe() {}, recall: () => null, moment: (name) => { moments.push(name); return name === 'quiet' ? { text: '还没了的事：\n- 等阿满的封面' } : name === 'beforeCompact' && state.before ? { text: state.before } : undefined; } });
+    const box = () => ({ blocks: () => [], tools: () => ({}), check: () => null, observe() {}, recall: () => null, moment: (name) => { moments.push(name); return name === 'quiet' ? { text: '还没了的事：\n- 等阿满的封面' } : name === 'beforeCompact' && state.before ? (() => { if (state.before instanceof Error) throw state.before; return { text: state.before }; })() : undefined; } });
     const get = h.ctx.get;
     h.ctx.get = (n) => (n === 'compaction' ? (state.compact ? { compactNow: async (agent, signal) => { assert.ok(signal instanceof AbortSignal); folded.push(agent.id); return { ok: true }; } } : undefined) : get(n));
     const run = async (args) => { git.push(args.filter((x, i) => !x.includes('=') && x !== '-c' && x !== '-C' && args[i - 1] !== '-C').join(' ')); return { status: 0, stdout: '', stderr: '' }; };
@@ -1227,11 +1228,33 @@ test('trunk tidy-up: once a day at the first quiet after dot.night.after, counte
   assert.equal(a.followed.at(-1).content[0].text, '[12-13 05:00] 系统（这不是谁发来的消息）\n收起来之前，把这件记下。'); assert.equal(sent(), n4 + 2);
   state.before = ''; state.compact = false;
   await day(5, async () => {}, 'the host offers no compactNow for her conversation');
+  // her conversation's length is all the model read, cached or not; and her memory failing before a fold is no fold
+  state.compact = true;
+  await h.emit('session/event', { id: 's1' }, used(20_010, 20_000));
+  await h.emit('session/event', { id: 's1' }, { type: 'assistant/message', data: { usage: { inputTokens: 159, cacheReadTokens: 74_112, outputTokens: 10 } } });
+  h.clock = new Date(2026, 11, 14, 6, 0).getTime();
+  state.before = new Error('box down');
+  assert.equal(await t.night.start(true), '收拾的那条送进去了'); await turnEnd(h);
+  assert.deepEqual(nights(h).at(-1), { folded: false, skipped: 'box down' }); assert.equal(folded.length, 1);
+  state.before = '';
+  assert.equal(await t.night.start(true), '收拾的那条送进去了'); await turnEnd(h);
+  assert.deepEqual(nights(h).at(-1), { folded: true, skipped: '' }, 'mostly cached is long all the same'); assert.equal(folded.length, 2);
   // a turn that never ends: the day is not kept; after a restart it is tried again
   h.clock = new Date(2026, 11, 15, 5, 0).getTime();
   assert.equal(await t.night.start(), '收拾的那条送进去了');
   assert.equal(kept(h).day, '2026-12-14');
   h.stop();
+  // an earlier turn's end, arriving while the folder is being versioned (before the message is in), closes nothing
+  {
+    const seen = { delivered: false, folds: 0 }; let night;
+    night = createNight({ settings: { after: 0, quietMin: 0 }, store: { get: () => undefined, set() {} }, now: () => 1e12, since: 0, has: () => true, busy: () => false, inTurn: () => false, context: () => 1e6,
+      moment: async () => undefined, deliver: async () => { seen.delivered = true; }, fold: async () => { seen.folds += 1; return true; }, audit() {},
+      version: async () => { if (!seen.delivered) await night.ended(night.closing()); } });
+    await night.start();
+    assert.deepEqual(seen, { delivered: true, folds: 0 });
+    await night.ended(night.closing());
+    assert.equal(seen.folds, 1);
+  }
   // off
   const h2 = host(); h2.clock = Date.now();
   assert.equal(await boot(h2, { night: { off: true } }).t.night.start(true), 'dot.night.off 是 true：关着');

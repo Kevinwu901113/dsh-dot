@@ -296,7 +296,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   }
   const night = createNight({
     settings: cfg.night, store, now, since: born, has: () => Boolean(sessionId), busy: busyHands, inTurn: () => current?.agent?.status === 'running',
-    context: () => context, moment: (name) => box('moment', name), deliver, fold, version: versioned, audit,
+    context: () => context, moment: (name) => (name === 'beforeCompact' ? Promise.resolve().then(() => memory.moment?.(name)) : box('moment', name)), deliver, fold, version: versioned, audit,
   });
   const tick = setInterval(() => chance.chance().then(() => night.start()).catch((err) => logger.warn(`trunk: clock: ${err.message}`)), deps.tickMs ?? 60_000);
   tick.unref?.();
@@ -454,7 +454,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   }, { prepend: true });
   // A call of hers that sets a thing going, as it runs (after every refusal): where a send goes now. And its result:
   // the hand's name or the reminder's id, by which that place is found again; her memory is told of a hand only now.
-  const setsGoing = (exec) => Boolean(sessionId) && exec?.agent?.session?.id === sessionId && (exec.name === HAND_TOOL || (SCHEDULE_TOOLS.includes(exec.name) && typeof argsOf(exec).prompt === 'string'));
+  const setsGoing = (exec) => Boolean(sessionId) && exec?.agent?.session?.id === sessionId && (exec.name === HAND_TOOL || (exec.name === 'schedule_create' && typeof argsOf(exec).prompt === 'string'));
   ctx.on('tools/execute', (exec, next) => { if (setsGoing(exec)) asked.set(exec, replyTo); return next(); });
   ctx.on('tools/result', (exec, result) => {
     if (!asked.has(exec)) return;
@@ -513,11 +513,11 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     if (hand && event?.type === 'assistant/message') { hand.tokens += tokensOf(event.data?.usage); if (!hand.bench) spend.spent(event.data?.usage); }
     if (!sessionId || session?.id !== sessionId) return;
     if (event?.type === 'subagent/catalog' && event.data?.name && event.data?.childId) { named.set(String(event.data.name), String(event.data.childId)); bind(String(event.data.name)); }
-    if (event?.type === 'assistant/message') context = Number(event.data?.usage?.inputTokens ?? context) || context;
+    if (event?.type === 'assistant/message') { const u = event.data?.usage; context = (u ? Number(u.inputTokens ?? 0) + Number(u.cacheReadTokens ?? 0) + Number(u.cacheWriteTokens ?? 0) : 0) || context; } // inputTokens is the part not read from the cache
     probe.event(event);
     if (event?.type === 'user/message' && event.data?.source?.kind === 'subagent-settled') probe.note('hands.notice', head(textOf(event.data.content), 300));
     if (event?.type === 'compaction/end') box('moment', 'opened', { how: 'compact' }); // her memory: opened again after a compaction
-    if (event?.type === 'turn/end') { probe.write(); spend.keep(); const t = setTimeout(() => night.ended().catch((err) => logger.warn(`trunk: tidy-up: ${err.message}`)), deps.settleMs ?? 1000); t.unref?.(); }
+    if (event?.type === 'turn/end') { probe.write(); spend.keep(); const mine = night.closing(); const t = setTimeout(() => night.ended(mine).catch((err) => logger.warn(`trunk: tidy-up: ${err.message}`)), deps.settleMs ?? 1000); t.unref?.(); }
   }, { global: true });
   // Her requests as they go to the model: what the probe reports, and the one check that tells whether the complete
   // section really is all of her system prompt (if not, the old way takes over from the next step).
