@@ -1,9 +1,10 @@
 // dsh-dot/trunk/bench: for development only — hands started with a fixed input, without her. A plan (a JSON file under
-// the dsh home: { name?, runs: [{ label, prompt, effort?, note?, reset?, times? }] }) is run one hand after another,
+// the dsh home: { name?, runs: [{ label, prompt, effort?, note?, reset?, expect?, times? }] }) is run one hand after another,
 // each through the host's own subagent start with her preset for hands, her conversation as the parent, and the result
 // given to the caller, not put into her conversation. Per run, a line in dsh-dot-bench.jsonl: steps, what failed,
 // tokens (in, of which cached, out), how long, how it ended, its last words. `effort` and `note` (words added to the
-// hand's opening, frozen for the run) are what a plan varies; `reset`: shell lines for her phone before the run.
+// hand's opening, frozen for the run) are what a plan varies; `reset`: shell lines for her phone before the run;
+// `expect`: patterns its last words must all hold for the run to count as done right (`ok`; without it, not judged).
 // Nothing here is hers to use: there is no tool, and the command is not in her conversation's reach.
 import { appendFileSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -41,7 +42,7 @@ export function createBench({ subagents, parent, prepare, watch, shell, now = Da
     });
     let stop = 'error', said = '';
     try { const r = await started.result; stop = String(r?.stopReason ?? 'completed'); said = textOf(r?.output); } catch (err) { said = `(${head(String(err?.message ?? err), 200)})`; } finally { watch(started.childId, null); }
-    const row = { ts: new Date(at).toISOString(), plan: plan.name ?? '', label: run.label, i, effort: run.effort ?? null, note: Boolean(run.note), hand: started.childId, stop, steps: m.steps, failed: m.failed, in: m.in, cached: m.cached, out: m.out, ms: now() - at, tools: m.tools.join(' '), said: head(oneLine(said), 400) };
+    const row = { ts: new Date(at).toISOString(), plan: plan.name ?? '', label: run.label, i, effort: run.effort ?? null, note: Boolean(run.note), hand: started.childId, stop, ok: Array.isArray(run.expect) ? stop === 'completed' && run.expect.every((p) => new RegExp(p).test(said)) : null, steps: m.steps, failed: m.failed, in: m.in, cached: m.cached, out: m.out, ms: now() - at, tools: m.tools.join(' '), said: head(oneLine(said), 400) };
     appendFileSync(file, `${JSON.stringify(row)}\n`);
     return row;
   }
