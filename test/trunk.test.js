@@ -1277,7 +1277,7 @@ test('trunk bench (development): a plan of hands with a fixed input, one after a
       ok({ stopReason: 'completed', output: [{ type: 'text', text: '电量 100\n在充电' }] });
     }, 5)) };
   } };
-  const b = createBench({ subagents, parent: async () => ({ id: 's1' }), prepare: (s) => prepared.push(s), watch: (id, fn) => { if (fn) watchers.set(id, fn); else watchers.delete(id); }, shell: async (l) => { shells.push(l); }, file });
+  const b = createBench({ subagents: () => subagents, parent: async () => ({ id: 's1' }), prepare: (s) => prepared.push(s), watch: (id, fn) => { if (fn) watchers.set(id, fn); else watchers.delete(id); }, shell: async (l) => { shells.push(l); }, file });
   assert.match(b.start(join(dir, 'none.json')), /^读不了这份计划/);
   writeFileSync(plan, JSON.stringify({ name: 'p', runs: [{ label: 'A', prompt: '看电量', effort: 'none', times: 2, reset: ['input keyevent KEYCODE_HOME'] }, { label: 'B', prompt: '看电量', effort: 'low', note: '下拉要慢', times: 2 }] }));
   assert.match(b.start(plan), /^开始了：4 只手/);

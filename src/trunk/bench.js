@@ -15,7 +15,7 @@ export const BENCH_FILE = 'dsh-dot-bench.jsonl';
 const textOf = (blocks) => (Array.isArray(blocks) ? blocks : []).map((b) => (b?.type === 'text' ? String(b.text ?? '') : '')).join('').trim();
 
 /**
- * @param o.subagents - the host's subagents service (startActivation)
+ * @param o.subagents - (her agent) => the host's subagents service (startActivation), as her conversation has it
  * @param o.parent - () => her live agent
  * @param o.prepare - (spec | null) => void: what the next hand made starts with ({ effort, note }); null: as usual
  * @param o.watch - (childId, fn | null) => void: that hand's session events
@@ -26,11 +26,13 @@ export function createBench({ subagents, parent, prepare, watch, shell, now = Da
   async function one(plan, run, i) {
     const agent = await parent();
     if (!agent) throw new Error('her conversation is not open');
+    const service = subagents(agent);
+    if (typeof service?.startActivation !== 'function') throw new Error('the host offers her conversation no subagents.startActivation');
     for (const line of run.reset ?? []) { try { await shell?.(line); } catch (err) { audit('trunk-bench-reset-failed', { line, why: head(String(err?.message ?? err), 160) }); } }
     const m = { steps: 0, failed: 0, in: 0, cached: 0, out: 0, tools: [] }, at = now();
     prepare({ effort: run.effort, note: run.note });
     let started;
-    try { started = await subagents.startActivation({ provider: 'spawn', label: head(oneLine(run.label), 60), prompt: [{ type: 'text', text: String(run.prompt) }], parent: agent, agentPreset: HAND_PRESET, signal: AbortSignal.timeout((run.minutes ?? 10) * 60_000), delivery: 'caller' }); } finally { prepare(null); }
+    try { started = await service.startActivation({ provider: 'spawn', label: head(oneLine(run.label), 60), prompt: [{ type: 'text', text: String(run.prompt) }], parent: agent, agentPreset: HAND_PRESET, signal: AbortSignal.timeout((run.minutes ?? 10) * 60_000), delivery: 'caller' }); } finally { prepare(null); }
     watch(started.childId, (e) => {
       if (e?.type === 'tool/result') { m.steps++; m.tools.push(String(e.data?.name ?? e.data?.toolName ?? '')); if (e.data?.isError || e.data?.result?.isError) m.failed++; }
       const u = e?.type === 'assistant/message' ? e.data?.usage : null;
@@ -46,7 +48,6 @@ export function createBench({ subagents, parent, prepare, watch, shell, now = Da
     /** Run the plan in `path` (under the dsh home unless absolute); → what to say now. The runs go on after this returns. */
     start(path) {
       if (running) return `正在跑 ${running}`;
-      if (typeof subagents?.startActivation !== 'function') return '宿主没有 subagents.startActivation';
       let plan;
       try { plan = JSON.parse(readFileSync(isAbsolute(path) ? path : join(dshHome(), path), 'utf8')); } catch (err) { return `读不了这份计划：${err.message}`; }
       const runs = (Array.isArray(plan?.runs) ? plan.runs : []).flatMap((r) => Array.from({ length: Math.max(1, Number(r.times) || 1) }, (_, i) => [r, i]));

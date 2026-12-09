@@ -418,7 +418,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   // starts with; `watched`: who is listening to a hand's session events.
   let benched = null;
   const watched = new Map();
-  const bench = createBench({ subagents: ctx.get('subagents'), parent: () => (sessionId ? live(sessionId) : null), prepare: (spec) => { benched = spec; }, watch: (id, fn) => { if (fn) watched.set(id, fn); else watched.delete(id); }, shell: (line) => ctx.get('dshPhone')?.shell?.(line), now, audit });
+  const bench = createBench({ subagents: (agent) => [agent?.ctx?.subagents, agent?.ctx?.get?.('subagents'), ctx.get('agentPresets')?.serviceFor?.(agent, 'subagents'), ctx.get('subagents')].find((x) => typeof x?.startActivation === 'function'), parent: () => (sessionId ? live(sessionId) : null), prepare: (spec) => { benched = spec; }, watch: (id, fn) => { if (fn) watched.set(id, fn); else watched.delete(id); }, shell: (line) => ctx.get('dshPhone')?.shell?.(line), now, audit });
   ctx.on('agent/created', ({ agent } = {}) => {
     const h = agent?.session?.header;
     if (isHand(h)) {
