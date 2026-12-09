@@ -209,6 +209,7 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 - `/dot memory [...]`：后面的字原样交给记忆盒子的 `command(text)`，回它给的字（截到 8000 字）；盒子没有这个调用就说没有。
 - `/dot trunk chance`：见 §5。
 - `/dot trunk night`：立刻送一次收拾的那条（§5.3）。
+- `/dot trunk bench <计划.json>`：只给开发用。计划在 dsh 的家目录下：`{ name, runs: [{ label, prompt, effort?, note?, reset?, times?, minutes? }] }`；按轮次一只接一只起手（宿主的 `startActivation`，`dot-hands` 预设，`delivery: 'caller'`），`effort` 和 `note`（冻结进这只手开场的字）只对这一只生效，`reset` 是起手前在她手机上跑的 shell 行。每只一行写进 `dsh-dot-bench.jsonl`：步数、出错、token（输入、缓存、输出）、耗时、怎么结束、最后的话。
 - `dshDotTrunk` 服务（兼容层用）：`home`、`session()`、`hers(id, cwd)`、`isHand(id, cwd, header)`。兼容层把手归为 `hand`：只给在 `src/lands.js` 登记过的工具，加上 `compat.handTools` 里写的别的插件的工具（名字，或以 `*` 结尾的前缀）；其中 qq-bridge 的不给（§3）。
 
 ## 7. 主干在哪几处调记忆
