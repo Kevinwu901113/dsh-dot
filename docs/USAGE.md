@@ -83,4 +83,8 @@ README 讲她是谁、怎么装；这里是装好以后查的东西：组件、�
 
 - **v0.9 起 npm 包名是 `dsh-dot-life`**（`dsh-dot` 在 npm 上被占；v0.8.x 的 `@kevinwu901113/dsh-dot` 已 deprecated）。装过旧名的先 `dsh plugin --profile desktop remove @kevinwu901113/dsh-dot` 再装，`~/dot`、`~/.dsh/phone`、虚拟机都不用动。
 - `dsh-computer`（v0.1–0.5）和 `dsh-interlude` 曾是独立插件，v0.3 / v0.4 起并入，git 历史一并合入。装过的先 `remove dsh-computer dsh-interlude`。
-- **0.27 起只有一个主干**（`src/trunk/`）：旧主干（`dot` 的旧身体、`memory`、`interlude` 组件）删掉了。`dsh-dot.json` 里留着的 `dot.trunk` 不再读；`~/dot/memory/`、`~/dot/interlude/` 和 `~/.dsh/dsh-dot-state.json` 留在磁盘上，没人读。
+- **1.0 换了主干**（`src/trunk/`）：她是宿主里的一个会话，旧主干（`dot` 的旧身体、`interlude` 组件）删掉了。从 0.26 升上来：
+  - **记忆接着用**：`~/dot/memory/` 原样读写，不用迁移（默认的记忆盒子就是 0.26 那套）。没有 API key 也行，用 dsh 当前选的模型。
+  - **对话不带过来**：她开一个新会话；以前聊过什么靠记忆和召回。
+  - **人设卡、`dsh-dot.json`、账号、QQ、手机、电脑**不用动。`dsh-dot.json` 里旧主干的设置项（`dot.howto`、`dot.sayPast`、`llm.workEffort` 等）不再读，留着无害。`~/dot/interlude/` 和 `~/.dsh/dsh-dot-state.json` 留在磁盘上，没人读。
+  - **想留在旧主干**：装 `dsh-dot-life@0.26.7`（npm 标签 `legacy`，源码在分支 `fix/0.26.7`）。旧主干不再加功能。从 1.0 退回 0.26，1.0 期间的记忆仍在同一个文件夹里，旧主干照读。

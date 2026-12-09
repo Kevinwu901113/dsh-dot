@@ -58,7 +58,7 @@ dsh-dot 的所有个人设置都写在**一个文件**里：
 | 国内网络下载慢 | QQ 安装：`qq.githubProxy`；虚拟机镜像：`computer.image` 换镜像源 | |
 | 她能去问外面的模型（不懂的梗、知识） | `dot.ask`，见下「问外面的模型」 | 不配就没有这个工具；发出去的只有她写的问题 |
 | 她主动找你 | `dot.chance`，见下「主动机会」 | 只是告诉她现在可以找你；找不找由她 |
-| 她的手一天花多少 | `dot.handTokens`，见下「手一天的用量」 | 不分谁交代的，所有手合在一起算 |
+| 她的手一天花多少 | `dot.handDayTokens`，见下「手一天的用量」 | 不分谁交代的，所有手合在一起算 |
 | 让她的手读你的邮件、日程 | 装对应的插件，再把工具名写进 `compat.handTools` | 见下「借别的插件的工具给手」 |
 | 群聊里插话的规则 | `qq.groupPolicy`：`mention`（被 @，或有人引用她的消息、引用一条 @ 过她的消息时才进来，默认）/ `all` / `none` | |
 | 回复不拆条、不模拟打字 | `qq.typingMsPerChar: 0` | |
@@ -162,9 +162,9 @@ setx DSH_DOT_COMPUTER off
 | `ask` | `null` | 她能去问的一个外面的模型：`{ command, name, timeoutSec, perDay }`，见下「问外面的模型」。不设（或没有 `command`）就没有 `ask` 工具 |
 | `chance` | `null` | 安静一阵后偶尔往她的会话里送一条「现在可以找他」的系统消息，见下「主动机会」 |
 | `night` | `null` | 每天一次的收拾：`{ off, after, quietMin, foldOver }`，见下「每天一次的收拾」 |
-| `handTokens` | `30000000` | 她的手一天一共能用多少 token，见下「手一天的用量」；`0` 不设 |
-| `handTokensEach` | `5000000` | 一只手办一件事最多用多少 token：到了它的工具全部被拒绝（提示词 `dot.trunk.hand.over`），只能如实说办到哪收尾；审计 `trunk-hand-over`；`0` 不设 |
-| `memory` | `null` | `{ "limit": 3600 }`，她的记忆文件（`~/dot/her/记忆.md`）的上限，按字数（一个汉字、一个字母、一个换行都算一个）。系统提示里她那一块的第一行写着用了多少（`# 你的记忆 [55% — 1,973/3,600 字]`）；她用 `write` / `edit` 写这个文件、写完会超过上限时被拒，结果里说现在多少、上限多少、写完会是多少。文件已经超过上限时（比如把上限改小了），让它变短的写入不拦。不截断。`box`：换用的记忆盒子（一个导出 `createMemory` 的模块，绝对路径或相对 `home`，见 [MEMORY-PROTOCOL.md](MEMORY-PROTOCOL.md)）。改了要重启 dsh |
+| `handDayTokens` | `30000000` | 她的手一天一共能用多少 token，见下「手一天的用量」；`0` 不设 |
+| `handTaskTokens` | `5000000` | 一只手办一件事最多用多少 token：到了它的工具全部被拒绝（提示词 `dot.trunk.hand.over`），只能如实说办到哪收尾；审计 `trunk-hand-over`；`0` 不设 |
+| `memory` | `null` | `{ "box", "llm", "limit" }`。`box`：用哪个记忆盒子，不写是 `"main"`（0.26 的那套记忆，数据在 `~/dot/memory/`，见 [memory-main.md](memory-main.md)）；`"simple"` 是她自己写的一个文件（`~/dot/her/记忆.md`，`limit` 是它的字数上限，默认 3600）；也可以写一个导出 `createMemory` 的模块的路径。`llm`：main 的盒子自己的模型，不写 key 就用 dsh 当前选的模型 |
 | `recall` | `null` | `{ "timeoutMs": 400, "maxChars": 1200 }`。一条消息送进她的会话之前，问记忆有没有要附在后面的回忆：等这么多毫秒，附这么多字以内，前面一行「（记忆里翻到的，旧的，不一定准）」。自带的记忆盒子不附，设了也看不出区别。改了要重启 dsh |
 
 `dsh-dot.json` 里留着的 `dot.trunk` 不再读（只有一个主干）。
@@ -233,9 +233,9 @@ setx DSH_DOT_COMPUTER off
 
 她文件夹的版本可以直接用 git 看：`git -C ~/dot/her log --stat`，`day` 是白天的改动，`night` 是收拾那一轮的改动；要退回某一次的改动用 `git -C ~/dot/her revert <commit>`。
 
-### 手一天的用量（`dot.handTokens`）
+### 手一天的用量（`dot.handDayTokens`）
 
-她所有的手在一个本地日里用掉的 token（宿主报的数，输入加输出）记在一起，不分是谁交代的。到了 `handTokens`：再交事给手会被拒绝并告诉她原因（提示词 `dot.trunk.hands.over`），主动机会也不再送，第二天从零算。已经在办的手不会被停，所以实际用量可以超过这个数；它是开新手的门槛，不是硬上限。`0` 不设。今天用了多少看 `/dot status`。
+她所有的手在一个本地日里用掉的 token（宿主报的数，输入加输出）记在一起，不分是谁交代的。到了 `handDayTokens`：再交事给手会被拒绝并告诉她原因（提示词 `dot.trunk.hands.over`），主动机会也不再送，第二天从零算。已经在办的手不会被停，所以实际用量可以超过这个数；它是开新手的门槛，不是硬上限。`0` 不设。今天用了多少看 `/dot status`。
 
 这个数是用量不是钱：手的 token 大部分是缓存命中的输入，实测 480 万 token 约 0.5 元。
 

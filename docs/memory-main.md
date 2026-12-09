@@ -2,23 +2,25 @@
 
 2026-12-07。把 main（0.26.6）的记忆系统——`src/memory/{memory,store,recall,facts,when}.js`、它的 `memory.*` 提示词、它的数据格式——原样搬进一个盒子，接在记忆接口协议（[MEMORY-PROTOCOL.md](MEMORY-PROTOCOL.md)）的六个调用后面。算法、默认值、文件格式、措辞照 main；main 怎么工作见 `git show origin/main:docs/memory.md`，这里只写它在盒子里怎么接、和 main 哪里不一样。
 
-自带的盒子（`src/memory-box/`，一个文件）仍是默认；这个盒子要在 `dsh-dot.json` 里指定才用。
+1.0 起这个盒子是默认的（`dot.memory.box` 不写，或写 `"main"`）。从 0.26 升上来的，`~/dot/memory/` 里的记忆原样接着用，不用迁移。另一个盒子（`src/memory-box/`，她自己写的一个文件）写 `"box": "simple"` 才用。
 
-## 换用
+## 模型从哪来
+
+盒子要调模型（整理、每天那次、事实条）。两条路：
+
+- **什么都不写**：用 dsh 当前选的模型（主干把宿主的模型交给盒子，`src/trunk/model.js`）。只登录了 dsh、没有 API key 的人走这条。用量算在 dsh 的账号上。
+- **写了 key**（`dot.memory.llm.key`，或环境变量 `DEEPSEEK_API_KEY`）：盒子自己用 `fetch` 调那个地址，和 dsh 选的模型无关。
 
 ```json
 {
   "dot": {
-    "memory": {
-      "box": "/Users/<你>/.dsh/profiles/desktop/node_modules/dsh-dot-life/src/memory-main/index.js",
-      "llm": { "key": "<DeepSeek 的 key>" }
-    },
+    "memory": { "llm": { "key": "<DeepSeek 的 key>" } },
     "recall": { "timeoutMs": 9000, "maxChars": 8000 }
   }
 }
 ```
 
-改完重启 dsh。`box` 写绝对路径（相对 dot 的家也行）；载入失败时主干退回自带的盒子，并记一条警告。
+改完重启 dsh。`box` 也可以写一个模块的路径（绝对路径，或相对 dot 的家）；载入失败时主干退回 simple 的盒子，并记一条警告。
 
 ## 设置（`dot.memory` 里，盒子读这些）
 
@@ -26,7 +28,7 @@
 |---|---|---|
 | `llm.url` | `https://api.deepseek.com/chat/completions` | OpenAI 兼容的 chat-completions 地址，盒子自己用 `fetch` 调 |
 | `llm.model` | `deepseek-flash` | DeepSeek 开放平台现在的模型名（deepseek-chat 已在 2026-07 停用） |
-| `llm.key` | `''` | 不写就读 `llm.keyEnv` 指的环境变量 |
+| `llm.key` | `''` | 不写就读 `llm.keyEnv` 指的环境变量；都没有就用 dsh 当前选的模型，下面的 `url`、`model` 不起作用 |
 | `llm.keyEnv` | `DEEPSEEK_API_KEY` | |
 | `llm.timeoutMs` | 180000 | 一次调用最多等多久 |
 | `llm.effort` | `none` | 她等着的那次调用（挑事实条）带的 `reasoning_effort`；不思考约 0.6 秒，`low` 实测 5 秒以上会超过等待上限 |

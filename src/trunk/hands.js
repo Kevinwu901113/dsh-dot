@@ -43,7 +43,7 @@ export function settledEvent(m, to = '', owner = '') {
 export const tokensOf = (u) => Math.max(0, Number(u?.totalTokens ?? (Number(u?.inputTokens ?? 0) + Number(u?.outputTokens ?? 0))) || 0);
 /**
  * What all her hands use in a local day, in tokens as the host counts them (most of a hand's are cached input, so
- * this is use, not money), against dot.handTokens (0: not held). Past it no new hand is handed over — whoever asked —
+ * this is use, not money), against dot.handDayTokens (0: not held). Past it no new hand is handed over — whoever asked —
  * and no chance comes, until the next day; a hand already at work goes on. Kept in dsh-dot-trunk.json "hands",
  * written when a hand ends and at the end of her turns.
  */
@@ -57,6 +57,6 @@ export function createSpend({ limit, store, now, audit }) {
     keep() { if (fresh) { const s = kept(); store.set('hands', { day: s.day, tokens: s.tokens + fresh }); fresh = 0; } },
     over,
     refusal: () => (over() ? prompt('dot.trunk.hands.over', { used: f(today()), limit: f(max) }) : ''),
-    status: () => `手的用量：今天 ${f(today())} token${max ? ` / ${f(max)}（dot.handTokens；到了就不再交新的事给手、不再送主动机会，第二天重新算）` : '（dot.handTokens 是 0：不设上限）'}`,
+    status: () => `手的用量：今天 ${f(today())} token${max ? ` / ${f(max)}（dot.handDayTokens；到了就不再交新的事给手、不再送主动机会，第二天重新算）` : '（dot.handDayTokens 是 0：不设上限）'}`,
   };
 }

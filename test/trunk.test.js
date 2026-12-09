@@ -1135,10 +1135,10 @@ test('trunk replyTo: where a send goes changes when a thing goes into her conver
   h.stop();
 });
 
-test('trunk hands\' day: what all her hands use in a local day is counted against dot.handTokens, whoever asked — past it no new hand is handed over and no chance comes, a hand at work goes on, her own steps are not counted; the next day from nothing; 0: not held', async () => {
+test('trunk hands\' day: what all her hands use in a local day is counted against dot.handDayTokens, whoever asked — past it no new hand is handed over and no chance comes, a hand at work goes on, her own steps are not counted; the next day from nothing; 0: not held', async () => {
   const h = host();
   let clock = new Date(2026, 11, 5, 14, 30).getTime();
-  const t = applyTrunk(h.ctx, { home: h.home, herEffort: '', handTokens: 2000, chance: { quietMin: 1, everyMin: 1 } }, { logger: h.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, now: () => clock, tickMs: 1e9 } });
+  const t = applyTrunk(h.ctx, { home: h.home, herEffort: '', handDayTokens: 2000, chance: { quietMin: 1, everyMin: 1 } }, { logger: h.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, now: () => clock, tickMs: 1e9 } });
   h.qq.emit(msg({ text: '帮我查个东西' }));
   await new Promise((r) => setTimeout(r, 40));
   const hand = () => her(h).ctx.tools.guards[0]({ name: 'hand', input: { prompt: 'x' } });
@@ -1153,9 +1153,9 @@ test('trunk hands\' day: what all her hands use in a local day is counted agains
   assert.equal(h.audit.filter((e) => e.event === 'trunk-hands-over').length, 1);
   await h.emit('agent/disposed', { agent: kid });
   assert.equal(JSON.parse(readFileSync(join(h.dsh, 'dsh-dot-trunk.json'), 'utf8')).hands.tokens, 2100, 'kept when a hand ends');
-  // one hand past dot.handTokensEach: none of its calls runs any more
+  // one hand past dot.handTaskTokens: none of its calls runs any more
   {
-    const h3 = host(), t3 = applyTrunk(h3.ctx, { home: h3.home, herEffort: '', handTokensEach: 1000 }, { logger: h3.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, tickMs: 1e9 } });
+    const h3 = host(), t3 = applyTrunk(h3.ctx, { home: h3.home, herEffort: '', handTaskTokens: 1000 }, { logger: h3.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, tickMs: 1e9 } });
     h3.qq.emit(msg({ text: '查' })); await new Promise((r) => setTimeout(r, 40));
     const k3 = await startHand(h3, 'c1', 'agent-1', { prompt: '查' }), pre = h3.handlers['tools/pre-execute'][0];
     const call = () => pre({ name: 'bash', input: { command: 'ls' }, agent: k3 }, async () => 'ran');
@@ -1173,13 +1173,13 @@ test('trunk hands\' day: what all her hands use in a local day is counted agains
   assert.equal(hand(), undefined);
   assert.match(t.status(), /手的用量：今天 0 token/);
   h.stop();
-  const h2 = host(), t2 = applyTrunk(h2.ctx, { home: h2.home, herEffort: '', handTokens: 0 }, { logger: h2.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, tickMs: 1e9 } });
+  const h2 = host(), t2 = applyTrunk(h2.ctx, { home: h2.home, herEffort: '', handDayTokens: 0 }, { logger: h2.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, tickMs: 1e9 } });
   h2.qq.emit(msg({ text: '在吗' }));
   await new Promise((r) => setTimeout(r, 40));
   await startHand(h2, 'c1', 'agent-1', { prompt: '查' });
   await h2.emit('session/event', { id: 'c1' }, used(9e9));
   assert.equal(her(h2).ctx.tools.guards[0]({ name: 'hand', input: { prompt: 'x' } }), undefined);
-  assert.match(t2.status(), /dot\.handTokens 是 0：不设上限/);
+  assert.match(t2.status(), /dot\.handDayTokens 是 0：不设上限/);
   h2.stop();
 });
 

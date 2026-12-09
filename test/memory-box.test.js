@@ -51,6 +51,24 @@ test('memory box: dot.memory.box names another box, which stands in the built-in
   assert.equal(made({ dir: '/x', limit: 5 }).blocks()[0].title, '别的盒子');
   const warned = [];
   assert.equal(await loadMemoryBox({ home, memory: { box: 'none.mjs' } }, { warn: (m) => warned.push(m) }), null);
-  assert.match(warned[0], /none\.mjs.*using the built-in one/);
-  assert.equal(await loadMemoryBox({ home, memory: { limit: 10 } }), null);
+  assert.match(warned[0], /none\.mjs.*using the simple one/);
+  assert.equal(await loadMemoryBox({ home, memory: { limit: 10, box: 'simple' } }), null);
+  const main = await loadMemoryBox({ home, memory: { limit: 10 } });
+  assert.equal(main, (await import('../src/memory-main/index.js')).createMemory, 'the default is main\'s memory system');
+});
+
+test('a box given no key of its own gets the host\'s model: the selector\'s model, the box\'s effort when the model offers it, text and usage read from the stream; no model to ask is thrown', async () => {
+  const { hostModel } = await import('../src/trunk/model.js');
+  const asked = [];
+  const llm = {
+    resolveCallConfig: async (c) => { if (c.reasoningEffort === 'high') { const e = new Error('no'); e.code = 'UNSUPPORTED_REASONING_EFFORT'; throw e; } },
+    async* stream(o) { asked.push(o); yield { type: 'text-delta', text: '好' }; yield { type: 'text-delta', text: '的' }; yield { type: 'usage', usage: { inputTokens: 5, cacheReadTokens: 95, outputTokens: 2 } }; yield { type: 'finish', reason: { kind: o.maxTokens === 1 ? 'max-tokens' : 'stop' } }; },
+  };
+  const ctx = { get: (n) => (n === 'llm' ? llm : n === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'p', model: 'm', reasoningEffort: 'low' }) } : undefined) };
+  const ask = hostModel(ctx, {});
+  assert.deepEqual(await ask({ text: '在吗', foreground: true, maxTokens: 64 }), { text: '好的', truncated: false, usage: { in: 100, cached: 95, out: 2 } });
+  assert.deepEqual(asked[0], { provider: 'p', model: 'm', reasoningEffort: 'none', maxTokens: 64, messages: [{ role: 'user', content: [{ type: 'text', text: '在吗' }] }] });
+  assert.equal((await ask({ text: 'x', maxTokens: 1 })).truncated, true);
+  assert.equal(asked[1].reasoningEffort, 'low', 'an effort the model does not offer is not sent: the selector\'s stays');
+  await assert.rejects(hostModel({ get: () => undefined }, {})({ text: 'x' }), /no model to ask/);
 });

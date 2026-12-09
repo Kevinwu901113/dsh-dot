@@ -66,9 +66,9 @@ export const SCHEMA = [
   // dot
   e('dot', 'chance', 'dot', 'object', 'restart-dsh', '安静一阵后偶尔告诉她现在可以找你（{ off, quietMin, everyMin, perDay, hours }；对象，手改文件）', { hidden: true }),
   e('dot', 'night', 'dot', 'object', 'restart-dsh', '每天一次的收拾：这个点之后第一次安静时给她一轮收拾自己的东西，那一轮干净结束且对话够长时把对话收起来（{ off, after, quietMin, foldOver }；对象，手改文件）', { hidden: true }),
-  e('dot', 'handTokens', 'dot', 'int', 'restart-dsh', '她的手一天一共能用多少 token（到了就不再交新的事给手、不再送主动机会，第二天重新算；0 = 不设）', { min: 0, max: 2000000000 }),
-  e('dot', 'handTokensEach', 'dot', 'int', 'restart-dsh', '一只手办一件事最多用多少 token（到了它的工具全部不能再用，只能把办到哪说清楚收尾；0 = 不设）', { min: 0, max: 2000000000 }),
-  e('dot', 'memory', 'dot', 'object', 'restart-dsh', '她的记忆（{ limit, box }）：limit 是记忆文件的字数上限，默认 3600，写入会超过时被拒；box 是换用的记忆盒子（一个导出 createMemory 的模块，绝对路径或相对 dot 的家），不写就用自带的（对象，手改文件）', { hidden: true }),
+  e('dot', 'handDayTokens', 'dot', 'int', 'restart-dsh', '她的手一天一共能用多少 token（到了就不再交新的事给手、不再送主动机会，第二天重新算；0 = 不设）', { min: 0, max: 2000000000 }),
+  e('dot', 'handTaskTokens', 'dot', 'int', 'restart-dsh', '一只手办一件事最多用多少 token（到了它的工具全部不能再用，只能把办到哪说清楚收尾；0 = 不设）', { min: 0, max: 2000000000 }),
+  e('dot', 'memory', 'dot', 'object', 'restart-dsh', '她的记忆（{ box, llm, limit }）：box 是用哪个记忆盒子，不写是 "main"（0.26 的那套记忆，数据在 <home>/memory），"simple" 是她自己写的一个文件（<home>/her/记忆.md，limit 是它的字数上限，默认 3600），也可以写一个导出 createMemory 的模块的路径；llm 是 main 的盒子自己的模型（{ key, url, model }），不写 key 就用 dsh 当前选的模型（对象，手改文件）', { hidden: true }),
   e('dot', 'recall', 'dot', 'object', 'restart-dsh', '给进来的消息附记忆里翻到的东西时等多久、附多少（{ timeoutMs, maxChars }，默认 400 毫秒、1200 字；现在没有部件会附）', { hidden: true }),
   // compat (living next to qq-bridge)
   e('compat', 'qqBridge', '兼容·qq-bridge', choice('auto', true, false), 'restart-dsh', '认 qq-bridge（auto = 装了就认）'),

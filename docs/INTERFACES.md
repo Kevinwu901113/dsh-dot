@@ -17,8 +17,8 @@
 | `src/lands.js` | 「落在哪」的登记处：工具包按工具名登记一个函数，说这一次调用落在哪里（一行字；只看、只等的给空）。手只拿得到在这里登记过的工具。另有 `registerHers(tool)` / `isHers(tool)`：工具包说某个全局工具是她的，她的会话里也不藏、不拒（§2） |
 | `src/pictures.js` | 图存在哪：看的工具做出的图存成文件的地方（她的电脑登记），结果里说路径 |
 | `src/trunk/probe.js` | 探针：宿主实际做了什么 |
-| `src/memory-box/` | 记忆盒子（协议的另一边） |
-| `src/memory-main/` | 另一个记忆盒子：main 的记忆系统（`dot.memory.box` 指它才用，见 [memory-main.md](memory-main.md)） |
+| `src/memory-box/` | 记忆盒子，simple：她自己写的一个文件（`dot.memory.box: "simple"` 才用） |
+| `src/memory-main/` | 记忆盒子，默认的：main（0.26）的记忆系统，见 [memory-main.md](memory-main.md) |
 
 这些都是普通的函数，`index.js` 在用到的地方直接调。
 
@@ -192,7 +192,7 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 
 ### 5.2 手一天的用量
 
-所有手的 `assistant/message` 上报的 token 记进 `dsh-dot-trunk.json` 的 `hands`（每个本地日一个数，手结束时和她的轮末落盘）。到了 `dot.handTokens`：`hand` 在 guard 被拒，主动机会不送。审计 `trunk-hands-over`（一天一次）。不区分谁交代的。
+所有手的 `assistant/message` 上报的 token 记进 `dsh-dot-trunk.json` 的 `hands`（每个本地日一个数，手结束时和她的轮末落盘）。到了 `dot.handDayTokens`：`hand` 在 guard 被拒，主动机会不送。审计 `trunk-hands-over`（一天一次）。不区分谁交代的。
 
 ### 5.3 每天一次的收拾（协议 C15）
 

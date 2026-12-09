@@ -35,6 +35,7 @@ import { envelope, MESSAGE_SOURCE, withImages, withRecall } from './text.js';
 import { createProbe, textOf } from './probe.js';
 import { createChannel, placeKey, sendTool, typedEvent } from './channel.js';
 import { createBench } from './bench.js';
+import { hostModel } from './model.js';
 import { createSpend, handNote, handsUsage, settledEvent, tokensOf, HAND_TOOL, NOT_HERS, STOP_TOOL } from './hands.js';
 import { createValve } from './gate.js';
 import { isHers, registerLands } from '../lands.js';
@@ -77,18 +78,21 @@ export const herBlocks = ({ home, ask, memory = [] }) => ordered([
   { name: 'persona', owner: 'him', limit: null, text: readCard(home) }, ...memory,
 ]);
 
+/** The boxes that come with dot, by the name dot.memory.box may say: main's memory system (the default), the one file. */
+export const MEMORY_BOXES = Object.freeze({ main: '../memory-main/index.js', simple: '../memory-box/index.js' });
 /**
- * The memory box dot.memory.box names (a module, absolute or from dot's home, that exports createMemory), or null for
- * ours — also when it cannot be loaded, which is warned about.
+ * The memory box dot.memory.box names — "main" (the default: main's memory system, src/memory-main), "simple" (the
+ * one file she writes herself, src/memory-box), or a module, absolute or from dot's home, that exports createMemory.
+ * null for the simple one — also when the named one cannot be loaded, which is warned about.
  */
 export async function loadMemoryBox(cfg, logger) {
-  const box = cfg.memory?.box;
-  if (!box) return null;
+  const box = cfg.memory?.box || 'main';
+  if (box === 'simple') return null;
   try {
-    const m = await import(pathToFileURL(resolve(cfg.home || join(homedir(), 'dot'), String(box))).href);
+    const m = await import(Object.hasOwn(MEMORY_BOXES, box) ? new URL(MEMORY_BOXES[box], import.meta.url).href : pathToFileURL(resolve(cfg.home || join(homedir(), 'dot'), String(box))).href);
     if (typeof m.createMemory !== 'function') throw new Error('no createMemory exported');
     return m.createMemory;
-  } catch (err) { logger?.warn?.(`trunk: memory box ${box}: ${err.message}; using the built-in one`); return null; }
+  } catch (err) { logger?.warn?.(`trunk: memory box ${box}: ${err.message}; using the simple one`); return null; }
 }
 
 export const name = 'dsh-dot';
@@ -109,8 +113,8 @@ export const defaults = {
   // The tidy-up (clock.js, which holds the defaults): { off, after, quietMin, foldOver }.
   night: null,
   // What all her hands may use in a local day, in tokens (hands.js). 0: not held.
-  handTokens: 30_000_000,
-  handTokensEach: 5_000_000,
+  handDayTokens: 30_000_000,
+  handTaskTokens: 5_000_000,
   // Her memory (memory-box/): { limit } — her memory file's limit in characters (default 3600); { box } — another memory box's module.
   memory: null,
   // recall below: { timeoutMs, maxChars } — how long a part's recall is waited for (default 400) and how much of what it
@@ -153,7 +157,10 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   // Her memory is a box (docs/MEMORY-PROTOCOL.md): ours unless another was loaded (loadMemoryBox). It gets her folder,
   // where his overrides of its texts are, and whatever dot.memory holds. Every call to it goes through box(): an error
   // of the box is audited and taken as nothing (C12) — her check's alone is audited as a check's (refusal below).
-  const memory = (deps.createMemory ?? createMemory)({ ...cfg.memory, dir: herDir, texts: join(home, 'prompts', 'memory-box') });
+  // A box that calls a model and was given no key of its own (dot.memory.llm.key, or the environment variable it
+  // names) gets the host's model as its `llm` (model.js): nothing to fill in for whoever only signed in to dsh.
+  const ownKey = cfg.memory?.llm?.key || process.env[cfg.memory?.llm?.keyEnv || 'DEEPSEEK_API_KEY'];
+  const memory = (deps.createMemory ?? createMemory)({ ...cfg.memory, ...(ownKey ? {} : { llm: hostModel(ctx, cfg.memory?.llm ?? {}) }), dir: herDir, texts: join(home, 'prompts', 'memory-box') });
   const box = (method, ...args) => {
     const failed = (err) => { audit('trunk-part-error', { part: 'memory', method, why: head(err?.message, 200) }); };
     try { const r = memory[method]?.(...args); return typeof r?.then === 'function' ? r.then(undefined, failed) : r; } catch (err) { failed(err); return undefined; }
@@ -183,7 +190,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     audit('trunk-hand-from', { hand: id, to: from.to, task: from.task });
   };
   const reminderTo = (id) => store.get('set')?.[id];
-  const spend = createSpend({ limit: cfg.handTokens, store, now, audit });
+  const spend = createSpend({ limit: cfg.handDayTokens, store, now, audit });
   const isHand = (h) => Boolean(sessionId && h?.origin === 'subagent' && h.parentSession === sessionId);
   const valve = createValve({ audit, note: probe.note });
 
@@ -450,11 +457,11 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     if (!hand && !(sessionId && s?.id === sessionId)) return next();
     const tool = String(exec.name ?? ''), input = argsOf(exec);
     exec.dotGated = true; // computer/gate.js leaves these calls to the valve
-    // One hand past dot.handTokensEach: no call of its runs any more, so it ends with what it has (said once in the audit).
+    // One hand past dot.handTaskTokens: no call of its runs any more, so it ends with what it has (said once in the audit).
     const o = hand ? origins.get(s?.id) : null;
-    if (o && Number(cfg.handTokensEach) > 0 && o.tokens >= Number(cfg.handTokensEach)) {
-      if (!o.over) { o.over = true; audit('trunk-hand-over', { hand: s.id, tokens: o.tokens, limit: Number(cfg.handTokensEach) }); }
-      return deny(prompt('dot.trunk.hand.over', { used: thousands(o.tokens), limit: thousands(Number(cfg.handTokensEach)) }));
+    if (o && Number(cfg.handTaskTokens) > 0 && o.tokens >= Number(cfg.handTaskTokens)) {
+      if (!o.over) { o.over = true; audit('trunk-hand-over', { hand: s.id, tokens: o.tokens, limit: Number(cfg.handTaskTokens) }); }
+      return deny(prompt('dot.trunk.hand.over', { used: thousands(o.tokens), limit: thousands(Number(cfg.handTaskTokens)) }));
     }
     const why = (await valve(tool, input, s?.id)) || (hand ? memoryCheck({ who: 'hand', tool, input, exec }) : '');
     return why ? deny(why) : next();
