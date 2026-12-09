@@ -417,8 +417,14 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   // The development bench (bench.js): hands with a fixed input, without her. `benched`: what the hand being made now
   // starts with; `watched`: who is listening to a hand's session events.
   let benched = null;
+  // The host's subagents service as her conversation has it: asked for each way the host may offer it, the first that answers.
+  const subagentsOf = (agent) => {
+    const ways = [() => agent.ctx.get('subagents'), () => ctx.get('agentPresets').serviceFor(agent, 'subagents'), () => { let s; agent.ctx.inject(['subagents'], (c) => { s = c.subagents; }); return s; }, () => ctx.get('subagents')];
+    for (const way of ways) { try { const s = way(); if (typeof s?.startActivation === 'function') return s; } catch { /* not this way */ } }
+    return undefined;
+  };
   const watched = new Map();
-  const bench = createBench({ subagents: (agent) => [agent?.ctx?.subagents, agent?.ctx?.get?.('subagents'), ctx.get('agentPresets')?.serviceFor?.(agent, 'subagents'), ctx.get('subagents')].find((x) => typeof x?.startActivation === 'function'), parent: () => (sessionId ? live(sessionId) : null), prepare: (spec) => { benched = spec; }, watch: (id, fn) => { if (fn) watched.set(id, fn); else watched.delete(id); }, shell: (line) => ctx.get('dshPhone')?.shell?.(line), now, audit });
+  const bench = createBench({ subagents: subagentsOf, parent: () => (sessionId ? live(sessionId) : null), prepare: (spec) => { benched = spec; }, watch: (id, fn) => { if (fn) watched.set(id, fn); else watched.delete(id); }, shell: (line) => ctx.get('dshPhone')?.shell?.(line), now, audit });
   ctx.on('agent/created', ({ agent } = {}) => {
     const h = agent?.session?.header;
     if (isHand(h)) {
