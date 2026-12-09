@@ -190,6 +190,10 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 
 审计：`trunk-hand-started { session }`、`trunk-hand-from`、`trunk-result { hand, stop, to, task, tokens }`。
 
+**手用完手机，手机回主屏**：一只用过手机工具的手这一轮结束（办完、被叫停、用量到了都算），主干按一次 Home（审计 `trunk-phone-home`），除非另一只在办事的手也在用手机。App 留在前台、停在某个聊天里时，进来的消息不弹通知，她就不知道。
+
+**QQ 带来的话不说两遍**：她手机上的 QQ 登着同一个号时，QQ 通道刚送进来的一句话（两分钟内），手机上 QQ 那条同样内容的通知不再送给她。别的 App 的通知、QQ 通道没带来的 QQ 通知照送。
+
 ### 5.2 手一天的用量
 
 所有手的 `assistant/message` 上报的 token 记进 `dsh-dot-trunk.json` 的 `hands`（每个本地日一个数，手结束时和她的轮末落盘）。到了 `dot.handDayTokens`：`hand` 在 guard 被拒，主动机会不送。审计 `trunk-hands-over`（一天一次）。不区分谁交代的。

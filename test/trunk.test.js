@@ -1017,6 +1017,17 @@ test('trunk: her phone\'s notifications of a few seconds go into her conversatio
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(a.followed.length, 2);
   assert.deepEqual(a.followed[1].content[0].text.split('\n').slice(1), ['com.tencent.mm：李四 — 吃了吗']);
+  // what QQ itself just brought is not told a second time when the QQ app on her phone shows it; another app's is, and so is a QQ one QQ did not bring
+  h.qq.emit(msg({ text: '先停' }));
+  await new Promise((r) => setTimeout(r, 60));
+  const n0 = a.followed.length;
+  post({ pkg: 'com.tencent.mobileqq', title: '宽', text: '先停' });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(a.followed.length, n0, 'the same words, from QQ already');
+  post({ pkg: 'com.tencent.mobileqq', title: '宽', text: '先停' });
+  post({ pkg: 'com.tencent.mobileqq', title: '某群', text: '有人@你' });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.deepEqual(a.followed.at(-1).content[0].text.split('\n').slice(1), ['com.tencent.mobileqq：某群 — 有人@你']);
   h.stop();
   assert.equal(listeners.size, 0, 'let go with the trunk');
 });
@@ -1153,6 +1164,24 @@ test('trunk hands\' day: what all her hands use in a local day is counted agains
   assert.equal(h.audit.filter((e) => e.event === 'trunk-hands-over').length, 1);
   await h.emit('agent/disposed', { agent: kid });
   assert.equal(JSON.parse(readFileSync(join(h.dsh, 'dsh-dot-trunk.json'), 'utf8')).hands.tokens, 2100, 'kept when a hand ends');
+  // a hand that used her phone, done: the phone goes back to its home screen (one that did not, leaves it)
+  {
+    const h4 = host(), keys = [];
+    const get4 = h4.ctx.get; h4.ctx.get = (n) => (n === 'dshPhone' ? { shell: async (c) => { keys.push(c); return ''; } } : get4(n));
+    applyTrunk(h4.ctx, { home: h4.home, herEffort: '' }, { logger: h4.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, tickMs: 1e9 } });
+    h4.qq.emit(msg({ text: '查' })); await new Promise((r) => setTimeout(r, 40));
+    await startHand(h4, 'c1', 'agent-1', { prompt: '查' });
+    await h4.emit('session/event', { id: 'c1' }, { type: 'tool/call', data: { name: 'bash' } });
+    await h4.emit('session/event', { id: 'c1' }, { type: 'turn/end' });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(keys, []);
+    await h4.emit('session/event', { id: 'c1' }, { type: 'tool/call', data: { name: 'phone_tap' } });
+    await h4.emit('session/event', { id: 'c1' }, { type: 'turn/end' });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(keys, ['input keyevent KEYCODE_HOME']);
+    assert.equal(h4.audit.filter((e) => e.event === 'trunk-phone-home').length, 1);
+    h4.stop();
+  }
   // one hand past dot.handTaskTokens: none of its calls runs any more
   {
     const h3 = host(), t3 = applyTrunk(h3.ctx, { home: h3.home, herEffort: '', handTaskTokens: 1000 }, { logger: h3.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, tickMs: 1e9 } });

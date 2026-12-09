@@ -36,6 +36,7 @@ import { createProbe, textOf } from './probe.js';
 import { createChannel, placeKey, sendTool, typedEvent } from './channel.js';
 import { createBench } from './bench.js';
 import { hostModel } from './model.js';
+import { PHONE_TOOLS } from '../tool-prefixes.js';
 import { createSpend, handNote, handsUsage, settledEvent, tokensOf, HAND_TOOL, NOT_HERS, STOP_TOOL } from './hands.js';
 import { createValve } from './gate.js';
 import { isHers, registerLands } from '../lands.js';
@@ -273,13 +274,20 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
 
   // ── QQ, and the chance ──
   const channel = createChannel({ qq, deliver, replyTo: () => replyTo, store: () => ctx.get('attachments'), quietMs: deps.quietMs ?? QUIET_MS, maxMs: deps.maxMs ?? MAX_MS, ...(deps.sleep ? { sleep: deps.sleep } : {}), audit, logger });
-  ctx.inject(['dshQq'], (c) => c.effect(() => c.dshQq.onMessage?.(channel.heard) ?? (() => {}), 'dsh-dot/trunk: qq messages'));
+  // What QQ itself brought in the last two minutes: the QQ app on her phone, signed in to the same account, shows a
+  // notification for each of these too, and that one is not told to her a second time (flushNotices).
+  const QQ_APP = 'com.tencent.mobileqq', viaQq = [];
+  const heardQq = (m) => { const text = String(m?.text ?? '').trim(); if (text) { viaQq.push({ text, at: now() }); if (viaQq.length > 40) viaQq.shift(); } return channel.heard(m); };
+  ctx.inject(['dshQq'], (c) => c.effect(() => c.dshQq.onMessage?.(heardQq) ?? (() => {}), 'dsh-dot/trunk: qq messages'));
   ctx.effect(() => () => channel.stop(), 'dsh-dot/trunk: batches waiting');
   // What her phone shows her (the phone says which apps count): the notifications of a few seconds as one message.
   const notices = []; let noticeTimer = null;
   const flushNotices = () => {
     noticeTimer = null;
-    const text = notices.splice(0).map((n) => `${n.pkg}：${[n.title, n.text].filter(Boolean).join(' — ')}`).join('\n');
+    const twice = (n) => n.pkg === QQ_APP && Boolean(n.text) && viaQq.some((q) => now() - q.at < 120_000 && (q.text === n.text || q.text.endsWith(n.text)));
+    const kept = notices.splice(0).filter((n) => !twice(n));
+    if (!kept.length) return;
+    const text = kept.map((n) => `${n.pkg}：${[n.title, n.text].filter(Boolean).join(' — ')}`).join('\n');
     deliver({ kind: 'notice', label: prompt('dot.trunk.notice.label').trim(), text }).catch((err) => logger.warn(`trunk: phone notification not delivered: ${err.message}`));
   };
   ctx.inject(['dshPhone'], (c) => c.effect(() => c.dshPhone.onNotification?.((n) => {
@@ -528,6 +536,14 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     const hand = origins.get(session?.id);
     watched.get(session?.id)?.(event);
     if (hand && event?.type === 'assistant/message') { hand.tokens += tokensOf(event.data?.usage); if (!hand.bench) spend.spent(event.data?.usage); }
+    // A hand that used her phone is done (its turn ended, however): the phone goes back to its home screen, unless
+    // another hand at work is on it — an app left open in front shows no notification for what comes into it.
+    if (hand && event?.type === 'tool/call' && PHONE_TOOLS.includes(String(event.data?.name ?? ''))) hand.phone = true;
+    if (hand?.phone && event?.type === 'turn/end') {
+      hand.phone = false;
+      const others = [...hands].some((id) => id !== session.id && origins.get(id)?.phone && ctx.get('agents')?.get?.(id)?.status === 'running');
+      if (!others) Promise.resolve().then(() => ctx.get('dshPhone')?.shell?.('input keyevent KEYCODE_HOME')).then(() => audit('trunk-phone-home', { hand: session.id }), (err) => audit('trunk-phone-home', { hand: session.id, failed: head(err?.message, 160) }));
+    }
     if (!sessionId || session?.id !== sessionId) return;
     if (event?.type === 'subagent/catalog' && event.data?.name && event.data?.childId) { named.set(String(event.data.name), String(event.data.childId)); bind(String(event.data.name)); }
     if (event?.type === 'assistant/message') { const u = event.data?.usage; context = (u ? Number(u.inputTokens ?? 0) + Number(u.cacheReadTokens ?? 0) + Number(u.cacheWriteTokens ?? 0) : 0) || context; } // inputTokens is the part not read from the cache
