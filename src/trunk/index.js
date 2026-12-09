@@ -428,7 +428,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   ctx.on('agent/created', ({ agent } = {}) => {
     const h = agent?.session?.header;
     if (isHand(h)) {
-      hands.add(agent.id); origin(agent.id);
+      hands.add(agent.id); origin(agent.id).bench = Boolean(benched); // a hand of the bench is not counted in her hands' day
       probe.note('hands.created', { n: hands.size, agentPreset: h.agentPreset ?? null, origin: h.origin ?? null, parentSession: h.parentSession ?? null, cwd: h.cwd ?? null });
       // What a hand starts with: its note, and what her memory has for it.
       const asked = benched; // a hand of the development bench (bench.js): its effort, and words frozen into its opening
@@ -510,7 +510,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   ctx.on('session/event', (session, event) => {
     const hand = origins.get(session?.id);
     watched.get(session?.id)?.(event);
-    if (hand && event?.type === 'assistant/message') { hand.tokens += tokensOf(event.data?.usage); spend.spent(event.data?.usage); }
+    if (hand && event?.type === 'assistant/message') { hand.tokens += tokensOf(event.data?.usage); if (!hand.bench) spend.spent(event.data?.usage); }
     if (!sessionId || session?.id !== sessionId) return;
     if (event?.type === 'subagent/catalog' && event.data?.name && event.data?.childId) { named.set(String(event.data.name), String(event.data.childId)); bind(String(event.data.name)); }
     if (event?.type === 'assistant/message') context = Number(event.data?.usage?.inputTokens ?? context) || context;
