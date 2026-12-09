@@ -1285,7 +1285,7 @@ test('trunk bench (development): a plan of hands with a fixed input, one after a
   await new Promise((r) => setTimeout(r, 120));
   assert.equal(b.running(), '');
   const all = readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l)), rows = all.filter((r) => r.label !== 'C'), c = all.find((r) => r.label === 'C');
-  assert.deepEqual([c.ok, c.before, c.checked], [true, ['300000'], ['300000']], 'judged by the state it left');
+  assert.deepEqual([c.ok, c.before, c.start, c.checked], [true, ['300000'], ['300000'], ['300000']], 'judged by the state it left');
   assert.equal(shells.at(-1), 'settings put system screen_off_timeout 60000', 'the plan\'s after, once at the end');
   assert.deepEqual(rows.map((r) => [r.label, r.i, r.effort, r.note, r.stop, r.steps, r.failed, r.in, r.cached, r.out, r.tools, r.said]), [['A', 0, 'none', false, 'completed', 2, 1, 1000, 800, 20, 'phone_look phone_swipe', '电量 100 / 在充电'], ['B', 0, 'low', true, 'completed', 2, 1, 1000, 800, 20, 'phone_look phone_swipe', '电量 100 / 在充电'], ['A', 1, 'none', false, 'completed', 2, 1, 1000, 800, 20, 'phone_look phone_swipe', '电量 100 / 在充电'], ['B', 1, 'low', true, 'completed', 2, 1, 1000, 800, 20, 'phone_look phone_swipe', '电量 100 / 在充电']]);
   assert.deepEqual(rows.map((r) => r.ok), [true, false, true, false], 'judged by what its last words must hold');
