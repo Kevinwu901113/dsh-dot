@@ -495,10 +495,12 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     const decision = await next();
     try {
       if (decision?.kind !== 'enter' || !Array.isArray(decision.messages)) return decision;
-      const messages = [];
+      // Things from more than one place in one step: where a send goes is not guessed — she writes `to` (and a hand
+      // or a reminder she sets going in it comes back with no place of its own).
+      const messages = [], places = new Set(), enters = (to) => { if (to !== undefined) places.add(to); reply(to); };
       for (const m of decision.messages) {
         const kind = String(m?.source?.kind ?? ''), at = now();
-        if (ours(m)) { reply(m.source.replyTo); messages.push(m); continue; }
+        if (ours(m)) { enters(m.source.replyTo); messages.push(m); continue; }
         if (AS_IS.includes(kind) || m?.role !== 'user') { messages.push(m); continue; }
         if (!Object.hasOwn(fromHost, kind)) {
           if (!unknown.has(kind)) { unknown.add(kind); audit('trunk-unknown-inbound', { kind }); }
@@ -507,8 +509,9 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
         const e = { at, ...fromHost[kind](m) };
         const text = withRecall(envelope(e), e.kind === 'message' ? await recall(e) : '');
         messages.push({ ...m, content: [{ type: 'text', text }, ...(Array.isArray(m.content) ? m.content.filter((b) => b?.type === 'image') : [])] });
-        reply(e.replyTo); observed(e);
+        enters(e.replyTo); observed(e);
       }
+      if (places.size > 1) { reply(''); audit('trunk-places-mixed', { places: [...places] }); }
       return { ...decision, messages };
     } catch (err) { audit('trunk-pre-step-error', { why: head(err?.message, 200) }); return decision; }
   }, { prepend: true });

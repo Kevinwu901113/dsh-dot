@@ -186,6 +186,8 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 
 `send` 的默认去处在一件事**进入她的对话时**（`agent/pre-step`）才改，不在交给宿主时改：她正在一步里时来了别处的消息，这一步里的调用仍算原来那处的。
 
+**同一步里进来的东西不止一个地方**（比如群里的消息和他的私聊一起进来）：默认去处清空，这一轮里 `send` 要写 `to`，这一轮里交出的手和定的提醒回来时也没有来处（审计 `trunk-places-mixed { places }`）。每条消息的信封里写着它从哪来，她照着写。
+
 审计：`trunk-hand-started { session }`、`trunk-hand-from`、`trunk-result { hand, stop, to, task, tokens }`。
 
 ### 5.2 手一天的用量

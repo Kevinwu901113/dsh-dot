@@ -1121,6 +1121,17 @@ test('trunk replyTo: where a send goes changes when a thing goes into her conver
   assert.equal(t.replyTo(), `user:${HIM}`, 'his message is in now');
   const d = await stepOf(h)([settledMsg('c1', 'completed', ['Its closing message:', '好了'])]);
   assert.match(textsOf(d)[0], /（来处：群 777）/);
+  // things from two places in one step: not guessed — a send says to write `to`, and one with `to` goes
+  const two = [];
+  a.steer = (m) => two.push(m);
+  h.qq.emit({ ...msg({ text: '@木槿 查天气' }), kind: 'group', groupId: '777', userId: '123', owner: false });
+  await new Promise((r) => setTimeout(r, 40));
+  h.qq.emit(msg({ text: '在干嘛' }));
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(two.length, 2);
+  await stepOf(h)(two);
+  assert.equal(t.replyTo(), '');
+  assert.deepEqual(h.audit.filter((e) => e.event === 'trunk-places-mixed').map((e) => e.places), [['group:777', `user:${HIM}`]]);
   h.stop();
 });
 
