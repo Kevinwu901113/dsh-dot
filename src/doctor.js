@@ -5,6 +5,7 @@
 import { execFile } from 'node:child_process';
 import { accessSync, constants, existsSync, statfsSync } from 'node:fs';
 import { arch, freemem, platform, totalmem } from 'node:os';
+import { dirname } from 'node:path';
 import { promisify } from 'node:util';
 import { systemProxyEnv } from './computer/backends/proxy.js';
 
@@ -67,6 +68,42 @@ async function checkVirtualization(h, phone) {
   return item(name, 'warn', `没见过的系统 ${h.os}`);
 }
 
+// What a phone / computer not installed yet takes on disk, in GB: the doctor's estimate, and the one the phone's install
+// and the computer's first pull check against before they start (one estimate, so the two never disagree).
+/** The phone: the SDK pieces (downloads 2 + emulator and system image 4) when not installed, her storage when not created. */
+export const phoneNeedGb = ({ sdk = true, avd = true, dataGb = 16 } = {}) => (sdk ? 6 : 0) + (avd ? Number(dataGb || 16) : 0);
+/** The computer (microsandbox): the image (about 4) and her disk, which grows as it is used (counted at half its size). */
+export const computerNeedGb = ({ rootDisk = '16G' } = {}) => 4 + Math.ceil(parseGb(rootDisk || '16G') / 2);
+/** The nearest folder of `dir` that exists: a folder not made yet is on the volume of its parent. */
+export function existingDir(dir, exists = existsSync) {
+  let d = String(dir ?? '');
+  for (let i = 0; i < 64 && d && !exists(d); i++) { const up = dirname(d); if (up === d) break; d = up; }
+  return d;
+}
+/** Free bytes on the volume `dir` is (or will be) on; null when that cannot be told (no statfs, or it throws). */
+export function freeBytesAt(dir, statfs = statfsSync, exists = existsSync) {
+  try { if (typeof statfs !== 'function') return null; const s = statfs(existingDir(dir, exists)); const n = Number(s.bavail) * Number(s.bsize); return Number.isFinite(n) ? n : null; } catch { return null; }
+}
+const ROOM = {
+  phone: { what: '装手机', setting: '手机·资源 → 安装位置', key: `phone.home`, after: '重启 dsh（只是清理了空间的话，/phone retry 就行）' },
+  computer: { what: '下载镜像、新建电脑', setting: '电脑 → 数据位置', key: `computer.home`, after: '重启 dsh' },
+};
+/**
+ * Before the phone is installed / the computer's image is pulled: is there clearly not enough room where it goes?
+ * → '' (enough, merely tight, or not known: a hint, not a gate) or the one message that step fails with.
+ * @param {object} a
+ * @param {'phone'|'computer'} a.device
+ * @param {string} a.dir      the folder it goes in
+ * @param {number|null} a.free  free bytes there (freeBytesAt); null = not known
+ * @param {number} a.needGb   phoneNeedGb / computerNeedGb
+ * @param {string} [a.detail] what the need is made of, e.g. 下载约 2 GB + 系统约 4 GB + 存储 16 GB
+ */
+export function noRoom({ device, dir, free, needGb, detail = '', os = platform() }) {
+  const r = ROOM[device];
+  if (!r || free == null || !Number.isFinite(free) || !(needGb > 0) || free >= needGb * GB) return '';
+  return `空间不够：${dir} 所在的盘只剩 ${gb(free)}，${r.what}大约要 ${needGb} GB${detail ? `（${detail}）` : ''}。清理出空间，或在 dot 页面的设置里把「${r.setting}」（${r.key}）改到空间够的盘${os === 'win32' ? `（例如 D:\\dsh-${device}）` : ''}，然后${r.after}。`;
+}
+
 /** Free disk where her phone/computer live, against what a not-yet-installed one will take. */
 function checkDisk(h, where, needs) {
   const name = '磁盘空间';
@@ -75,7 +112,7 @@ function checkDisk(h, where, needs) {
   const need = needs.reduce((a, n) => a + n.gb, 0) * GB;
   const what = needs.map((n) => `${n.what} 约 ${n.gb} GB`).join('，');
   if (!needs.length) return item(name, free < 2 * GB ? 'warn' : 'ok', `剩余 ${gb(free)}`, free < 2 * GB ? '空间快满了，手机和电脑写不下东西会出错；清理一下' : '');
-  if (free < need) return item(name, 'bad', `剩余 ${gb(free)}，还要装的：${what}`, `清理出 ${gb(need - free)} 以上；或把手机存储设小：/phone accept 8`);
+  if (free < need) return item(name, 'bad', `剩余 ${gb(free)}，还要装的：${what}`, `清理出 ${gb(need - free)} 以上；或把手机存储设小：/phone accept 8；或在设置里把手机、电脑放到别的盘（phone.home / computer.home）`);
   if (free < need + 5 * GB) return item(name, 'warn', `剩余 ${gb(free)}，装完只剩 ${gb(free - need)}（${what}）`, '装得下，但余量很少');
   return item(name, 'ok', `剩余 ${gb(free)}（${what}）`);
 }
@@ -170,15 +207,18 @@ async function checkDownloads(h, targets) {
 
 /**
  * Run every check. `phone`/`computer` describe what is configured and what is installed:
- * phone: { installed, running, ramMb, dataGb, port, adbPort, paths: { emulator } } (null = phone off)
- * computer: { installed, memory, rootDisk, image, backend } (null = computer off)
+ * phone: { installed, running, ramMb, dataGb, port, adbPort, paths: { emulator }, home? } (null = phone off)
+ * computer: { installed, memory, rootDisk, image, backend, home? } (null = computer off)
+ * home (on either): the folder it is kept in when the setting moves it elsewhere; unset = `home` (DSH_HOME)
  * Returns [{ name, level, detail, fix }].
  */
 export async function diagnose({ phone, computer, home }, deps = hostDeps()) {
   const h = deps;
   const needs = [];
-  if (phone && !phone.installed) needs.push({ what: `手机（下载 2 + 系统 4 + 存储 ${phone.dataGb}）`, gb: 6 + Number(phone.dataGb || 16) });
-  if (computer && !computer.installed) needs.push({ what: '电脑（镜像约 4 + 磁盘）', gb: 4 + Math.ceil(parseGb(computer.rootDisk || '16G') / 2) });
+  // phone.home / computer.home (another drive) when set: the room each takes is counted where it goes.
+  if (phone && !phone.installed) needs.push({ what: `手机（下载 2 + 系统 4 + 存储 ${phone.dataGb}）`, gb: phoneNeedGb({ dataGb: phone.dataGb }), where: phone.home || '' });
+  if (computer && !computer.installed) needs.push({ what: '电脑（镜像约 4 + 磁盘）', gb: computerNeedGb({ rootDisk: computer.rootDisk }), where: computer.home || '' });
+  const places = [home, ...new Set([phone?.home, computer?.home].filter((p) => p && p !== home))];
   const phoneGb = phone ? Number(phone.ramMb || 3072) / 1024 : 0, computerGb = computer ? parseGb(computer.memory || '4G') : 0;
   const wantGb = phoneGb + computerGb;
   const pendingGb = (phone && !phone.running ? phoneGb : 0) + (computer && !computer.running ? computerGb : 0);
@@ -188,7 +228,10 @@ export async function diagnose({ phone, computer, home }, deps = hostDeps()) {
   if (computer && !computer.installed && registry.includes('.')) downloads.push({ what: '电脑', host: registry, url: `https://${registry}/v2/`, action: registry === 'ghcr.io' ? { id: 'computer-image-cn', label: FIXES['computer-image-cn'].label } : null });
   const results = await Promise.all([
     phone || computer ? checkVirtualization(h, phone) : null,
-    checkDisk(h, home, needs),
+    ...places.map((where) => {
+      const it = checkDisk(h, where === home ? home : existingDir(where, h.exists), needs.filter((n) => (n.where || home) === where));
+      return places.length > 1 ? { ...it, name: `${it.name}（${where}）` } : it;
+    }),
     wantGb ? checkMemory(h, Math.ceil(wantGb), Math.ceil(pendingGb)) : [],
     phone?.network ? checkPhoneNetwork(phone.network) : null,
     phone?.crashed && phone.gpu !== 'swiftshader_indirect' ? item('手机崩溃', 'bad', `模拟器崩过（退出码 ${phone.crashed}），多半是显卡渲染`, '改用软件渲染（画面稍慢，更稳）', { id: 'phone-gpu-software', label: FIXES['phone-gpu-software'].label }) : null,

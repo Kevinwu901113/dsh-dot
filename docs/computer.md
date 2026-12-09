@@ -56,7 +56,7 @@ Status: v0.5.0, verified on dsh desktop 0.2.0-rc.2 (macOS, Apple silicon). Want 
 |---|---|
 | 系统 | macOS（Apple 芯片）、Linux（有 `/dev/kvm`）、Windows（开启 Hypervisor Platform）。Intel Mac 自动改用 Docker |
 | 内存 | 虚拟机默认 4GB 上限，空闲约 0.5GB |
-| 磁盘 | 约 10GB 空闲（虚拟机镜像） |
+| 磁盘 | 约 10GB 空闲（虚拟机镜像）；放在哪见「装到别的盘」 |
 | 网络 | 首次启动要下载镜像（默认从国内镜像 `enterprise-public-cn-beijing.cr.volces.com` 拉；`image` 可改回源头 `ghcr.io`）；插件会自动使用系统代理 |
 
 虚拟机由 [microsandbox](https://github.com/microsandbox/microsandbox) 运行（libkrun 微型虚拟机，macOS 用 Hypervisor.framework）。它随插件的 npm 依赖一起安装，不需要单独安装。
@@ -145,8 +145,19 @@ tailscale serve --bg --https=443 http://127.0.0.1:<dsh 端口>   # 只在你的 
 | `DSH_COMPUTER_PORT` | `18080` | 虚拟机网关在本机的端口（仅监听 127.0.0.1，需要密钥）；只能用环境变量设置 |
 | `image` / `DSH_COMPUTER_IMAGE` | `enterprise-public-cn-beijing.cr.volces.com/vefaas-public/all-in-one-sandbox:latest` | 虚拟机镜像（v0.21.1 起默认用作者官方的国内镜像，与源头 `ghcr.io/agent-infra/sandbox:latest` 同一镜像；海外可改回 ghcr） |
 | `backend` / `DSH_COMPUTER_BACKEND` | `auto` | `microsandbox` 或 `docker` |
+| `home` | 空 | 只管 microsandbox：它放镜像、虚拟机磁盘和快照的文件夹（dot 页面设置里的「电脑 → 数据位置」）。空 = microsandbox 自己的默认：环境变量 `MSB_HOME`，没有就是 `~/.microsandbox`。填了以后插件起的每个 `msb` 都带 `MSB_HOME=<这个文件夹>`（不存在会建）；`~`、`D:\dsh-computer`、`D:/dsh-computer`、带空格的路径都认。改了重启 dsh 生效，见下面「装到别的盘」 |
 | `DSH_COMPUTER_GATE` | `risky` | `off` 不拦截；`risky` 按上面的规则拦；`browser` 另外每个浏览器的打开、操作都审批。规则表（`protectedPaths`、`shellPatterns`、`vmHome`）可在 `dot-gate` 的 config 里覆盖 |
 | `DSH_COMPUTER_PRESET` | `computer` | `computer-auto` 关闭审批，只建议在虚拟机里没有重要登录态时用 |
+
+### 装到别的盘
+
+电脑第一次启动要下载几 GB 的镜像，再建一块 `rootDisk`（默认 16G，随用随长）的磁盘。用 microsandbox 后端时这些都在 microsandbox 自己的文件夹里（默认 `~/.microsandbox`，Windows 上就是 C 盘）。C 盘不够时，在 dot 页面的设置里填「电脑 → 数据位置」（`computer.home`，例如 `D:\dsh-computer`），重启 dsh。
+
+- **已经建好的电脑不会搬过去**：重启后在新位置重新下载镜像、新建电脑，里面装过的东西和 QQ 登录要重来；旧的 `~/.microsandbox` 留在原处，不要了可以手动删掉（里面若还有别的程序用 microsandbox 建的东西，先看清楚）。
+- **Docker 后端（Intel Mac，或 `backend: docker`）不归这个设置管**：镜像和容器在 Docker Desktop 设置的位置（Settings → Resources → Disk image location）。
+- 下载镜像、建电脑之前插件先看一眼那个盘的剩余空间，明显不够就直接停下，告诉你哪个文件夹、还剩多少、大约要多少、在哪改位置；只是余量紧的不拦（`/phone doctor` 会提醒）。
+- 和你的电脑共享的文件夹（没设 `mounts` 时是 `~/dsh-computer/workspace`）不在这里面，它用 `mounts` 换地方。
+- 手机放在哪见 [phone.md](phone.md)「装到别的盘」。
 
 ## 六、维护
 
@@ -161,7 +172,7 @@ $MSB rm -f dsh-computer           # 删除虚拟机；若有快照，下次启�
 $MSB snapshot list --group dsh-computer
 ```
 
-每次共享新文件夹都会留下一个磁盘快照（`~/.microsandbox/snapshots/dsh-computer/`）。快照是链式的，后一个依赖前一个，不能单独删除；每次增加约 15–20MB。虚拟机被误删时，插件下次启动会从最新快照恢复。要回收空间只能整体重置：`$MSB rm -f dsh-computer` 后删除整个快照目录，虚拟机里的状态会一起清空。
+每次共享新文件夹都会留下一个磁盘快照（`~/.microsandbox/snapshots/dsh-computer/`；设了 `home` 就在 `<home>/snapshots/dsh-computer/`）。自己在终端里跑 `$MSB` 时，设了 `home` 要先 `export MSB_HOME=<home>`（Windows：`$env:MSB_HOME="D:\dsh-computer"`），不然看到的是默认位置里的那套。快照是链式的，后一个依赖前一个，不能单独删除；每次增加约 15–20MB。虚拟机被误删时，插件下次启动会从最新快照恢复。要回收空间只能整体重置：`$MSB rm -f dsh-computer` 后删除整个快照目录，虚拟机里的状态会一起清空。
 
 ## 七、出问题时
 

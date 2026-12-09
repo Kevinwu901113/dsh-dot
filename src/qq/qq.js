@@ -1268,7 +1268,7 @@ export function apply(ctx, config = {}, deps = {}) {
               // A new file name every time: the phone's gallery caches thumbnails by path, and a stale
               // thumbnail of an expired code is exactly what "一直过期" looks like.
               const stamp = new Date().toISOString().slice(11, 19).replace(/:/g, '');
-              const file = join(dshHome(), 'phone', `qq-login-${stamp}.png`);
+              const file = join((() => { try { return ctx.get('dshPhone')?.home; } catch { return ''; } })() || join(dshHome(), 'phone'), `qq-login-${stamp}.png`); // next to her phone (phone.home)
               mkdirSync(dirname(file), { recursive: true });
               writeFileSync(file, got.png);
               extra = sl() ? `\n${got.redrawn ? 'login code read off the QQ window and redrawn large' : `the QQ window as it is — the code itself was not read (${(got.notes ?? []).join('; ') || 'unknown'})`}: ${file}` : `\nQR saved: ${file} (drawn ${got.ageS}s ago; valid about a minute)`;

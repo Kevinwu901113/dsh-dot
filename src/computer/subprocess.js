@@ -100,7 +100,7 @@ export default class DshComputerSubprocess extends LocalSubprocessRuntime {
     const probe = command.startsWith('/') ? 'test -x "$1" && printf %s "$1"' : 'command -v -- "$1"';
     const argv = this.backend.execArgv({ user: this.vm.user, cwd: VM_HOME, env, argv: ['/bin/sh', '-lc', probe, 'sh', command] });
     try {
-      const { stdout } = await run(argv[0], argv.slice(1), { signal, windowsHide: true });
+      const { stdout } = await run(argv[0], argv.slice(1), { signal, windowsHide: true, ...(this.backend.hostEnv ? { env: { ...process.env, ...this.backend.hostEnv } } : {}) });
       const found = stdout.trim().split('\n').pop();
       if (found) return found;
     } catch {}
@@ -126,7 +126,8 @@ export default class DshComputerSubprocess extends LocalSubprocessRuntime {
     this.vm.audit?.({ kind: 'exec', argv: clip(spec.argv.join(' ')), cwd });
     const inner = this.backend.execArgv({ user: this.vm.user, cwd, env: spec.env, argv: this.wrap(spec.argv, id) });
     const argv = this.holdUntilReady(inner);
-    const handle = super.spawn({ ...spec, argv, cwd: process.cwd(), env: undefined });
+    // env: only what the backend's own program needs on this side (microsandbox: MSB_HOME when computer.home is set).
+    const handle = super.spawn({ ...spec, argv, cwd: process.cwd(), env: this.backend.hostEnv });
     const terminate = handle.terminate.bind(handle);
     handle.terminate = () => { void this.killRemote(id, 'TERM'); terminate(); };
     spec.signal?.addEventListener('abort', () => void this.killRemote(id, 'TERM'), { once: true });
@@ -158,6 +159,6 @@ export default class DshComputerSubprocess extends LocalSubprocessRuntime {
     if (shared) await shared;
     const argv = this.backend.execArgv({ user: this.vm.user, cwd: this.vmCwd(spec.cwd), env: spec.env, argv: spec.argv, tty: true });
     this.vm.audit?.({ kind: 'terminal', argv: clip(spec.argv.join(' ')) });
-    return super.spawnTerminal({ ...spec, argv, cwd: process.cwd(), env: undefined });
+    return super.spawnTerminal({ ...spec, argv, cwd: process.cwd(), env: this.backend.hostEnv });
   }
 }

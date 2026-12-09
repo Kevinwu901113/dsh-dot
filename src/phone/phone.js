@@ -22,8 +22,8 @@ import { systemProxyEnv } from '../computer/backends/proxy.js';
 import { mountLiveView, LIVE_VIEW_PATH, pictureType } from './live-view.js';
 import { localUrl, publicUrlOf } from '../web-auth.js';
 import { createShadeWatch, createPolicy, parseShade } from './notifications.js';
-import { dshHome, fileError, sectionOf, setValues, writeSections } from '../settings.js';
-import { doctorFor, FIXES, report as doctorReport } from '../doctor.js';
+import { dshHome, fileError, sectionOf, settingPath, setValues, writeSections } from '../settings.js';
+import { doctorFor, FIXES, freeBytesAt, noRoom, phoneNeedGb, report as doctorReport } from '../doctor.js';
 import { prompt } from '../prompts.js';
 import { createAccounts, renderAccount } from './accounts.js';
 
@@ -36,7 +36,7 @@ export const name = 'dot-phone';
 export const inject = [];
 
 export const defaults = {
-  home: '',                 // where the SDK pieces and the AVD live; default $DSH_HOME/phone
+  home: '',                 // where the SDK pieces, the system image and the AVD (her storage) live; default $DSH_HOME/phone; ~ and D:\x read as `mounts` is
   api: 35,                  // Android API level of the system image (35 = Android 15)
   tag: 'google_apis',       // system image flavour; google_apis has no Play Store (fewer checks, sideload apks)
   abi: '',                  // arm64-v8a | x86_64; default follows the host CPU
@@ -357,7 +357,7 @@ export function apply(ctx, config = {}, deps = {}) {
   const fetchImpl = deps.fetch ?? globalThis.fetch;
   const spawnImpl = deps.spawn ?? spawn;
   const exec = deps.run ?? run;
-  const home = cfg.home || join(dshHome(), 'phone');
+  const home = settingPath(cfg.home) || join(dshHome(), 'phone');
   const { osTag, abi: hostAbi } = hostTarget();
   const abi = cfg.abi || hostAbi;
   const exe = (p) => (osTag === 'windows' ? `${p}.exe` : p);
@@ -396,7 +396,7 @@ export function apply(ctx, config = {}, deps = {}) {
   phone.status = () => ({ state: phone.state, ...(phone.slowBoot && phone.state === 'booting' ? { slowBoot: true } : {}), device: cliDevice(), ...(phone.progress && phone.state === 'downloading' ? { progress: progressView(phone.progress) } : {}), serial, error: phone.error, api: cfg.api, abi, window: cfg.window, home, liveViewUrl: phone.liveViewUrl, publicLiveViewUrl: phone.publicLiveViewUrl });
   phone.onStatus = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
   /** For the check (doctor.js): what is configured, and what is already on disk / running. */
-  phone.doctorInfo = () => ({ installed: installed(), running: Boolean(child) || phone.isReady, ramMb: cfg.ramMb, dataGb: phone.storage().gb, port, adbPort: cfg.adbPort || 5037, gpu: gpuMode(cfg.gpu), crashed: lastCrash, paths: { emulator: paths.emulator } });
+  phone.doctorInfo = () => ({ installed: installed(), running: Boolean(child) || phone.isReady, ramMb: cfg.ramMb, dataGb: phone.storage().gb, port, adbPort: cfg.adbPort || 5037, gpu: gpuMode(cfg.gpu), crashed: lastCrash, paths: { emulator: paths.emulator }, ...(settingPath(cfg.home) ? { home } : {}) });
   /** Android's own verdict on its network: validated | partial | none (null when it cannot be read). */
   /** The machine check (src/doctor.js) for the phone and, when it is on, the computer. */
   phone.doctor = () => { const svc = (n) => { try { return ctx.get(n); } catch { return undefined; } }; return doctorFor({ phone, computer: svc('dshComputer'), compat: svc('dshDotCompat'), home: dshHome() }); };
@@ -554,6 +554,16 @@ export function apply(ctx, config = {}, deps = {}) {
   phone.accept = () => { cfg.acceptLicense = true; writeSettings({ acceptLicense: true }); audit({ kind: 'license', accepted: true }); if (phone.state === 'needs-license' || phone.state === 'error') void start(); };
 
   const installed = () => existsSync(paths.emulator) && existsSync(paths.adb) && existsSync(join(paths.sysdir, 'system.img'));
+  const avdMade = () => existsSync(join(paths.avdHome, `${cfg.avd}.avd`, 'config.ini'));
+  /** Before downloading the SDK pieces or creating her storage: fail at once, saying so, when the drive clearly lacks the room (doctor.js noRoom). */
+  const checkRoom = () => {
+    const sdk = !installed(), avd = !avdMade();
+    const needGb = phoneNeedGb({ sdk, avd, dataGb: cfg.dataGb });
+    if (!needGb) return;
+    const detail = [sdk ? '下载约 2 GB + 模拟器和系统约 4 GB' : '', avd ? `存储 ${cfg.dataGb} GB` : ''].filter(Boolean).join(' + ');
+    const short = noRoom({ device: 'phone', dir: home, free: (deps.freeBytesAt ?? freeBytesAt)(home), needGb, detail });
+    if (short) { audit({ kind: 'no-room', home, needGb }); throw new Error(short); }
+  };
 
   async function ensureSdk() {
     if (installed()) return;
@@ -561,6 +571,7 @@ export function apply(ctx, config = {}, deps = {}) {
       setState('needs-license', `the Android SDK license (${LICENSE_URL}) has not been accepted — reply /phone accept to install the phone (storage ${cfg.dataGb} GB; /phone accept <GB> to choose another size — it cannot grow later)`);
       throw new Error('license not accepted');
     }
+    checkRoom();
     setState('downloading');
     const text = (url) => (deps.fetch ? fetchImpl(url).then((r) => r.text()) : curlText(url));
     const proxy = systemProxyEnv().HTTPS_PROXY;
@@ -614,6 +625,7 @@ export function apply(ctx, config = {}, deps = {}) {
       } catch (err) { logger.warn(`could not enable the camera on ${cfg.avd}: ${err.message}`); }
       return;
     }
+    checkRoom();
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'config.ini'), avdConfig({ ...cfg, abi }));
     writeFileSync(join(paths.avdHome, `${cfg.avd}.ini`), `avd.ini.encoding=UTF-8\npath=${dir}\npath.rel=avd/${cfg.avd}.avd\ntarget=android-${cfg.api}\n`);

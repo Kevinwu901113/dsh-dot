@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { diagnose, report, hostDeps } from '../src/doctor.js';
+import { diagnose, report, hostDeps, noRoom, phoneNeedGb, computerNeedGb, freeBytesAt, existingDir } from '../src/doctor.js';
 import { progressView } from '../src/phone/phone.js';
 import DshComputerSubprocess, { notReady } from '../src/computer/subprocess.js';
 
@@ -90,4 +90,48 @@ test('doctor: a running phone is not counted again against the page file; a cras
 test('doctor: an unreachable ghcr.io offers the mainland mirror', async () => {
   const items = await diagnose({ phone: null, computer: { ...computer, image: 'ghcr.io/agent-infra/sandbox:latest' }, home: 'C:/h' }, windows({ curl: 'fail' }));
   assert.equal(items.find((i) => i.name === '下载源：电脑').action.id, 'computer-image-cn');
+});
+
+test('doctor: not enough room where the phone / computer goes is said before installing, and only when clearly short', () => {
+  // the need: what is not there yet (the SDK pieces 6, her storage), the computer's image 4 + half its disk
+  assert.equal(phoneNeedGb({ sdk: true, avd: true, dataGb: 16 }), 22);
+  assert.equal(phoneNeedGb({ sdk: false, avd: true, dataGb: 32 }), 32);
+  assert.equal(phoneNeedGb({ sdk: false, avd: false, dataGb: 16 }), 0);
+  assert.equal(computerNeedGb({ rootDisk: '16G' }), 12);
+  assert.equal(computerNeedGb({ rootDisk: '32768M' }), 20);
+  const phoneMsg = noRoom({ device: 'phone', dir: 'C:\\Users\\a\\.dsh\\phone', free: 3.2 * GB, needGb: 22, detail: '下载约 2 GB + 模拟器和系统约 4 GB + 存储 16 GB', os: 'win32' });
+  assert.match(phoneMsg, /^空间不够：C:\\Users\\a\\.dsh\\phone 所在的盘只剩 3\.2 GB，装手机大约要 22 GB（下载约 2 GB/);
+  assert.match(phoneMsg, /「手机·资源 → 安装位置」（phone\.home）/);
+  assert.match(phoneMsg, /例如 D:\\dsh-phone/);
+  const pcMsg = noRoom({ device: 'computer', dir: '/home/a/.microsandbox', free: 5 * GB, needGb: 12, os: 'linux' });
+  assert.match(pcMsg, /只剩 5\.0 GB，下载镜像、新建电脑大约要 12 GB/);
+  assert.match(pcMsg, /「电脑 → 数据位置」（computer\.home）/);
+  assert.doesNotMatch(pcMsg, /D:/, 'the Windows example only on Windows');
+  // enough, merely tight, or not known: nothing to say (a hint, not a gate)
+  assert.equal(noRoom({ device: 'phone', dir: '/x', free: 22 * GB, needGb: 22 }), '');
+  assert.equal(noRoom({ device: 'phone', dir: '/x', free: 23 * GB, needGb: 22 }), '', 'tight is not short');
+  assert.equal(noRoom({ device: 'phone', dir: '/x', free: null, needGb: 22 }), '', 'statfs unavailable');
+  assert.equal(noRoom({ device: 'phone', dir: '/x', free: 0, needGb: 0 }), '', 'nothing to install');
+  // free space: of the nearest folder that exists; a statfs that throws or is missing is "not known"
+  assert.equal(existingDir('/a/b/c', (d) => d === '/a'), '/a');
+  const seen = [];
+  assert.equal(freeBytesAt('/a/b/c', (d) => { seen.push(d); return { bavail: 10, bsize: 4096 }; }, (d) => d === '/a'), 40960);
+  assert.deepEqual(seen, ['/a']);
+  assert.equal(freeBytesAt('/a', () => { throw new Error('ENOSYS'); }, () => true), null);
+  assert.equal(freeBytesAt('/a', null, () => true), null);
+});
+
+test('doctor: a phone or computer kept on another drive is checked for room there', async () => {
+  const room = { 'D:/dsh-phone': 100, 'C:/h': 3 };
+  const deps = windows({ totalGb: 32, commitGb: 40 });
+  deps.statfs = (p) => ({ bavail: (room[p] ?? 50) * GB / 4096, bsize: 4096 });
+  deps.exists = (p) => p in room;
+  const items = await diagnose({ phone: { ...phone, home: 'D:/dsh-phone' }, computer: null, home: 'C:/h' }, deps);
+  const disks = items.filter((i) => i.name.startsWith('磁盘空间'));
+  assert.deepEqual(disks.map((i) => [i.name, i.level]), [['磁盘空间（C:/h）', 'ok'], ['磁盘空间（D:/dsh-phone）', 'ok']]);
+  assert.match(disks[1].detail, /手机/);
+  // the same phone kept in DSH_HOME on a nearly full C: is a problem, with the setting named in the fix
+  const bad = (await diagnose({ phone, computer: null, home: 'C:/h' }, deps)).find((i) => i.name === '磁盘空间');
+  assert.equal(bad.level, 'bad');
+  assert.match(bad.fix, /phone\.home \/ computer\.home/);
 });

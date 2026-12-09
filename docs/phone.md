@@ -4,7 +4,7 @@ An Android phone the plugin installs and runs for the character, given to the mo
 
 ## 它做什么
 
-1. **安装**（第一次）：接受 [Android SDK 许可](https://developer.android.com/studio/terms)后（`/phone accept`，或配置 `acceptLicense: true`，或 `~/.dsh/dsh-phone.json` 里 `{"acceptLicense": true}`），从 `dl.google.com/android/repository` 读索引，下载 stable 通道的 emulator、platform-tools 和 `system-images;android-<api>;google_apis;<abi>`（约 1.7 GB），解压到 `~/.dsh/phone/`。`google_apis` 镜像没有 Play 商店——检测面最小，App 用 APK 装。
+1. **安装**（第一次）：接受 [Android SDK 许可](https://developer.android.com/studio/terms)后（`/phone accept`，或配置 `acceptLicense: true`，或 `~/.dsh/dsh-phone.json` 里 `{"acceptLicense": true}`），从 `dl.google.com/android/repository` 读索引，下载 stable 通道的 emulator、platform-tools 和 `system-images;android-<api>;google_apis;<abi>`（约 1.7 GB），解压到 `~/.dsh/phone/`（`home`，可以换盘，见「装到别的盘」）。`google_apis` 镜像没有 Play 商店——检测面最小，App 用 APK 装。
 2. **AVD**：`~/.dsh/phone/avd/dot.avd/config.ini` 由插件写（Pixel 6 尺寸、1080×2400、3 GB 内存、数据分区默认 16 GB、不带 Play）。数据分区大小在手机建好之前选：`/phone accept <GB>` 或 `/phone size <GB>`（8–256）；建好后模拟器不会扩大已有分区，`/phone size` 只显示当前大小。想改尺寸或内存，改配置后删掉这个目录重建（手机里的数据会没）。
 3. **开机**：`emulator -avd dot -port <端口> -no-boot-anim -gpu auto`，等 `sys.boot_completed`，然后常亮屏幕、关动画、解锁。上一次 dsh 留下的还在跑的模拟器会被直接接管，不会开两个——但只接管控制台报告 AVD 名是 `dot` 的那台（`adb emu avd name`）：MuMu、雷电、BlueStacks 等也会以 `emulator-5554` 出现在 adb 里，占着端口不等于是她的手机。端口从 `port`（5554）起找第一个 adb 没列出的（到 5584 为止）。模拟器自己退出会在 `restartDelayMs` 后重开。手机在 dsh 退出后继续运行。
 4. **工具**（`src/phone/tools.js`）：七个，前缀 `phone_`，没有设备参数，坐标只有一种（屏幕像素，元素中心）。`phone_look` 看屏幕（可带整屏截图 `image`，或 `zoom` 放大一块；图同时存成她电脑里的文件，结果里说路径）；`phone_tap` 点（`target` 填屏幕里的号、上面的字或 `[x,y]`；`hold` 长按、`twice` 连点）；`phone_type` 打字（`into` 先点哪个框，默认先清空，`append` 接着打，`enter` 打完回车）；`phone_swipe` 翻（`direction` 按内容走：看下面写 down；`distance` short/half/long；`until` 翻到出现某几个字为止；`on` + `to` 拖动）；`phone_key`（back/home/enter/delete/recent）；`phone_open`（`app` 名字或包名，名字找不到时列出装着的 App；`link` 网址或 App 链接；`fresh` 先关再开）；`phone_wait`（`appear` / `gone` / `seconds`）。每个动作回同一个样子：第一行前台 App 和这一步做了什么，读得出的字和上次一样时照实说只是字一样（图片、网页里的字读不出来，可能动了），下面一行一个元素 `[号] 类型「字」(x,y)`，最多 60 行，没列出来的合成一行。号和字在动手前对着新读的屏幕再找一次（按字和位置）；找不到、有几个一样的，就不做，带着现在的屏幕说一句。动作之后等屏幕两次读出来一样（最多 2 秒）再读。工具说明和返回的句子都在 `src/prompts/phone.*`。读屏用 mobilecli `dump ui`（不行时 uiautomator），点、滑、按键、开 App 用 mobilecli，打字用输入法（首次使用自动装 ADB Keyboard），截图用 adb `screencap`。mobile-mcp 自己的 MCP 服务器不再挂。
@@ -21,7 +21,7 @@ An Android phone the plugin installs and runs for the character, given to the mo
 
 | 配置项 | 默认 | 作用 |
 |---|---|---|
-| `home` | `~/.dsh/phone` | SDK 三件套和 AVD 所在 |
+| `home` | `~/.dsh/phone` | SDK 三件套、系统镜像和 AVD（她的存储）所在；dot 页面设置里的「手机·资源 → 安装位置」。`~` 和 `D:\dsh-phone`、`D:/dsh-phone` 都认。改了重启 dsh 生效，见下面「装到别的盘」 |
 | `api` / `tag` / `abi` | `35` / `google_apis` / 跟随宿主 CPU | 系统镜像；Apple silicon 用 `arm64-v8a`，x86 用 `x86_64` |
 | `avd` / `device` | `dot` / `pixel_6` | AVD 名和机型 |
 | `ramMb` / `dataGb` | `3072` / `16` | 内存、数据分区（`dataGb` 也可用 `/phone accept <GB>` / `/phone size <GB>` 在建手机前设） |
@@ -44,6 +44,14 @@ An Android phone the plugin installs and runs for the character, given to the mo
 | `DSH_DOT_PHONE=off` | | 整个组件不加载 |
 
 桌面版没有 shell 环境变量时，用 `~/.dsh/dsh-phone.json` 写同名字段。
+
+## 装到别的盘
+
+手机连下载带存储要 20 GB 上下（下载约 2 GB、模拟器和系统约 4 GB、存储默认 16 GB），默认都放在 `~/.dsh/phone`，Windows 上就是 C 盘。C 盘不够时，在 dot 页面的设置里填「手机·资源 → 安装位置」（`phone.home`，例如 `D:\dsh-phone`），重启 dsh。
+
+- **已经装好的手机不会搬过去**：重启后插件在新位置重新下载、新建一部手机，她在旧手机里装的 App 和登录要重来；旧的 `~/.dsh/phone` 留在原处，不要了可以手动删掉。插件不替你搬旧手机；把旧文件夹整个挪过去再用没有测过（AVD 的 `.ini` 里记着旧的绝对路径），不建议。
+- 装手机（下载、新建存储）之前插件先看一眼那个盘的剩余空间，明显不够就直接停下，告诉你哪个文件夹、还剩多少、大约要多少、在哪改位置；只是余量紧的不拦（`/phone doctor` 会提醒）。
+- 电脑放在哪见 [computer.md](computer.md)「装到别的盘」。
 
 ## 装 App 和登录
 

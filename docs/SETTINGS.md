@@ -55,6 +55,7 @@ dsh-dot 的所有个人设置都写在**一个文件**里：
 | 电脑内存 / CPU | `computer.memory`（如 `"6G"`）、`computer.cpus` | 重启 dsh 生效 |
 | 电脑里 QQ 报 `no space left` / `ENOSPC` | 先 `/qq clean`（清缓存和残留），还不够 `/qq clean napcat`（用 SnowLuma 时删掉 NapCat） | 根治是加大 `computer.rootDisk` 重建 |
 | 共享文件夹给电脑 | `computer.mounts: ["/Users/你/Projects/a"]` | |
+| **C 盘不够：手机、电脑装到别的盘** | `phone.home`、`computer.home`（dot 页面：「手机·资源 → 安装位置」「电脑 → 数据位置」），如 `"D:\\dsh-phone"`、`"D:\\dsh-computer"` | 重启 dsh 生效。已经装好的**不会搬过去**：新位置重新下载、新建，装过的 App、登录要重来，旧文件夹手动删。`computer.home` 只管 microsandbox；共享文件夹 `~/dsh-computer/workspace` 用 `computer.mounts` 换 |
 | 国内网络下载慢 | QQ 安装：`qq.githubProxy`；虚拟机镜像：`computer.image` 换镜像源 | |
 | 她能去问外面的模型（不懂的梗、知识） | `dot.ask`，见下「问外面的模型」 | 不配就没有这个工具；发出去的只有她写的问题 |
 | 她主动找你 | `dot.chance`，见下「主动机会」 | 只是告诉她现在可以找你；找不找由她 |
@@ -91,6 +92,7 @@ setx DSH_DOT_COMPUTER off
 | 键 | 默认 | 作用 |
 |---|---|---|
 | `enabled` | `true` | `false` 关掉手机 |
+| `home` | `""`（= `~/.dsh/phone`） | 安装位置：SDK、系统镜像和她手机的存储放在哪（如 `"D:\\dsh-phone"`；JSON 里反斜杠写两个，或写 `D:/dsh-phone`）。重启 dsh 生效；已有的手机不搬，新位置重新下载、新建一部，旧文件夹手动删 |
 | `dataGb` | `16` | 存储（GB，8–256）🔒 建立时 |
 | `ramMb` | `3072` | 内存 🔒 建立时 |
 | `device` | `"pixel_6"` | 机型 🔒 建立时 |
@@ -116,6 +118,7 @@ setx DSH_DOT_COMPUTER off
 | 键 | 默认 | 作用 |
 |---|---|---|
 | `rootDisk` | `"16G"` | 磁盘 🔒 建立时 |
+| `home` | `""`（= `MSB_HOME`，没有就是 `~/.microsandbox`） | 数据位置，只管 microsandbox 后端：镜像和她电脑的磁盘放在哪（如 `"D:\\dsh-computer"`）。插件起的每个 `msb` 都带 `MSB_HOME=<这里>`。重启 dsh 生效；已有的电脑不搬，新位置重新下载镜像、新建一台，旧文件夹手动删。Docker 后端的数据在 Docker Desktop 设置的位置 |
 | `memory` / `cpus` | `"4G"` / `2` | 资源上限 |
 | `mounts` | `[]` | 共享文件夹（空 = dsh 启动所在的文件夹，能共享时；否则 `~/dsh-computer/workspace`。桌面版是后者） |
 | `autoShare` | `false` | 命令在哪个文件夹跑就把那个文件夹共享进电脑。默认关：只共享 `mounts`，以前自动共享进去的会在下次开机时撤掉（11-26：`~/dot` 和 `~/Documents/okx` 曾这样被带进电脑） |

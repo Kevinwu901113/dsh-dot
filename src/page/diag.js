@@ -83,7 +83,7 @@ export function bundle({ home = dshHome(), dotHome, status = {}, doctor = [], in
   const err = fileError();
   add('settings.json', JSON.stringify({ fileError: err || undefined, settings: redactSettings(readAll()) }, null, 2));
   for (const f of ['dsh-phone.log', 'dsh-computer.log', 'dsh-qq.log', 'dsh-dot-prompts.log']) add(`logs/${f}`, tail(join(home, f)));
-  add('logs/emulator.log', lastLines(tail(join(home, 'phone', 'emulator.log'), 4 * MB), 3000));
+  add('logs/emulator.log', lastLines(tail(join(status.phone?.home || join(home, 'phone'), 'emulator.log'), 4 * MB), 3000)); // phone.home: wherever her phone is kept
   add('logs/dsh-phone-audit.jsonl', lastLines(tail(join(home, 'dsh-phone-audit.jsonl')), 2000));
   add('logs/dsh-computer-audit.jsonl', lastLines(tail(join(home, 'dsh-computer-audit.jsonl')), 500));
   add('state/dsh-phone-shade.json', tail(join(home, 'dsh-phone-shade.json'), 256 * 1024));

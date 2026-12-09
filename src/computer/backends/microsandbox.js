@@ -3,12 +3,20 @@
 // msb boots its own agent as PID 1 and does not run the image ENTRYPOINT; the AIO services are
 // therefore started with `msb exec -d` (a runtime-owned job) after create/start.
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { systemProxyEnv } from './proxy.js';
+import { settingPath } from '../../settings.js';
+import { computerNeedGb, freeBytesAt, noRoom } from '../../doctor.js';
+
+/**
+ * Where microsandbox keeps its images, sandboxes and snapshots: computer.home when set (then every msb this plugin runs
+ * gets it as MSB_HOME), else msb's own default — MSB_HOME from the environment, else ~/.microsandbox.
+ */
+export const msbHome = (config = {}) => settingPath(config.home) || process.env.MSB_HOME || join(homedir(), '.microsandbox');
 
 /**
  * A blocked registry (ghcr.io from mainland China without a proxy) makes `msb pull` hang for a long
@@ -69,9 +77,13 @@ function envFlags(env) {
   return flags;
 }
 
-export function createMicrosandboxBackend(config, logger) {
+export function createMicrosandboxBackend(config, logger, deps = {}) {
   const bin = resolveMsbBin();
   const name = config.name;
+  const home = msbHome(config);
+  // computer.home set: MSB_HOME for every msb process (here, and the exec commands computer/subprocess.js spawns).
+  const hostEnv = settingPath(config.home) ? { MSB_HOME: home } : undefined;
+  if (hostEnv) { try { mkdirSync(home, { recursive: true }); } catch (err) { logger.warn(`computer.home ${home}: ${err.message}`); } }
 
   async function msb(args, opts = {}) {
     const started = Date.now();
@@ -82,7 +94,7 @@ export function createMicrosandboxBackend(config, logger) {
         stdio: ['ignore', 'pipe', 'pipe'],
         maxBuffer: 16 * 1024 * 1024,
         timeout: opts.timeout ?? 120_000,
-        env: { ...process.env, ...(opts.env || {}) },
+        env: { ...process.env, ...(hostEnv || {}), ...(opts.env || {}) },
         windowsHide: true, // msb is a console program: without this every call flashes a console window on Windows
       });
       if (!quiet) logger.info(`msb ${args[0]} ok (${Date.now() - started} ms)`);
@@ -123,7 +135,7 @@ export function createMicrosandboxBackend(config, logger) {
   }
 
   // Snapshots of this computer live in <msb home>/snapshots/<name>/snap_*/ (group = sandbox name).
-  const snapDir = join(process.env.MSB_HOME || join(homedir(), '.microsandbox'), 'snapshots', name);
+  const snapDir = join(home, 'snapshots', name);
   /** Snapshots of this computer, newest first: [{ id, member, created }]. */
   function listSnapshots() {
     const out = [];
@@ -158,6 +170,9 @@ export function createMicrosandboxBackend(config, logger) {
     kind: 'microsandbox',
     bin,
     name,
+    home,
+    /** Env for the host-side processes that run msb (computer/subprocess.js); undefined = the process's own. */
+    hostEnv,
 
     toGuestPath: guestPath,
 
@@ -204,6 +219,10 @@ export function createMicrosandboxBackend(config, logger) {
         logger.warn(`computer "${name}" missing; restoring its disk from snapshot ${saved.member}`);
         await restoreFrom(savedRef, mounts, port);
       } else if (!all.includes(name)) {
+        // Not enough room where msb keeps it (C: is often full): one clear message now, not a failed pull later.
+        const needGb = computerNeedGb({ rootDisk: config.rootDisk });
+        const short = noRoom({ device: 'computer', dir: home, free: (deps.freeBytesAt ?? freeBytesAt)(home), needGb, detail: `镜像约 4 GB + 她的磁盘 ${config.rootDisk || '16G'}（随用随长）先算一半 ${needGb - 4} GB` });
+        if (short) throw new Error(short);
         logger.info(`pulling ${config.image} (first run only, a few GB)…`); onStage('downloading');
         await registryReachable(config.image);
         try { await msb(['pull', '-q', config.image], { timeout: 60 * 60_000, env: systemProxyEnv() }); }

@@ -7,9 +7,11 @@
 // are applied by each component on top. Read once at startup: restart dsh after editing.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 export const dshHome = () => process.env.DSH_HOME || join(homedir(), '.dsh');
+/** A folder as typed in a setting: `~` is the home folder, the rest as the OS reads it (D:\x and D:/x alike on Windows; as `mounts` is read); '' stays ''. */
+export const settingPath = (p) => { const s = String(p ?? '').trim(); return s ? resolve(s.replace(/^~(?=$|[\\/])/, homedir())) : ''; };
 export const settingsPath = () => join(dshHome(), 'dsh-dot.json');
 
 /** The whole file, or {} when it is missing. A broken file is reported once per read through `warn`. */
