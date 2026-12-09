@@ -1272,7 +1272,7 @@ test('trunk bench (development): a plan of hands with a fixed input, one after a
     const childId = `c${++n}`;
     return { childId, name: `agent-${n}`, result: new Promise((ok) => setTimeout(() => {
       const w = watchers.get(childId);
-      w({ type: 'tool/result', data: { name: 'phone_look' } }); w({ type: 'tool/result', data: { name: 'phone_swipe', isError: true } });
+      w({ type: 'tool/call', data: { name: 'phone_look' } }); w({ type: 'tool/result', data: { message: {} } }); w({ type: 'tool/call', data: { name: 'phone_swipe' } }); w({ type: 'tool/result', data: { message: { isError: true } } });
       w({ type: 'assistant/message', data: { usage: { inputTokens: 1000, cacheReadTokens: 800, outputTokens: 20 } } });
       ok({ stopReason: 'completed', output: [{ type: 'text', text: '电量 100\n在充电' }] });
     }, 5)) };

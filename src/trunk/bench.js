@@ -34,7 +34,8 @@ export function createBench({ subagents, parent, prepare, watch, shell, now = Da
     let started;
     try { started = await service.startActivation({ provider: 'spawn', label: head(oneLine(run.label), 60), prompt: [{ type: 'text', text: String(run.prompt) }], parent: agent, agentPreset: HAND_PRESET, signal: AbortSignal.timeout((run.minutes ?? 10) * 60_000), delivery: 'caller' }); } finally { prepare(null); }
     watch(started.childId, (e) => {
-      if (e?.type === 'tool/result') { m.steps++; m.tools.push(String(e.data?.name ?? e.data?.toolName ?? '')); if (e.data?.isError || e.data?.result?.isError) m.failed++; }
+      if (e?.type === 'tool/call') { m.steps++; m.tools.push(String(e.data?.name ?? '')); }
+      if (e?.type === 'tool/result' && e.data?.message?.isError) m.failed++;
       const u = e?.type === 'assistant/message' ? e.data?.usage : null;
       if (u) { m.in += Number(u.inputTokens ?? 0); m.cached += Number(u.cacheReadTokens ?? 0); m.out += Number(u.outputTokens ?? 0); }
     });
