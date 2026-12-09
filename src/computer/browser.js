@@ -113,7 +113,7 @@ export function normalUrl(raw) {
  * The three tools over a backend. → { names, run(tool, input) → { text, image?, error? }, lands(tool, input) → line }.
  * `sleep`/`now`: the clock (tests give their own); `freshMs`: how young a read an action may use (the read its lands line was made from).
  */
-export function createBrowserTools({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, freshMs = 1500, audit = () => {} }) {
+export function createBrowserTools({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, freshMs = 1500, audit = () => {}, secret = null }) {
   let shown = null;  // the page last given (its sig: is the next one the same?)
   const seen = new Map(); // ref → the node it named, on every page given since (a ref gone from the page is said to be, with what it was)
   let latest = null; // the last read
@@ -216,6 +216,15 @@ export function createBrowserTools({ backend, sleep = (ms) => new Promise((r) =>
     async type(a, r, before) {
       const t = resolve(a.target, r);
       if (t.why) return failOn(r, t);
+      // account: that app's password, typed here and never shown — into a password field only.
+      if (has(a.account)) {
+        if (!secret) return { error: true, text: give(r, said('secret.none'), { before: null }) };
+        if (!t.el.secret) return { error: true, text: give(r, said('secret.field', { what: label(t) }), { before: null }) };
+        await backend.fill(t.el.ref, String(await secret(String(a.account))));
+        if (a.enter) await backend.press('Enter', t.el.ref);
+        audit({ kind: 'account-typed', app: String(a.account).slice(0, 80) });
+        return done(await settled(), said('typed.secret', { what: label(t), enter: a.enter ? said('typed.enter') : '' }), before);
+      }
       const text = String(a.text ?? '');
       const value = await backend.fill(t.el.ref, text);
       if (a.enter) await backend.press('Enter', t.el.ref);
@@ -396,6 +405,6 @@ export function toolDefs() {
   return [
     ['browser_open', 'computer.open-tool', obj({ url: { type: 'string' }, new_tab: { type: 'boolean' }, tab: { type: 'integer', minimum: 1 } })],
     ['browser_look', 'computer.look-tool', obj({ find: { type: 'string' }, image: { type: 'boolean' } })],
-    ['browser_act', 'computer.act-tool', obj({ do: { type: 'string', enum: DOS }, target: { type: 'string' }, text: { type: 'string' }, enter: { type: 'boolean' }, gone: { type: 'string' }, files: { type: 'array', items: { type: 'string' } }, seconds: { type: 'number', minimum: 1, maximum: WAIT_MAX_S } }, ['do'])],
+    ['browser_act', 'computer.act-tool', obj({ do: { type: 'string', enum: DOS }, target: { type: 'string' }, text: { type: 'string' }, account: { type: 'string' }, enter: { type: 'boolean' }, gone: { type: 'string' }, files: { type: 'array', items: { type: 'string' } }, seconds: { type: 'number', minimum: 1, maximum: WAIT_MAX_S } }, ['do'])],
   ].map(([name, id, parameters]) => ({ name, parameters, description: prompt(id, { act: ACT_MAX, look: LOOK_MAX, find: FIND_MAX, max: WAIT_MAX_S, downloads: DOWNLOADS, home: HOME }) }));
 }

@@ -1,10 +1,11 @@
 // dsh-dot/trunk/bench: for development only — hands started with a fixed input, without her. A plan (a JSON file under
-// the dsh home: { name?, runs: [{ label, prompt, effort?, note?, reset?, expect?, times? }] }) is run one hand after another,
+// the dsh home: { name?, runs: [{ label, prompt, effort?, note?, reset?, expect?, steps?, times? }] }) is run one hand after another,
 // each through the host's own subagent start with her preset for hands, her conversation as the parent, and the result
 // given to the caller, not put into her conversation. Per run, a line in dsh-dot-bench.jsonl: steps, what failed,
 // tokens (in, of which cached, out), how long, how it ended, its last words. `effort` and `note` (words added to the
 // hand's opening, frozen for the run) are what a plan varies; `reset`: shell lines for her phone before the run;
 // `expect`: patterns its last words must all hold for the run to count as done right (`ok`; without it, not judged);
+// `steps`: the most model steps it may take to count as right (a thing that cannot be done: said so soon, not ground at);
 // `check`: [{ line, expect }] — shell lines for her phone after the run, each output to match: the state it left, not
 // what it said (their outputs are kept from before the reset too, `before`: what the phone was set to, and from after
 // it, `start`: what the hand found). The plan's
@@ -50,8 +51,8 @@ export function createBench({ subagents, parent, prepare, watch, shell, now = Da
     let stop = 'error', said = '';
     try { const r = await started.result; stop = String(r?.stopReason ?? 'completed'); said = textOf(r?.output); } catch (err) { said = `(${head(String(err?.message ?? err), 200)})`; } finally { watch(started.childId, null); }
     const checked = []; for (const c of run.check ?? []) checked.push(await sh(c.line));
-    const judged = Array.isArray(run.expect) || Array.isArray(run.check);
-    const right = stop === 'completed' && (run.expect ?? []).every((p) => new RegExp(p).test(said)) && (run.check ?? []).every((c, k) => new RegExp(c.expect).test(checked[k]));
+    const judged = Array.isArray(run.expect) || Array.isArray(run.check) || run.steps > 0;
+    const right = stop === 'completed' && (!(run.steps > 0) || m.steps <= run.steps) && (run.expect ?? []).every((p) => new RegExp(p).test(said)) && (run.check ?? []).every((c, k) => new RegExp(c.expect).test(checked[k]));
     const row = { ts: new Date(at).toISOString(), plan: plan.name ?? '', label: run.label, i, effort: run.effort ?? null, note: Boolean(run.note), hand: started.childId, stop, ok: judged ? right : null, ...(run.check ? { before, start, checked } : {}), steps: m.steps, failed: m.failed, in: m.in, cached: m.cached, out: m.out, ms: now() - at, tools: m.tools.join(' '), said: head(oneLine(said), 400) };
     appendFileSync(file, `${JSON.stringify(row)}\n`);
     return row;

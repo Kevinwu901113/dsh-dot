@@ -110,7 +110,7 @@ export function findApp(apps, asked) {
  * The seven tools over a backend. → { run(tool, input) → { text, image?, error? }, lands(tool, input) → line }.
  * `sleep`/`now`: the clock (tests give their own); `settle`: how the screen is waited on after an action.
  */
-export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, settle = { firstMs: 250, gapMs: 300, maxMs: 2000 }, freshMs = 1500, audit = () => {} }) {
+export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, settle = { firstMs: 250, gapMs: 300, maxMs: 2000 }, freshMs = 1500, audit = () => {}, secret = null }) {
   let shown = null;  // the screen last given: its numbers are the ones a hand may use
   let latest = null; // the last read, reused by an action within freshMs of it (the read its lands line was made from)
   let size = null, appsCache = { at: 0, list: [] };
@@ -250,6 +250,15 @@ export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => s
         if (into.why) return failOn(r, into);
         await backend.tap(into.x, into.y);
         await sleep(400);
+      }
+      // account: that app's password, typed by this tool and never shown — into a password box only.
+      if (has(a.account)) {
+        if (!secret) return fail(await read(), 'secret.none');
+        const r = await read();
+        if (!r.view?.all.some((i) => i.focused && i.password)) return fail(r, 'secret.field');
+        const v = await backend.type(String(await secret(String(a.account))), { clear: true, submit: Boolean(a.enter) });
+        audit({ kind: 'account-typed', app: String(a.account).slice(0, 80) });
+        return done(await settled(), `${into ? said('typed.into', { what: label(into) }) : ''}${said('typed.secret')}${v.submitted ? said('typed.enter') : ''}`, before);
       }
       const v = await backend.type(text, { clear: !a.append, submit: Boolean(a.enter) });
       const what = v.verified === false ? said('typed.not', { field: v.field ?? '' }) : v.verified === true ? said('typed', { text, field: v.field ?? '' }) : v.cleared ? said('typed.cleared') : said('typed.unread', { n: v.typed ?? 0 });
@@ -393,7 +402,7 @@ export function toolDefs() {
   return [
     ['phone_look', 'phone.look-tool', obj({ image: { type: 'boolean' }, zoom: target })],
     ['phone_tap', 'phone.tap-tool', obj({ target, hold: { anyOf: [{ type: 'number' }, { type: 'boolean' }] }, twice: { type: 'boolean' } }, ['target'])],
-    ['phone_type', 'phone.type-tool', obj({ text: { type: 'string' }, into: target, append: { type: 'boolean' }, enter: { type: 'boolean' } }, ['text'])],
+    ['phone_type', 'phone.type-tool', obj({ text: { type: 'string' }, account: { type: 'string' }, into: target, append: { type: 'boolean' }, enter: { type: 'boolean' } })],
     ['phone_swipe', 'phone.swipe-tool', obj({ direction: { type: 'string', enum: DIRECTIONS }, distance: { type: 'string', enum: Object.keys(DISTANCE) }, on: target, until: { type: 'string' }, to: target, via: { type: 'array', items: target }, hold: { type: ['number', 'boolean'] }, seconds: { type: 'number' }, stay: { type: 'number' } })],
     ['phone_key', 'phone.key-tool', obj({ key: { type: 'string', enum: Object.keys(KEYS) } }, ['key'])],
     ['phone_open', 'phone.open-tool', obj({ app: { type: 'string' }, link: { type: 'string' }, fresh: { type: 'boolean' } })],

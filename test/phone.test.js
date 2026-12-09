@@ -534,7 +534,7 @@ test('phone number: /phone number persists and wins over dsh-dot.json', async ()
   h3.stop();
 });
 
-test('account tool: get hands out the number and the default password, set records, list hides passwords, audit never has one', async () => {
+test('account tool: get hands out the number or the login and never a password, set records, list hides passwords, audit never has one', async () => {
   const h = harness();
   assert.ok(await until(() => h.ctx.dshPhone.isReady), 'ready');
   await h.cmd().handler({ rawInput: 'number 13800138000' });
@@ -542,17 +542,18 @@ test('account tool: get hands out the number and the default password, set recor
   assert.ok(tool, 'registered');
   const render = (v) => tool.output.render({}, v)[0].text;
   const g = await tool.execute({ action: 'get', app: '小红书' });
-  assert.equal(g.found, false); assert.equal(g.number, '13800138000'); assert.match(g.password, /^[A-HJ-NP-Za-km-np-z2-9]{12}$/);
-  assert.equal(render(g), `小红书 还没记过账号。注册用：手机号 13800138000，密码 ${g.password}。注册好了用 account set 记下来。`);
+  assert.equal(g.found, false); assert.equal(g.number, '13800138000'); assert.equal(g.password, undefined);
+  assert.equal(render(g), '小红书 还没记过账号。注册用：手机号 13800138000；密码不给你看：点进密码框，打字的工具写 account: "小红书"，它替你打。注册好了用 account set 记下登录名。');
+  const secret = h.ctx.dshPhone.accounts.secret('小红书'); assert.match(secret, /^[A-HJ-NP-Za-km-np-z2-9]{12}$/);
   assert.equal(render(await tool.execute({ action: 'set', app: '小红书', login: '13800138000', password: 'Forced-Other-1' })), '记下了：小红书（登录名、密码）');
   const g2 = await tool.execute({ action: 'get', app: '小红书' });
-  assert.equal(render(g2), '小红书：登录名 13800138000，密码 Forced-Other-1');
+  assert.equal(render(g2), '小红书：登录名 13800138000。密码不给你看：点进密码框，打字的工具写 account: "小红书"，它替你打。'); assert.ok(!JSON.stringify(g2).includes('Forced-Other-1'));
   assert.equal(render(await tool.execute({ action: 'list' })), '- 小红书：13800138000');
   assert.match(render(await tool.execute({ action: 'set', app: 'x' })), /^account: nothing to record/);
   assert.match((await h.cmd().handler({ rawInput: '' })).text, /accounts: 1 app\(s\)/);
   const log = readFileSync(join(process.env.DSH_HOME, 'dsh-phone-audit.jsonl'), 'utf8');
   assert.match(log, /"kind":"account-get"/); assert.match(log, /"kind":"account-set"/);
-  assert.ok(!log.includes(g.password) && !log.includes('Forced-Other-1'), 'no password in the audit log');
+  assert.ok(!log.includes(secret) && !log.includes('Forced-Other-1'), 'no password in the audit log');
   const { isHers, hasLands } = await import('../src/lands.js');
   assert.ok(isHers('account') && hasLands('account'), 'hers in her conversation, and her hands\' (it has lands)');
   h.stop();

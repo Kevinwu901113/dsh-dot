@@ -21,18 +21,20 @@ test('accounts: default password generated once, stable across reloads, 0600, wr
   assert.ok(accountsFile().endsWith('dsh-dot-accounts.json'));
 });
 
-test('accounts: set/get/list; get of an unknown app gives the default password and the number; list has no passwords', () => {
+test('accounts: set/get/list; get never has a password — an unknown app gives the number; secret is the app\'s password, the default one until another is recorded; list has no passwords', () => {
   const { file } = fresh();
   let number = '';
   const a = createAccounts({ file, number: () => number });
   const g = a.get('B站');
-  assert.deepEqual(g, { app: 'B站', found: false, password: a.defaultPassword(), number: '' });
+  assert.deepEqual(g, { app: 'B站', found: false, number: '' });
+  assert.equal(a.secret('B站'), a.defaultPassword());
   number = '13800138000';
   assert.equal(a.get('B站').number, '13800138000');
-  assert.deepEqual(a.set('B站', { login: '13800138000', password: g.password }), { app: 'B站', changed: ['login', 'password'] });
+  assert.deepEqual(a.set('B站', { login: '13800138000' }), { app: 'B站', changed: ['login'] });
+  assert.equal(a.secret('b站'), a.defaultPassword(), 'recorded with the password that was typed');
   assert.deepEqual(a.set('b站', { password: 'Other22pass', note: '强制改过' }), { app: 'B站', changed: ['password', 'note'] }, 'same app, any case');
   const r = a.get('B站');
-  assert.equal(r.found, true); assert.equal(r.login, '13800138000'); assert.equal(r.password, 'Other22pass'); assert.equal(r.note, '强制改过'); assert.match(r.at, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(r.found, true); assert.equal(r.login, '13800138000'); assert.equal(r.password, undefined); assert.equal(a.secret('B站'), 'Other22pass'); assert.equal(r.note, '强制改过'); assert.match(r.at, /^\d{4}-\d{2}-\d{2}$/);
   assert.deepEqual(a.list(), [{ app: 'B站', login: '13800138000', note: '强制改过', at: r.at }]);
   assert.ok(!JSON.stringify(a.list()).includes('Other22pass'));
   assert.equal(a.count(), 1);

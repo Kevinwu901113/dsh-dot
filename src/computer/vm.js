@@ -368,7 +368,7 @@ export function apply(ctx, config = {}, deps = {}) {
   const browserReady = () => (off ? '电脑关着（他关的）。不用等，也别自己去开；要用就请他在左侧栏 dot 页面打开，或发 /computer on'
     : computer.servicesReady ? '' : `电脑的浏览器还没好（${computer.stage ?? (computer.error || computer.servicesError ? 'error' : 'starting')}），不用等它，先直接回话`);
   const browser = deps.browser ?? createCdpBrowser({ endpoint: () => cdpEndpoint({ base, headers: computer.authHeaders() }), ready: browserReady, logger });
-  const tools = createBrowserTools({ backend: browser, audit: (e) => computer.audit(e) });
+  const tools = createBrowserTools({ backend: browser, audit: (e) => computer.audit(e), secret: (app) => { const a = ctx.get('dshPhone')?.accounts; if (!a) throw new Error('her accounts are with her phone, which is not loaded'); return a.secret(app); } });
   computer.browser = tools;
   ctx.effect?.(() => () => { void browser.disconnect?.(); }, 'dsh-dot/computer: browser connection');
   // What each call lands on, for whoever holds calls back before they run (src/lands.js): the browser's from the page,

@@ -24,7 +24,7 @@ function fake({ screens = { chat: CHAT }, at = 'chat', app = { pkg: 'com.tencent
   const move = (what, ...args) => { calls.push([what, ...args]); const to = on[what]; const next = typeof to === 'function' ? to(...args) : to; if (next) state.at = next; };
   const backend = {
     ready: () => state.off ?? '',
-    read: async () => { reads++; const items = state.unread ? null : screens[state.at].map((i) => (i.type === E && i.focused ? { ...i, words: state.field } : i)); if (!items) throw new Error('dump failed'); return { items, app: state.app }; },
+    read: async () => { reads++; const items = state.unread ? null : screens[state.at].map((i) => (i.type === E && i.focused ? (state.pw ? { ...i, words: '••••', password: true } : { ...i, words: state.field }) : i)); if (!items) throw new Error('dump failed'); return { items, app: state.app }; },
     size: async () => ({ width: 1080, height: 2400 }),
     apps: async () => apps,
     tap: async (x, y) => move('tap', x, y), doubleTap: async (x, y) => move('doubleTap', x, y), longPress: async (x, y, ms) => move('longPress', x, y, ms),
@@ -35,7 +35,7 @@ function fake({ screens = { chat: CHAT }, at = 'chat', app = { pkg: 'com.tencent
     picture: async () => ({ data: Buffer.from('jpeg'), mediaType: 'image/jpeg' }),
     zoom: async (region) => { calls.push(['zoom', region]); return { data: Buffer.from('png'), mediaType: 'image/png', scale: 2 }; },
   };
-  const tools = createPhoneTools({ backend, sleep: async (ms) => { t += ms; }, now: () => t });
+  const tools = createPhoneTools({ backend, sleep: async (ms) => { t += ms; }, now: () => t, secret: (app) => `pw-of-${app}` });
   return { tools, calls, state, reads: () => reads, tick: (ms = 5000) => { t += ms; }, run: (n, i) => tools.run(n, i) };
 }
 const lines = (r) => r.text.split('\n');
@@ -113,6 +113,15 @@ test('phone tools: typing clears the field first, types, reads back; into taps t
   await f.run('phone_type', { text: '!', append: true });
   assert.deepEqual(f.calls.at(-1), ['type', '!', { clear: false, submit: false }]);
   assert.equal(f.state.field, '鲸鱼娘 😀!');
+  // account: that app's password, typed by the tool into a password box only, and never said
+  const n = f.calls.length;
+  const not = await f.run('phone_type', { account: '小红书' });
+  assert.equal(not.error, true); assert.match(lines(not)[0], /没打：光标不在密码框里/); assert.equal(f.calls.length, n, 'nothing typed into a box that is not a password box');
+  f.state.pw = true; f.tick();
+  const pw = await f.run('phone_type', { account: '小红书', into: 4, enter: true });
+  assert.deepEqual(f.calls.slice(-3).map((c) => c[0]), ['tap', 'type', 'enter']); assert.deepEqual(f.calls.at(-2), ['type', 'pw-of-小红书', { clear: true, submit: true }]);
+  assert.match(lines(pw)[0], /里打了密码，按了回车$/); assert.ok(!pw.text.includes('pw-of'), 'the password is not in what comes back');
+  f.state.pw = false; f.state.field = '鲸鱼娘 😀!'; f.tick();
   f.state.deaf = true;
   const no = await f.run('phone_type', { text: 'x' });
   assert.equal(no.error, true);

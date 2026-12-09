@@ -932,18 +932,18 @@ export function apply(ctx, config = {}, deps = {}) {
     },
     zoom: async (region) => { const z = zoomPng(await phone.screenshot(), region); if (z.error) throw new Error(z.error); return { data: z.png, mediaType: 'image/png', scale: z.scale }; },
   };
-  const tools = createPhoneTools({ backend, audit });
+  const tools = createPhoneTools({ backend, audit, secret: (app) => phone.accounts.secret(app) });
   phone.tools = tools;
   // What each call lands on, for whoever holds calls back before they run (src/lands.js).
   ctx.effect(() => { const offs = PHONE_TOOLS.map((n) => registerLands(n, (input) => tools.lands(n, input))); return () => { for (const f of offs) f(); }; }, 'dsh-dot/phone: what its calls land on');
 
   // Her app accounts. Registered whatever the emulator's state, so her conversation and her hands both have it.
   ctx.effect(() => { const offs = [registerLands('account', async () => null), registerHers('account')]; return () => { for (const f of offs) f(); }; }, 'dsh-dot/phone: account is hers and her hands\'');
-  // The password is in the result she reads, never in the audit log.
+  // No password is in what she reads or in the audit log: the typing tools type it (accounts.secret).
   ctx.inject(['tools'], (scope) => {
     scope.effect(() => scope.tools.register({
       name: 'account',
-      description: '你各个 App 的账号密码（存在主机上，不进记忆）。action：get 取某个 App 的登录名和密码——没记过的会给你手机号和你的默认密码，拿去注册；set 在注册成功、或 App 逼你改了密码后马上记下（login、password、note 只填变了的）；list 列出记过哪些 App 和登录名（不含密码）。app 写 App 的名字，比如 "小红书"。',
+      description: '你各个 App 的账号密码（存在主机上，不进记忆）。action：get 取某个 App 的登录名——没记过的会给你手机号，拿去注册；密码不给你看，打字的工具写 account: "App 名" 就替你打进密码框。set 在注册成功后马上记下 login（密码已经是替你打的那个，不用填；App 逼你换了别的密码才填 password）；list 列出记过哪些 App 和登录名。app 写 App 的名字，比如 "小红书"。',
       parameters: { type: 'object', properties: { action: { type: 'string', enum: ['get', 'set', 'list'] }, app: { type: 'string' }, login: { type: 'string' }, password: { type: 'string' }, note: { type: 'string' } }, required: ['action'], additionalProperties: false },
       output: { schema: { type: 'object', properties: { action: { type: 'string' } }, required: ['action'], additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: renderAccount(v) }] },
       async execute(args) {

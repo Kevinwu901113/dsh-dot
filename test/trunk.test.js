@@ -1142,6 +1142,20 @@ test('trunk hands\' day: what all her hands use in a local day is counted agains
   assert.equal(h.audit.filter((e) => e.event === 'trunk-hands-over').length, 1);
   await h.emit('agent/disposed', { agent: kid });
   assert.equal(JSON.parse(readFileSync(join(h.dsh, 'dsh-dot-trunk.json'), 'utf8')).hands.tokens, 2100, 'kept when a hand ends');
+  // one hand past dot.handTokensEach: none of its calls runs any more
+  {
+    const h3 = host(), t3 = applyTrunk(h3.ctx, { home: h3.home, herEffort: '', handTokensEach: 1000 }, { logger: h3.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, tickMs: 1e9 } });
+    h3.qq.emit(msg({ text: '查' })); await new Promise((r) => setTimeout(r, 40));
+    const k3 = await startHand(h3, 'c1', 'agent-1', { prompt: '查' }), pre = h3.handlers['tools/pre-execute'][0];
+    const call = () => pre({ name: 'bash', input: { command: 'ls' }, agent: k3 }, async () => 'ran');
+    await h3.emit('session/event', { id: 'c1' }, used(900));
+    assert.equal(await call(), 'ran');
+    await h3.emit('session/event', { id: 'c1' }, used(200));
+    assert.deepEqual(await call(), { kind: 'deny', reason: '这件事你已经用了 1,100 token，到了一只手的上限（1,000），工具不能再用了。现在就停：把办到哪一步、卡在哪里如实说清楚，作为你的结果。' });
+    await call();
+    assert.equal(h3.audit.filter((e) => e.event === 'trunk-hand-over').length, 1);
+    h3.stop(); void t3;
+  }
   clock += 10 * 60_000;
   assert.equal(await t.chance(), '', 'no chance while over');
   clock += 24 * 3600_000;

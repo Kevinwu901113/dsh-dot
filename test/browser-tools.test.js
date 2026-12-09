@@ -56,7 +56,7 @@ function fake({ pages = { shop: SHOP, cart: CART }, at = 'shop', on = {} } = {})
     dialog: async (accept) => { move('dialog', accept); state.dialog = null; },
     picture: async () => ({ data: Buffer.from('jpeg'), mediaType: 'image/jpeg' }),
   };
-  const tools = createBrowserTools({ backend, sleep: async (ms) => { t += ms; }, now: () => t, freshMs: 0 });
+  const tools = createBrowserTools({ backend, sleep: async (ms) => { t += ms; }, now: () => t, freshMs: 0, secret: (app) => `pw-of-${app}` });
   return { tools, calls, state, run: (n, i) => tools.run(n, i), tick: (ms = 5000) => { t += ms; } };
 }
 const lines = (r) => r.text.split('\n');
@@ -155,6 +155,11 @@ test('browser tools: each do — type (read back), select, press, scroll, upload
   assert.ok(lines(r).includes('[e4] 搜索框「搜索」 = 「猫」'));
   // a password is typed and not said back
   assert.equal(lines(await f.run('browser_act', { do: 'type', target: 'e5', text: 'hunter2' }))[0], '在 [e5] 输入框「登录密码」 里打了密码');
+  // account: that site's password typed by the tool, into a password field only, never said
+  const pw = await f.run('browser_act', { do: 'type', target: 'e5', account: 'shop' });
+  assert.equal(lines(pw)[0], '在 [e5] 输入框「登录密码」 里打了密码'); assert.deepEqual(f.calls.filter((c) => c[0] === 'fill').at(-1), ['fill', 'e5', 'pw-of-shop']); assert.ok(!pw.text.includes('pw-of'));
+  const not = await f.run('browser_act', { do: 'type', target: 'e4', account: 'shop' });
+  assert.equal(not.error, true); assert.match(lines(not)[0], /^没打：.*不是密码框/); assert.deepEqual(f.calls.filter((c) => c[0] === 'fill').at(-1), ['fill', 'e5', 'pw-of-shop']);
   // what is in the field is not what was typed: said, as an error
   f.state.deaf = true;
   r = await f.run('browser_act', { do: 'type', target: 'e4', text: '狗' });

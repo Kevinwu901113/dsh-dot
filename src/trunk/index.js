@@ -110,6 +110,7 @@ export const defaults = {
   night: null,
   // What all her hands may use in a local day, in tokens (hands.js). 0: not held.
   handTokens: 30_000_000,
+  handTokensEach: 5_000_000,
   // Her memory (memory-box/): { limit } — her memory file's limit in characters (default 3600); { box } — another memory box's module.
   memory: null,
   // recall below: { timeoutMs, maxChars } — how long a part's recall is waited for (default 400) and how much of what it
@@ -449,6 +450,12 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     if (!hand && !(sessionId && s?.id === sessionId)) return next();
     const tool = String(exec.name ?? ''), input = argsOf(exec);
     exec.dotGated = true; // computer/gate.js leaves these calls to the valve
+    // One hand past dot.handTokensEach: no call of its runs any more, so it ends with what it has (said once in the audit).
+    const o = hand ? origins.get(s?.id) : null;
+    if (o && Number(cfg.handTokensEach) > 0 && o.tokens >= Number(cfg.handTokensEach)) {
+      if (!o.over) { o.over = true; audit('trunk-hand-over', { hand: s.id, tokens: o.tokens, limit: Number(cfg.handTokensEach) }); }
+      return deny(prompt('dot.trunk.hand.over', { used: thousands(o.tokens), limit: thousands(Number(cfg.handTokensEach)) }));
+    }
     const why = (await valve(tool, input, s?.id)) || (hand ? memoryCheck({ who: 'hand', tool, input, exec }) : '');
     return why ? deny(why) : next();
   }, { prepend: true });
