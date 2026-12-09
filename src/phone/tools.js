@@ -110,7 +110,7 @@ export function findApp(apps, asked) {
  * The seven tools over a backend. → { run(tool, input) → { text, image?, error? }, lands(tool, input) → line }.
  * `sleep`/`now`: the clock (tests give their own); `settle`: how the screen is waited on after an action.
  */
-export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, settle = { firstMs: 250, gapMs: 300, maxMs: 2000 }, freshMs = 1500, audit = () => {}, secret = null }) {
+export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, settle = { firstMs: 150, gapMs: 150, maxMs: 1200, againMs: 300 }, freshMs = 1500, audit = () => {}, secret = null }) {
   let shown = null;  // the screen last given: its numbers are the ones a hand may use
   let latest = null; // the last read, reused by an action within freshMs of it (the read its lands line was made from)
   let size = null, appsCache = { at: 0, list: [] };
@@ -132,15 +132,24 @@ export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => s
     if (!r.items) audit({ kind: 'phone-screen-unread', error: r.error?.slice(0, 200) });
     return latest;
   }
-  /** Read until two reads in a row are the same screen, or maxMs has gone: the screen once it has settled. */
+  /**
+   * Read until two reads in a row are the same screen, or maxMs has gone: the screen once it has settled. The waits
+   * are short (most of an action's time was this); a screen that settles as the very one from before the action — it
+   * may not have begun to change yet — is given againMs more, once, and read again.
+   */
   async function settled() {
+    const prior = sigOf(latest);
     await sleep(settle.firstMs);
-    let a = await read();
+    let a = await read(), again = false;
     const end = now() + settle.maxMs;
     while (now() < end) {
       await sleep(settle.gapMs);
       const b = await read();
-      if (a.view && b.view && a.view.sig === b.view.sig && a.app?.pkg === b.app?.pkg) return b;
+      if (a.view && b.view && a.view.sig === b.view.sig && a.app?.pkg === b.app?.pkg) {
+        if (again || prior === null || sigOf(b) !== prior || !(settle.againMs > 0)) return b;
+        again = true;
+        await sleep(settle.againMs);
+      }
       a = b;
     }
     return a;
@@ -249,7 +258,7 @@ export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => s
         into = resolve(a.into, r);
         if (into.why) return failOn(r, into);
         await backend.tap(into.x, into.y);
-        await sleep(400);
+        await sleep(250);
       }
       // account: that app's password, typed by this tool and never shown — into a password box only.
       if (has(a.account)) {

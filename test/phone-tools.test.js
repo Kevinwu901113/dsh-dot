@@ -223,7 +223,7 @@ test('phone tools: what each call lands on — the app in front and the element 
   const reads = f.reads();
   await f.tools.lands('phone_tap', { target: 5 });
   await f.run('phone_tap', { target: 5 });
-  assert.equal(f.reads() - reads, 1 + 2, 'one read for the line (reused by the tap), two to see the screen settle');
+  assert.equal(f.reads() - reads, 1 + 2 + 1, 'one read for the line (reused by the tap), two to see the screen settle, and one more because it settled as it was before the tap');
   f.state.off = '手机关着（他关的）';
   assert.equal(await f.tools.lands('phone_tap', { target: 5 }), '手机用不了：手机关着（他关的）');
   assert.deepEqual(await f.run('phone_tap', { target: 5 }), { error: true, text: '手机关着（他关的）' });
@@ -278,4 +278,30 @@ test('phone tools: what shows only while the finger is down is said (read before
   assert.equal(first, '桌面（launcher） 手指按着没松的时候，屏幕上多出了：「移除」、「卸载」。 在 [1] 字「QQ」(170,296) 按下，按住 1 秒，手指没抬拖到 (170,700)，在字「主屏幕」这一大块里的空处，松开。整个过程 3.4 秒。');
   // a point beside a small element is still on it
   assert.match((await f.run('phone_swipe', { on: [180, 300], to: [170, 700] })).text.split('\n')[0], /^桌面（launcher） 从 \(180,300\)，那里是 \[1\] 字「QQ」\(170,296\) 拖到 \(170,700\)，在字「主屏幕」这一大块里的空处$/);
+});
+
+test('phone tools: after an action the screen is waited on briefly — two reads the same and it is given; one that settles as it was before the action is looked at once more; one that never stops is given when the time is up', async () => {
+  const { createPhoneTools } = await import('../src/phone/tools.js');
+  const mk = (screenAt) => {
+    let t = 0, reads = 0, acted = null;
+    const backend = { ready: () => '', size: async () => ({ width: 1080, height: 2400 }), apps: async () => [], tap: async () => { acted = t; },
+      read: async () => { reads++; t += 400; return { items: [{ words: screenAt(acted === null ? -1 : t - acted), x: 100, y: 100 }], app: { pkg: 'a.b', name: 'A' } }; } };
+    const tools = createPhoneTools({ backend, sleep: async (ms) => { t += ms; }, now: () => t });
+    return { tools, t: () => t, reads: () => reads, acted: () => acted };
+  };
+  // changes at once: first read 550 ms after the tap, second 400 + 150 later, the same: given
+  let f = mk((ms) => (ms < 0 ? '旧' : '新'));
+  await f.tools.run('phone_look', {});
+  let r0 = f.reads(), r = await f.tools.run('phone_tap', { target: [100, 100] });
+  assert.equal(f.reads() - r0, 2); assert.ok(r.text.includes('新')); assert.ok(f.t() - f.acted() <= 1200, `${f.t() - f.acted()} ms`);
+  // slow to change (1.2 s): the two reads that agree show the old screen, so it is looked at again — and the new one is given
+  f = mk((ms) => (ms < 1200 ? '旧' : '新'));
+  await f.tools.run('phone_look', {});
+  r = await f.tools.run('phone_tap', { target: [100, 100] });
+  assert.ok(r.text.includes('新'), r.text);
+  // never the same twice: given when the time is up, not waited on for ever
+  f = mk((ms) => `第${ms}`);
+  await f.tools.run('phone_look', {});
+  r0 = f.t(); await f.tools.run('phone_tap', { target: [100, 100] });
+  assert.ok(f.t() - r0 <= 150 + 400 + 1200 + 150 + 400 + 50, `${f.t() - r0} ms`);
 });
