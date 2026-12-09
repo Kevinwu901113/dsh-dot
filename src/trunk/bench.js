@@ -1,0 +1,66 @@
+// dsh-dot/trunk/bench: for development only — hands started with a fixed input, without her. A plan (a JSON file under
+// the dsh home: { name?, runs: [{ label, prompt, effort?, note?, reset?, times? }] }) is run one hand after another,
+// each through the host's own subagent start with her preset for hands, her conversation as the parent, and the result
+// given to the caller, not put into her conversation. Per run, a line in dsh-dot-bench.jsonl: steps, what failed,
+// tokens (in, of which cached, out), how long, how it ended, its last words. `effort` and `note` (words added to the
+// hand's opening, frozen for the run) are what a plan varies; `reset`: shell lines for her phone before the run.
+// Nothing here is hers to use: there is no tool, and the command is not in her conversation's reach.
+import { appendFileSync, readFileSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import { head, oneLine } from '../cut.js';
+import { dshHome } from '../settings.js';
+import { HAND_PRESET } from './hands.js';
+
+export const BENCH_FILE = 'dsh-dot-bench.jsonl';
+const textOf = (blocks) => (Array.isArray(blocks) ? blocks : []).map((b) => (b?.type === 'text' ? String(b.text ?? '') : '')).join('').trim();
+
+/**
+ * @param o.subagents - the host's subagents service (startActivation)
+ * @param o.parent - () => her live agent
+ * @param o.prepare - (spec | null) => void: what the next hand made starts with ({ effort, note }); null: as usual
+ * @param o.watch - (childId, fn | null) => void: that hand's session events
+ * @param o.shell - (line) => Promise: her phone's shell, when there is a phone
+ */
+export function createBench({ subagents, parent, prepare, watch, shell, now = Date.now, audit = () => {}, file = join(dshHome(), BENCH_FILE) }) {
+  let running = '';
+  async function one(plan, run, i) {
+    const agent = await parent();
+    if (!agent) throw new Error('her conversation is not open');
+    for (const line of run.reset ?? []) { try { await shell?.(line); } catch (err) { audit('trunk-bench-reset-failed', { line, why: head(String(err?.message ?? err), 160) }); } }
+    const m = { steps: 0, failed: 0, in: 0, cached: 0, out: 0, tools: [] }, at = now();
+    prepare({ effort: run.effort, note: run.note });
+    let started;
+    try { started = await subagents.startActivation({ provider: 'spawn', label: head(oneLine(run.label), 60), prompt: [{ type: 'text', text: String(run.prompt) }], parent: agent, agentPreset: HAND_PRESET, signal: AbortSignal.timeout((run.minutes ?? 10) * 60_000), delivery: 'caller' }); } finally { prepare(null); }
+    watch(started.childId, (e) => {
+      if (e?.type === 'tool/result') { m.steps++; m.tools.push(String(e.data?.name ?? e.data?.toolName ?? '')); if (e.data?.isError || e.data?.result?.isError) m.failed++; }
+      const u = e?.type === 'assistant/message' ? e.data?.usage : null;
+      if (u) { m.in += Number(u.inputTokens ?? 0); m.cached += Number(u.cacheReadTokens ?? 0); m.out += Number(u.outputTokens ?? 0); }
+    });
+    let stop = 'error', said = '';
+    try { const r = await started.result; stop = String(r?.stopReason ?? 'completed'); said = textOf(r?.output); } catch (err) { said = `(${head(String(err?.message ?? err), 200)})`; } finally { watch(started.childId, null); }
+    const row = { ts: new Date(at).toISOString(), plan: plan.name ?? '', label: run.label, i, effort: run.effort ?? null, note: Boolean(run.note), hand: started.childId, stop, steps: m.steps, failed: m.failed, in: m.in, cached: m.cached, out: m.out, ms: now() - at, tools: m.tools.join(' '), said: head(oneLine(said), 400) };
+    appendFileSync(file, `${JSON.stringify(row)}\n`);
+    return row;
+  }
+  return {
+    /** Run the plan in `path` (under the dsh home unless absolute); → what to say now. The runs go on after this returns. */
+    start(path) {
+      if (running) return `正在跑 ${running}`;
+      if (typeof subagents?.startActivation !== 'function') return '宿主没有 subagents.startActivation';
+      let plan;
+      try { plan = JSON.parse(readFileSync(isAbsolute(path) ? path : join(dshHome(), path), 'utf8')); } catch (err) { return `读不了这份计划：${err.message}`; }
+      const runs = (Array.isArray(plan?.runs) ? plan.runs : []).flatMap((r) => Array.from({ length: Math.max(1, Number(r.times) || 1) }, (_, i) => [r, i]));
+      if (!runs.length) return '计划里没有 runs';
+      running = plan.name ?? path;
+      void (async () => {
+        // In the order given, round by round: run 1 of each, then run 2 of each — what drifts over time lands on all alike.
+        runs.sort((a, b) => a[1] - b[1]);
+        for (const [run, i] of runs) { try { await one(plan, run, i); } catch (err) { audit('trunk-bench-error', { label: run.label, why: head(String(err?.message ?? err), 200) }); } }
+        audit('trunk-bench-done', { plan: running, runs: runs.length });
+        running = '';
+      })();
+      return `开始了：${runs.length} 只手，一只接一只；结果一行一行写进 ${file}`;
+    },
+    running: () => running,
+  };
+}

@@ -34,6 +34,7 @@ import { readCard } from '../persona/card.js';
 import { envelope, MESSAGE_SOURCE, withImages, withRecall } from './text.js';
 import { createProbe, textOf } from './probe.js';
 import { createChannel, placeKey, sendTool, typedEvent } from './channel.js';
+import { createBench } from './bench.js';
 import { createSpend, handNote, handsUsage, settledEvent, tokensOf, HAND_TOOL, NOT_HERS, STOP_TOOL } from './hands.js';
 import { createValve } from './gate.js';
 import { isHers, registerLands } from '../lands.js';
@@ -413,16 +414,22 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       return { ...r, contexts: r.contexts.filter((x) => !unsaid.has(x.name)) };
     });
   }
+  // The development bench (bench.js): hands with a fixed input, without her. `benched`: what the hand being made now
+  // starts with; `watched`: who is listening to a hand's session events.
+  let benched = null;
+  const watched = new Map();
+  const bench = createBench({ subagents: ctx.get('subagents'), parent: () => (sessionId ? live(sessionId) : null), prepare: (spec) => { benched = spec; }, watch: (id, fn) => { if (fn) watched.set(id, fn); else watched.delete(id); }, shell: (line) => ctx.get('dshPhone')?.shell?.(line), now, audit });
   ctx.on('agent/created', ({ agent } = {}) => {
     const h = agent?.session?.header;
     if (isHand(h)) {
       hands.add(agent.id); origin(agent.id);
       probe.note('hands.created', { n: hands.size, agentPreset: h.agentPreset ?? null, origin: h.origin ?? null, parentSession: h.parentSession ?? null, cwd: h.cwd ?? null });
       // What a hand starts with: its note, and what her memory has for it.
-      try { agent.ctx?.systemPrompt?.section?.({ name: 'dot-trunk:hand', order: 5, interpolate: false, text: () => systemFrom(ordered([handNote(), ...(box('blocks', 'hand') ?? [])])) }); } catch { /* the hand goes without */ }
+      const asked = benched; // a hand of the development bench (bench.js): its effort, and words frozen into its opening
+      try { agent.ctx?.systemPrompt?.section?.({ name: 'dot-trunk:hand', order: 5, interpolate: false, text: () => [systemFrom(ordered([handNote(), ...(box('blocks', 'hand') ?? [])])), asked?.note].filter(Boolean).join('\n\n') }); } catch { /* the hand goes without */ }
       unsayFolder(agent, h.cwd);
       box('moment', 'hand', { id: agent.id, live: true }); // her memory: a hand came
-      void thinkAt(agent, cfg.handEffort);
+      void thinkAt(agent, asked?.effort ?? cfg.handEffort);
       audit('trunk-hand-started', { session: agent.id });
     } else if (hers(agent)) setup(agent, making > 0 ? 'start' : 'resume');
   });
@@ -496,6 +503,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   // new hand's name is, and how long her conversation is.
   ctx.on('session/event', (session, event) => {
     const hand = origins.get(session?.id);
+    watched.get(session?.id)?.(event);
     if (hand && event?.type === 'assistant/message') { hand.tokens += tokensOf(event.data?.usage); spend.spent(event.data?.usage); }
     if (!sessionId || session?.id !== sessionId) return;
     if (event?.type === 'subagent/catalog' && event.data?.name && event.data?.childId) { named.set(String(event.data.name), String(event.data.childId)); bind(String(event.data.name)); }
@@ -556,6 +564,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
         try { return { kind: 'success', text: String(await memory.command(arg.slice(6).trim()) ?? '').slice(0, 8000) || '（盒子没有回话）' }; } catch (err) { return { kind: 'success', text: `记忆盒子的命令出错：${err?.message ?? err}` }; }
       }
       if (arg === 'trunk chance') return { kind: 'success', text: `主动机会：${await chance.chance(true)}` };
+      if (arg.startsWith('trunk bench ')) return { kind: 'success', text: `bench：${bench.start(arg.slice('trunk bench '.length).trim())}` };
       if (arg === 'trunk night') return { kind: 'success', text: `收拾：${await night.start(true)}` };
       return { kind: 'success', text: `/dot 认得 status、memory、trunk probe，别的命令见 /dot status（"${arg}" 不认得）` };
     },

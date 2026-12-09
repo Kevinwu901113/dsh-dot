@@ -9,6 +9,8 @@ import { dayOf } from './clock.js';
 
 /** The host's subagent tools in her preset: handing a thing over, stopping one. */
 export const HAND_TOOL = 'hand', STOP_TOOL = 'interrupt_agent';
+/** The preset her hands are made with (cordis.patch.yml). */
+export const HAND_PRESET = 'dot-hands';
 /** The tools her preset's subagent-control package brings that are not hers: hidden from her. */
 export const NOT_HERS = ['send_message', 'wait_agent', 'list_agents', 'list_subagent_models'];
 

@@ -1261,3 +1261,33 @@ test('memory box: at quiet it asks her to go over what she promised and has not 
   assert.equal(m.moment('beforeCompact'), undefined); assert.equal(m.moment('opened'), undefined);
   assert.match(m.blocks('her')[0].text, /答应了谁、还没办完的事，记在「答应了还没办完的」那一节，一件一行：谁交代的，在哪交代的（私聊还是哪个群），在等什么，办完发到哪；办完了，或者不办了，就删掉。/);
 });
+
+test('trunk bench (development): a plan of hands with a fixed input, one after another and round by round, each started by the host for her preset with the result given to the caller — its effort and frozen note set for that hand alone, her phone reset first, one line of measures per run', async () => {
+  const { createBench } = await import('../src/trunk/bench.js');
+  const dir = mkdtempSync(join(tmpdir(), 'bench-')), file = join(dir, 'out.jsonl'), plan = join(dir, 'plan.json');
+  const prepared = [], shells = [], specs = [], watchers = new Map();
+  let n = 0;
+  const subagents = { startActivation: async (spec) => {
+    specs.push({ provider: spec.provider, preset: spec.agentPreset, delivery: spec.delivery, text: spec.prompt[0].text, parent: spec.parent.id });
+    const childId = `c${++n}`;
+    return { childId, name: `agent-${n}`, result: new Promise((ok) => setTimeout(() => {
+      const w = watchers.get(childId);
+      w({ type: 'tool/result', data: { name: 'phone_look' } }); w({ type: 'tool/result', data: { name: 'phone_swipe', isError: true } });
+      w({ type: 'assistant/message', data: { usage: { inputTokens: 1000, cacheReadTokens: 800, outputTokens: 20 } } });
+      ok({ stopReason: 'completed', output: [{ type: 'text', text: '电量 100\n在充电' }] });
+    }, 5)) };
+  } };
+  const b = createBench({ subagents, parent: async () => ({ id: 's1' }), prepare: (s) => prepared.push(s), watch: (id, fn) => { if (fn) watchers.set(id, fn); else watchers.delete(id); }, shell: async (l) => { shells.push(l); }, file });
+  assert.match(b.start(join(dir, 'none.json')), /^读不了这份计划/);
+  writeFileSync(plan, JSON.stringify({ name: 'p', runs: [{ label: 'A', prompt: '看电量', effort: 'none', times: 2, reset: ['input keyevent KEYCODE_HOME'] }, { label: 'B', prompt: '看电量', effort: 'low', note: '下拉要慢', times: 2 }] }));
+  assert.match(b.start(plan), /^开始了：4 只手/);
+  assert.equal(b.start(plan), '正在跑 p');
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(b.running(), '');
+  const rows = readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(rows.map((r) => [r.label, r.i, r.effort, r.note, r.stop, r.steps, r.failed, r.in, r.cached, r.out, r.tools, r.said]), [['A', 0, 'none', false, 'completed', 2, 1, 1000, 800, 20, 'phone_look phone_swipe', '电量 100 / 在充电'], ['B', 0, 'low', true, 'completed', 2, 1, 1000, 800, 20, 'phone_look phone_swipe', '电量 100 / 在充电'], ['A', 1, 'none', false, 'completed', 2, 1, 1000, 800, 20, 'phone_look phone_swipe', '电量 100 / 在充电'], ['B', 1, 'low', true, 'completed', 2, 1, 1000, 800, 20, 'phone_look phone_swipe', '电量 100 / 在充电']]);
+  assert.deepEqual(specs[0], { provider: 'spawn', preset: 'dot-hands', delivery: 'caller', text: '看电量', parent: 's1' });
+  assert.deepEqual(prepared, [{ effort: 'none', note: undefined }, null, { effort: 'low', note: '下拉要慢' }, null, { effort: 'none', note: undefined }, null, { effort: 'low', note: '下拉要慢' }, null]);
+  assert.deepEqual(shells, ['input keyevent KEYCODE_HOME', 'input keyevent KEYCODE_HOME']);
+  assert.equal(watchers.size, 0);
+});
