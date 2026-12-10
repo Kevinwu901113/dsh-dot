@@ -41,6 +41,7 @@ An Android phone the plugin installs and runs for the character, given to the mo
 | `bootTimeoutMs` / `bootSlowMs` / `restartDelayMs` | `600000` / `300000` / `10000` | 开机等待、超过多久算「开机较慢」、崩溃重开间隔 |
 | `notifications` | `true` | 盯不盯通知栏 |
 | `notifyPollMs` / `notifyApps` / `notifyMuted` | `4000` / `[]` / `[]` | 兜底快照间隔（事件到了会立刻读，`0` = 只靠事件）；只关心哪些包（空 = 所有非系统 App，含以后装的）；静音的包（`/phone notify mute` 也写这里） |
+| `resident` / `residentMergeMs` | `[]` / `10000` | 常驻副屏的 App 包名（如 `["my.maya.android"]`）：手机端程序建一块没人看的屏，把它们开在上面一直在前台，屏上新出现的文字按 App 合成一条，和通知一样送进她的对话（静音策略同样管）。她打开其中一个时挪到主屏；手用完手机、或手机闲置一分钟后挪回去。空 = 不建副屏。见 [PHONE-AGENT.md](PHONE-AGENT.md) §8 |
 | `DSH_DOT_PHONE=off` | | 整个组件不加载 |
 
 桌面版没有 shell 环境变量时，用 `~/.dsh/dsh-phone.json` 写同名字段。

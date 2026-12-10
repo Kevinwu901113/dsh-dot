@@ -1167,7 +1167,7 @@ test('trunk hands\' day: what all her hands use in a local day is counted agains
   // a hand that used her phone, done: the phone goes back to its home screen (one that did not, leaves it)
   {
     const h4 = host(), keys = [];
-    const get4 = h4.ctx.get; h4.ctx.get = (n) => (n === 'dshPhone' ? { shell: async (c) => { keys.push(c); return ''; } } : get4(n));
+    const get4 = h4.ctx.get; h4.ctx.get = (n) => (n === 'dshPhone' ? { handDone: async () => { keys.push('home'); } } : get4(n));
     applyTrunk(h4.ctx, { home: h4.home, herEffort: '' }, { logger: h4.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, tickMs: 1e9 } });
     h4.qq.emit(msg({ text: '查' })); await new Promise((r) => setTimeout(r, 40));
     await startHand(h4, 'c1', 'agent-1', { prompt: '查' });
@@ -1178,7 +1178,7 @@ test('trunk hands\' day: what all her hands use in a local day is counted agains
     await h4.emit('session/event', { id: 'c1' }, { type: 'tool/call', data: { name: 'phone_tap' } });
     await h4.emit('session/event', { id: 'c1' }, { type: 'turn/end' });
     await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual(keys, ['input keyevent KEYCODE_HOME']);
+    assert.deepEqual(keys, ['home']);
     assert.equal(h4.audit.filter((e) => e.event === 'trunk-phone-home').length, 1);
     h4.stop();
   }

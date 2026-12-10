@@ -542,7 +542,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     if (hand?.phone && event?.type === 'turn/end') {
       hand.phone = false;
       const others = [...hands].some((id) => id !== session.id && origins.get(id)?.phone && ctx.get('agents')?.get?.(id)?.status === 'running');
-      if (!others) Promise.resolve().then(() => ctx.get('dshPhone')?.shell?.('input keyevent KEYCODE_HOME')).then(() => audit('trunk-phone-home', { hand: session.id }), (err) => audit('trunk-phone-home', { hand: session.id, failed: head(err?.message, 160) }));
+      if (!others) Promise.resolve().then(() => ctx.get('dshPhone')?.handDone?.()).then(() => audit('trunk-phone-home', { hand: session.id }), (err) => audit('trunk-phone-home', { hand: session.id, failed: head(err?.message, 160) }));
     }
     if (!sessionId || session?.id !== sessionId) return;
     if (event?.type === 'subagent/catalog' && event.data?.name && event.data?.childId) { named.set(String(event.data.name), String(event.data.childId)); bind(String(event.data.name)); }

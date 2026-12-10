@@ -7,6 +7,7 @@
 import { PHONE_TOOLS } from '../tool-prefixes.js';
 import { KEYBOARD, createTyping, dumpUi, itemsFromNodes } from './typing.js';
 import { createAgent } from './agent.js';
+import { createResident } from './resident.js';
 import { createPhoneTools, toolDefs, said as phoneSaid } from './tools.js';
 import { registerHers, registerLands } from '../lands.js';
 import { picture } from '../pictures.js';
@@ -78,6 +79,10 @@ export const defaults = {
   notifyApps: [],           // [] = every app she installs, now or later, until muted
   notifyMuted: [],          // packages whose notifications never wake her (also /phone notify mute <pkg>, persisted)
   notifyCatchUpMs: 12 * 3600_000, // at start, notifications that arrived while dsh was down (no older than this) still wake her
+  // Apps kept open on a display of the phone's own that nobody looks at (resident.js): what newly shows there comes to
+  // her as a notice, an app's lines of residentMergeMs as one. [] = none, no such display.
+  resident: [],
+  residentMergeMs: 10_000,
 };
 
 const REPO = 'https://dl.google.com/android/repository';
@@ -431,7 +436,7 @@ export function apply(ctx, config = {}, deps = {}) {
     audit, logger,
   });
   phone.agent = agent;
-  const viaAgent = async (fast, slow) => { if (!phone.isReady) return slow(); try { return await fast(); } catch (err) { logger.debug?.(`phone agent: ${err.message}; over adb`); return slow(); } };
+  const viaAgent = async (fast, slow) => { resident.used(); if (!phone.isReady) return slow(); try { return await fast(); } catch (err) { logger.debug?.(`phone agent: ${err.message}; over adb`); return slow(); } };
   // What is on the screen, as items (typing.js): the agent's reading of the main display, else uiautomator's (it can
   // read only while the agent does not hold UiAutomation — which is when this is reached).
   const fromDump = (d) => ({ items: itemsFromNodes(d), pkg: (d?.windows ?? []).find((w) => w?.type === 1 && w.pkg)?.pkg });
@@ -510,6 +515,19 @@ export function apply(ctx, config = {}, deps = {}) {
   const noticed = new Set();
   /** Each notification posted or updated on her phone that the policy lets through: fn({ pkg, title, text, postedAt }). */
   phone.onNotification = (fn) => { noticed.add(fn); return () => noticed.delete(fn); };
+  // Her resident apps (resident.js): what shows on their display goes to the same listeners, under the same policy.
+  const resident = createResident({
+    pkgs: () => (phone.isReady ? cfg.resident ?? [] : []), shell: (cmd) => phone.shell(cmd), agent, audit, logger, mergeMs: cfg.residentMergeMs,
+    notice: (n) => {
+      if (!policy.wanted(n)) return;
+      recent.push(n); if (recent.length > 20) recent.shift();
+      for (const fn of noticed) { try { fn(n); } catch (err) { logger.warn(`notification listener: ${err.message}`); } }
+      audit({ kind: 'resident-notice', pkg: n.pkg, text: n.text.slice(0, 200) });
+    },
+  });
+  phone.resident = resident;
+  /** A hand that used the phone is done: her resident apps back to their display, the main one to the home screen. */
+  phone.handDone = async () => { await resident.putBack(); await phone.shell('input keyevent KEYCODE_HOME'); };
   const shade = createShadeWatch({
     // Not while she is booting or down: every poll would fail and fill the log (one line per 4 s).
     readShade: async () => { if (!phone.isReady) throw Object.assign(new Error('phone not ready'), { quiet: true }); return (await phone.adbExec(['shell', 'dumpsys', 'notification', '--noredact'], { env: env(), timeout: 10_000 })).stdout; },
@@ -793,6 +811,7 @@ export function apply(ctx, config = {}, deps = {}) {
       setState('ready');
       markReady();
       if (cfg.notifications) shade.start();
+      resident.start();
       logger.info(`phone ready — ${serial}, Android API ${cfg.api} (${abi}), ${cfg.window ? 'window on the desktop' : 'headless'}`);
       watchAlive();
     } catch (err) {
@@ -835,6 +854,7 @@ export function apply(ctx, config = {}, deps = {}) {
    */
   /** Stop her emulator and any boot in flight (used by restart and rebuild). */
   async function stopEmulator() {
+    resident.stop();
     await agent.close();
     quickExits = 0; crashTimes = []; generation++;
     const ours = child;
@@ -899,7 +919,7 @@ export function apply(ctx, config = {}, deps = {}) {
   // The live view rides on dsh's own web server and login (see src/web-auth.js): no port of its own.
   if (cfg.liveView) {
     ctx.inject(['webServer', 'connection'], (c) => c.effect(() => {
-      const view = (deps.mountLiveView ?? mountLiveView)({ webServer: c.webServer, connection: c.connection, screenshot: phone.screenshot, openStream: cfg.liveStream ? phone.openScreenStream : undefined, shell: phone.shell, ready: () => phone.isReady, logger, name: cfg.avd });
+      const view = (deps.mountLiveView ?? mountLiveView)({ webServer: c.webServer, connection: c.connection, screenshot: phone.screenshot, openStream: cfg.liveStream ? phone.openScreenStream : undefined, shell: (cmd) => { resident.used(); return phone.shell(cmd); }, ready: () => phone.isReady, logger, name: cfg.avd });
       phone.liveViewUrl = localUrl(c.webServer, `${LIVE_VIEW_PATH}/`) || `${LIVE_VIEW_PATH}/`;
       return () => { view.close(); phone.liveViewUrl = undefined; };
     }, 'dsh-dot/phone: live view'));
@@ -951,7 +971,8 @@ export function apply(ctx, config = {}, deps = {}) {
       return Date.now() - began;
     }, () => gestureOverAdb(g)),
     key: (name) => viaAgent(() => agent.call(`key name=${name}`), () => phone.shell(`input keyevent KEYCODE_${name === 'BACKSPACE' ? 'DEL' : name}`)),
-    launch: (pkg) => viaAgent(() => agent.call(`start pkg=${pkg}`), () => phone.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`)),
+    // One of her resident apps is brought from its display to the main one; any other is opened.
+    launch: async (pkg) => (await resident.front(pkg).catch(() => false)) || viaAgent(() => agent.call(`start pkg=${pkg}`), () => phone.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`)),
     stop: (pkg) => viaAgent(() => agent.call(`stop pkg=${pkg}`), () => phone.shell(`am force-stop ${pkg}`)),
     openLink: (url) => viaAgent(() => agent.call(`start url="${String(url).replace(/"/g, '%22')}"`), () => phone.shell(`am start -a android.intent.action.VIEW -d '${String(url).replace(/'/g, '%27')}'`)),
     // Typing: the agent puts the words into the focused field as they are (any script, a password too, and it reads
@@ -1106,6 +1127,7 @@ export function apply(ctx, config = {}, deps = {}) {
       if (aliveTimer) { clearInterval(aliveTimer); aliveTimer = null; }
       // The phone keeps running across dsh restarts, like the computer does; the agent on it goes with us (the next
       // start pushes and starts its own).
+      resident.stop();
       void agent.dispose();
     };
   }, 'dsh-dot/phone: emulator lifecycle');
