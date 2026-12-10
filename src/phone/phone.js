@@ -1,11 +1,12 @@
 // dsh-dot/phone: the character's own phone — an Android emulator this plugin installs, boots and
-// keeps alive, given to the model as seven tools (phone_look, phone_tap … — tools.js) over mobilecli, the
-// binary mobile-mcp ships, and adb. Nothing to install by hand: on first start the plugin fetches the
+// keeps alive, given to the model as seven tools (phone_look, phone_tap … — tools.js) over the phone agent (a
+// program of ours on the phone, agent.js, docs/PHONE-AGENT.md) and adb. Nothing to install by hand: on first start the plugin fetches the
 // emulator, platform-tools and one system image from Google's repository (after the SDK license is
 // accepted), writes the AVD itself (no Java, no sdkmanager) and boots it. She runs headless and is
 // watched (and operated by hand) on dsh's own pages; state (apps, logins) lives in the AVD's data partition and survives dsh restarts.
 import { PHONE_TOOLS } from '../tool-prefixes.js';
-import { KEYBOARD, createTyping, dumpUi, itemsFromElements } from './typing.js';
+import { KEYBOARD, createTyping, dumpUi, itemsFromNodes } from './typing.js';
+import { createAgent } from './agent.js';
 import { createPhoneTools, toolDefs, said as phoneSaid } from './tools.js';
 import { registerHers, registerLands } from '../lands.js';
 import { picture } from '../pictures.js';
@@ -13,9 +14,9 @@ import { spawn, execFile } from 'node:child_process';
 import { chmodSync, closeSync, readdirSync, createWriteStream, existsSync, openSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
 import { platform, arch as osArch } from 'node:os';
 import { join, dirname } from 'node:path';
-import { createRequire } from 'node:module';
 import { pipeline } from 'node:stream/promises';
-import { Readable, Transform } from 'node:stream';
+import { PassThrough, Readable, Transform } from 'node:stream';
+import { EventEmitter } from 'node:events';
 import { deflateSync, inflateSync } from 'node:zlib';
 import { createAudit } from '../computer/audit.js';
 import { systemProxyEnv } from '../computer/backends/proxy.js';
@@ -390,8 +391,7 @@ export function apply(ctx, config = {}, deps = {}) {
     audit({ kind: 'status', state, error });
     for (const fn of listeners) { try { fn(phone.status()); } catch {} }
   };
-  // The device id mobilecli takes: it names an emulator by its AVD ("dot"), not by the adb serial (emulator-5554) —
-  // with the serial every first call failed with "Device … not found".
+  // The phone's name as it is shown: its AVD ("dot").
   const cliDevice = () => String(cfg.avd).replace(/_/g, ' ');
   phone.status = () => ({ state: phone.state, ...(phone.slowBoot && phone.state === 'booting' ? { slowBoot: true } : {}), device: cliDevice(), ...(phone.progress && phone.state === 'downloading' ? { progress: progressView(phone.progress) } : {}), serial, error: phone.error, api: cfg.api, abi, window: cfg.window, home, liveViewUrl: phone.liveViewUrl, publicLiveViewUrl: phone.publicLiveViewUrl });
   phone.onStatus = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
@@ -423,21 +423,20 @@ export function apply(ctx, config = {}, deps = {}) {
   };
   /** The resumed activity, "pkg/.Activity" ('' when unknown). */
   phone.foreground = async () => { try { return /([\w.]+\/[\w.$]+)/.exec(await phone.shell("dumpsys activity activities | grep -m1 -E 'topResumedActivity|mResumedActivity'"))?.[1] ?? ''; } catch { return ''; } };
-  // mobilecli, the binary mobile-mcp ships (its own MCP server is not run: the tools are ours, tools.js), run here
-  // as a child like adb — never blocking the event loop, never a console window.
-  let cli = '';
-  const cliPath = () => (cli ||= new (createRequire(import.meta.url)('@mobilenext/mobile-mcp/lib/mobilecli.js').Mobilecli)().getPath());
-  const mcli = async (args, opts = {}) => String((await exec(cliPath(), [...args, '--device', cliDevice()], { env: env(), timeout: 30_000, maxBuffer: 32 * 1024 * 1024, ...opts })).stdout);
-  const mjson = async (args) => { const out = JSON.parse(await mcli(args)); if (out?.status && out.status !== 'ok') throw new Error(String(out.error ?? out.message ?? `mobilecli ${args.join(' ')}: ${out.status}`)); return out?.data; };
-  // What is on the screen, as items (typing.js): mobilecli `dump ui` first, which reads web pages and apps
-  // uiautomator gives up on — else uiautomator.
+  // The phone agent (agent.js): reads and presses for her tools, started on the phone the first time it is asked
+  // for and again whenever it dies. While it is not there, each call below does the same the slow way over adb.
+  const agent = (deps.createAgent ?? createAgent)({
+    adb: (args, opts) => phone.adbExec(args, opts),
+    spawn: (args) => spawnImpl(paths.adb, ['-s', serial, ...args], { env: env(), stdio: ['ignore', 'ignore', 'pipe'] }),
+    audit, logger,
+  });
+  phone.agent = agent;
+  const viaAgent = async (fast, slow) => { if (!phone.isReady) return slow(); try { return await fast(); } catch (err) { logger.debug?.(`phone agent: ${err.message}; over adb`); return slow(); } };
+  // What is on the screen, as items (typing.js): the agent's reading of the main display, else uiautomator's (it can
+  // read only while the agent does not hold UiAutomation — which is when this is reached).
+  const fromDump = (d) => ({ items: itemsFromNodes(d), pkg: (d?.windows ?? []).find((w) => w?.type === 1 && w.pkg)?.pkg });
   phone.screenItems = async () => {
-    try {
-      const stdout = await mcli(['dump', 'ui'], { timeout: 15_000 });
-      const items = itemsFromElements(JSON.parse(String(stdout)).data?.elements);
-      if (items.length) { phone.lastScreen = { items, at: Date.now() }; return items; }
-    } catch (err) { logger.debug?.(`dump ui: ${err.message}`); }
-    const items = await dumpUi((cmd) => phone.shell(cmd));
+    const { items } = await viaAgent(async () => fromDump(await agent.json('dump display=0')), async () => ({ items: await dumpUi((cmd) => phone.shell(cmd)) }));
     phone.lastScreen = { items, at: Date.now() };
     return items;
   };
@@ -466,10 +465,17 @@ export function apply(ctx, config = {}, deps = {}) {
     if (pictureType(png) !== 'image/png') throw new Error(`screencap gave no picture (${png.length} bytes)`);
     return png;
   });
-  // The phone's own screen stream, for the live view: mobilecli (the binary behind her phone tools) writes
-  // JPEG frames to stdout for as long as it runs.
+  // The phone's own screen stream, for the live view: the agent's frames of the main display, shaped like the child
+  // process the live view takes (stdout with JPEG bytes, kill, 'exit').
   phone.openScreenStream = () => {
-    return spawnImpl(cliPath(), ['screencapture', '--device', cliDevice(), '--format', 'mjpeg'], { env: env(), stdio: ['ignore', 'pipe', 'ignore'] });
+    const proc = new EventEmitter(), stdout = new PassThrough();
+    let close = null, ended = false;
+    const end = (code) => { if (ended) return; ended = true; stdout.end(); proc.emit('exit', code); };
+    proc.stdout = stdout;
+    proc.kill = () => { close?.(); end(null); };
+    agent.listen('stream display=0 fps=10 q=70 size=1080', (jpeg) => stdout.write(jpeg), () => end(0))
+      .then((c) => { close = c; if (ended) c(); }, (err) => { proc.emit('error', err); end(1); });
+    return proc;
   };
   /**
    * Put a PNG in front of her camera, live: the emulator console's `virtualscene-image wall <png>`
@@ -829,6 +835,7 @@ export function apply(ctx, config = {}, deps = {}) {
    */
   /** Stop her emulator and any boot in flight (used by restart and rebuild). */
   async function stopEmulator() {
+    await agent.close();
     quickExits = 0; crashTimes = []; generation++;
     const ours = child;
     if (ours) ours.removeAllListeners('exit'); // its own relaunch-on-exit must not race this one
@@ -898,52 +905,103 @@ export function apply(ctx, config = {}, deps = {}) {
     }, 'dsh-dot/phone: live view'));
   }
 
-  // Her phone as the tools see it (tools.js): reading and pressing through mobilecli, typing through the input method,
-  // pictures through adb's screencap.
+  // Her phone as the tools see it (tools.js): everything through the agent on the phone (agent.js) while it is up, else
+  // adb (uiautomator, input, screencap) — slower, the same answers.
   const backend = {
     ready: () => (off ? '手机关着（他关的）。不用等，也别自己去开；要用就请他在左侧栏 dot 页面打开，或发 /phone on' : phone.isReady ? '' : `手机还没就绪（${phone.state}）`),
     read: async () => {
-      const [items, app] = await Promise.all([phone.screenItems(), mjson(['apps', 'foreground']).then((d) => ({ pkg: d?.packageName, name: d?.appName }), async () => ({ pkg: (await phone.foreground()).split('/')[0] }))]);
-      return { items, app };
+      const d = await viaAgent(async () => fromDump(await agent.json('dump display=0')), async () => ({ items: await dumpUi((cmd) => phone.shell(cmd)), pkg: (await phone.foreground()).split('/')[0] }));
+      phone.lastScreen = { items: d.items, at: Date.now() };
+      return { items: d.items, app: { pkg: d.pkg, name: (await labels())[d.pkg] } };
+    },
+    // The screen once it is quiet, waited for on the phone (one round trip): the agent counts the main display's own
+    // accessibility events, so an app kept on another display does not keep it from being quiet. Without the agent
+    // there is no `settle`, and the tools read until two reads agree (tools.js).
+    settle: async () => {
+      if (!phone.isReady || !agent.up) return null;
+      try {
+        const d = fromDump(await agent.json('settle display=0 idle_ms=250 timeout_ms=1500', 5000));
+        phone.lastScreen = { items: d.items, at: Date.now() };
+        return { items: d.items, app: { pkg: d.pkg, name: (await labels())[d.pkg] } };
+      } catch { return null; }
     },
     size: async () => { const m = /(\d+)x(\d+)\s*$/.exec(String(await phone.shell('wm size')).trim()); return m ? { width: Number(m[1]), height: Number(m[2]) } : null; },
-    apps: async () => [].concat((await mjson(['apps', 'list'])) ?? []).map((a) => ({ pkg: a?.packageName, name: a?.appName })),
-    tap: (x, y) => mcli(['io', 'tap', `${x},${y}`]),
-    doubleTap: (x, y) => mcli(['io', 'doubletap', `${x},${y}`]),
-    longPress: (x, y, ms) => mcli(['io', 'longpress', `${x},${y}`, '--duration', String(Math.round(ms))]),
-    swipe: (x1, y1, x2, y2) => mcli(['io', 'swipe', `${x1},${y1},${x2},${y2}`]),
-    drag: (x1, y1, x2, y2) => mcli(['io', 'drag', `${x1},${y1},${x2},${y2}`]),
-    // One touch from the press to the release, as plain motion events (adb `input motionevent`, one shell script so the
-    // finger is down throughout): down at the first point, straight to each next point in equal steps, up at the last.
-    // The times are lower bounds — each event costs the phone a moment — so what it took is measured and returned.
-    gesture: async ({ points, holdMs = 0, moveMs = 0, stayMs = 0, beforeUp }) => {
-      const pts = points.map((p) => [Math.round(p.x), Math.round(p.y)]), STEPS = 6, legs = pts.length - 1;
-      const nap = (ms) => (ms > 0 ? `sleep ${(ms / 1000).toFixed(2)}; ` : '');
-      let script = `input motionevent DOWN ${pts[0][0]} ${pts[0][1]}; ${nap(holdMs)}`;
-      for (let i = 0; i < legs; i++) {
-        const [x1, y1] = pts[i], [x2, y2] = pts[i + 1];
-        for (let k = 1; k <= STEPS; k++) script += `input motionevent MOVE ${Math.round(x1 + (x2 - x1) * k / STEPS)} ${Math.round(y1 + (y2 - y1) * k / STEPS)}; ${nap(moveMs / (legs * STEPS))}`;
-      }
-      const [xe, ye] = pts.at(-1);
-      script += nap(stayMs);
+    apps: async () => Object.entries(await labels()).map(([pkg, name]) => ({ pkg, name })),
+    tap: (x, y) => viaAgent(() => agent.call(`tap x=${x} y=${y}`), () => phone.shell(`input tap ${x} ${y}`)),
+    doubleTap: (x, y) => viaAgent(() => agent.call(`doubletap x=${x} y=${y}`), () => phone.shell(`input tap ${x} ${y}; input tap ${x} ${y}`)),
+    longPress: (x, y, ms) => viaAgent(() => agent.call(`longpress x=${x} y=${y} ms=${Math.round(ms)}`, 15_000 + ms), () => phone.shell(`input swipe ${x} ${y} ${x} ${y} ${Math.round(ms)}`)),
+    swipe: (x1, y1, x2, y2) => viaAgent(() => agent.call(`swipe x1=${x1} y1=${y1} x2=${x2} y2=${y2} ms=300`), () => phone.shell(`input swipe ${x1} ${y1} ${x2} ${y2} 300`)),
+    drag: (x1, y1, x2, y2) => viaAgent(() => agent.call(`drag x1=${x1} y1=${y1} x2=${x2} y2=${y2} ms=600`), () => phone.shell(`input draganddrop ${x1} ${y1} ${x2} ${y2} 1200`)),
+    // One touch from the press to the release: down at the first point, straight to each next point in equal steps,
+    // up at the last. The times are lower bounds, so what it took is measured and returned.
+    gesture: (g) => viaAgent(async () => {
+      const pts = g.points.map((p) => [Math.round(p.x), Math.round(p.y)]), STEPS = 6, legs = pts.length - 1;
+      const nap = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : null);
       const began = Date.now();
-      // The release is its own command, so the caller can look at the screen while the finger is still down; it is
-      // sent whatever happened before it — a finger left down would hold every touch after it.
-      try { await phone.adbExec(['shell', `${script}true`], { timeout: 30_000 + holdMs + moveMs + stayMs }); if (beforeUp) await beforeUp(); }
-      finally { await phone.adbExec(['shell', `input motionevent UP ${xe} ${ye}`]); }
+      await agent.call(`touch do=down x=${pts[0][0]} y=${pts[0][1]}`);
+      try {
+        await nap(g.holdMs ?? 0);
+        for (let i = 0; i < legs; i++) {
+          const [x1, y1] = pts[i], [x2, y2] = pts[i + 1];
+          for (let k = 1; k <= STEPS; k++) { await agent.call(`touch do=move x=${Math.round(x1 + (x2 - x1) * k / STEPS)} y=${Math.round(y1 + (y2 - y1) * k / STEPS)}`); await nap((g.moveMs ?? 0) / (legs * STEPS)); }
+        }
+        await nap(g.stayMs ?? 0);
+        if (g.beforeUp) await g.beforeUp();
+      } finally { await agent.call(`touch do=up x=${pts.at(-1)[0]} y=${pts.at(-1)[1]}`); }
       return Date.now() - began;
+    }, () => gestureOverAdb(g)),
+    key: (name) => viaAgent(() => agent.call(`key name=${name}`), () => phone.shell(`input keyevent KEYCODE_${name === 'BACKSPACE' ? 'DEL' : name}`)),
+    launch: (pkg) => viaAgent(() => agent.call(`start pkg=${pkg}`), () => phone.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`)),
+    stop: (pkg) => viaAgent(() => agent.call(`stop pkg=${pkg}`), () => phone.shell(`am force-stop ${pkg}`)),
+    openLink: (url) => viaAgent(() => agent.call(`start url="${String(url).replace(/"/g, '%22')}"`), () => phone.shell(`am start -a android.intent.action.VIEW -d '${String(url).replace(/'/g, '%27')}'`)),
+    // Typing: the agent puts the words into the focused field as they are (any script, a password too, and it reads
+    // back what the field now holds); a field that takes no such thing (a web page's, a game's own) gets them through
+    // the input method, as before.
+    type: async (text, opts = {}) => {
+      if (phone.isReady) {
+        try {
+          let value = String(text ?? '');
+          if (!opts.clear) { const f = (await backend.read()).items.find((i) => i.focused && !i.password); if (f?.words) value = f.words + value; }
+          const r = await agent.json(`text b64=${Buffer.from(value, 'utf8').toString('base64')}`);
+          const verified = r.password ? null : String(r.now ?? '').replace(/\s+/g, '').includes(String(text ?? '').replace(/\s+/g, ''));
+          if (opts.submit && verified !== false) await backend.key('ENTER');
+          audit({ kind: 'typed', chars: [...String(text ?? '')].length, verified, submit: Boolean(opts.submit && verified !== false), via: 'agent' });
+          return { typed: [...String(text ?? '')].length, verified, ...(!r.password && r.now ? { field: String(r.now).slice(0, 200) } : {}), ...(opts.submit ? { submitted: verified !== false } : {}), ...(opts.clear && !text ? { cleared: true } : {}) };
+        } catch (err) { logger.debug?.(`phone agent text: ${err.message}; through the input method`); }
+      }
+      return typing.type(text, opts);
     },
-    key: (name) => mcli(['io', 'button', name]),
-    launch: (pkg) => mcli(['apps', 'launch', pkg]),
-    stop: (pkg) => mcli(['apps', 'terminate', pkg]),
-    openLink: (url) => mcli(['url', url]),
-    type: (text, opts) => typing.type(text, opts),
-    picture: async () => {
-      try { return { data: Buffer.from((await exec(cliPath(), ['screenshot', '--device', cliDevice(), '--format', 'jpeg', '--max-size', '1280', '--output', '-'], { env: env(), timeout: 30_000, encoding: 'buffer', maxBuffer: 32 * 1024 * 1024 })).stdout), mediaType: 'image/jpeg' }; } catch (err) { logger.debug?.(`mobilecli screenshot: ${err.message}`); }
-      return { data: await phone.screenshot(), mediaType: 'image/png' };
-    },
+    picture: () => viaAgent(async () => ({ data: await agent.call('screenshot display=0 size=1280 q=80', 20_000), mediaType: 'image/jpeg' }), async () => ({ data: await phone.screenshot(), mediaType: 'image/png' })),
     zoom: async (region) => { const z = zoomPng(await phone.screenshot(), region); if (z.error) throw new Error(z.error); return { data: z.png, mediaType: 'image/png', scale: z.scale }; },
   };
+  // The apps one can open, by package with the name a person sees (cached a minute).
+  let labelCache = { at: 0, map: {} };
+  async function labels() {
+    if (Date.now() - labelCache.at < 60_000) return labelCache.map;
+    const map = await viaAgent(async () => Object.fromEntries((await agent.json('apps')).map((a) => [a.pkg, a.label])), async () => Object.fromEntries((await phone.apps()).map((p) => [p, p])));
+    labelCache = { at: Date.now(), map };
+    return map;
+  }
+  // One touch from the press to the release, as plain motion events (adb `input motionevent`, one shell script so the
+  // finger is down throughout): down at the first point, straight to each next point in equal steps, up at the last.
+  // The times are lower bounds — each event costs the phone a moment — so what it took is measured and returned.
+  async function gestureOverAdb({ points, holdMs = 0, moveMs = 0, stayMs = 0, beforeUp }) {
+    const pts = points.map((p) => [Math.round(p.x), Math.round(p.y)]), STEPS = 6, legs = pts.length - 1;
+    const nap = (ms) => (ms > 0 ? `sleep ${(ms / 1000).toFixed(2)}; ` : '');
+    let script = `input motionevent DOWN ${pts[0][0]} ${pts[0][1]}; ${nap(holdMs)}`;
+    for (let i = 0; i < legs; i++) {
+      const [x1, y1] = pts[i], [x2, y2] = pts[i + 1];
+      for (let k = 1; k <= STEPS; k++) script += `input motionevent MOVE ${Math.round(x1 + (x2 - x1) * k / STEPS)} ${Math.round(y1 + (y2 - y1) * k / STEPS)}; ${nap(moveMs / (legs * STEPS))}`;
+    }
+    const [xe, ye] = pts.at(-1);
+    script += nap(stayMs);
+    const began = Date.now();
+    // The release is its own command, so the caller can look at the screen while the finger is still down; it is
+    // sent whatever happened before it — a finger left down would hold every touch after it.
+    try { await phone.adbExec(['shell', `${script}true`], { timeout: 30_000 + holdMs + moveMs + stayMs }); if (beforeUp) await beforeUp(); }
+    finally { await phone.adbExec(['shell', `input motionevent UP ${xe} ${ye}`]); }
+    return Date.now() - began;
+  }
   const tools = createPhoneTools({ backend, audit, secret: (app) => phone.accounts.secret(app) });
   phone.tools = tools;
   // What each call lands on, for whoever holds calls back before they run (src/lands.js).
@@ -1046,7 +1104,9 @@ export function apply(ctx, config = {}, deps = {}) {
     return () => {
       stopping = true;
       if (aliveTimer) { clearInterval(aliveTimer); aliveTimer = null; }
-      // The phone keeps running across dsh restarts, like the computer does.
+      // The phone keeps running across dsh restarts, like the computer does; the agent on it goes with us (the next
+      // start pushes and starts its own).
+      void agent.dispose();
     };
   }, 'dsh-dot/phone: emulator lifecycle');
 }

@@ -9,7 +9,7 @@
 // the action (by its words and where it was), so what is pressed is what was meant, and the line a valve reads
 // (lands) names the same element the press goes to. A failure answers with the screen as it is and one sentence.
 //
-// The phone itself is a backend (phone.js: mobilecli, which mobile-mcp ships, and adb); tests give a fake one:
+// The phone itself is a backend (phone.js: the agent on the phone, agent.js, else adb); tests give a fake one:
 //   ready() → '' | why not          read() → { items (typing.js shape), app: { pkg, name? } | null }
 //   size() → { width, height }      apps() → [{ pkg, name }]
 //   tap(x, y) · doubleTap(x, y) · longPress(x, y, ms) · swipe(x1, y1, x2, y2) · drag(x1, y1, x2, y2) · key(BACK | HOME |
@@ -126,6 +126,10 @@ export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => s
     size ??= (await Promise.resolve(backend.size?.()).catch(() => null)) ?? {}; // asked once; {} when it cannot be told
     let r;
     try { r = await backend.read(); } catch (err) { r = { items: null, app: null, error: String(err?.message ?? err) }; }
+    return take(r);
+  }
+  /** A reading of the screen ({ items, app } from the backend) as the screen now. */
+  async function take(r) {
     let app = r.app?.pkg ? { pkg: String(r.app.pkg), name: String(r.app.name ?? '') } : null;
     if (app && (!app.name || app.name === app.pkg)) app = { ...app, name: (await apps()).find((a) => a.pkg === app.pkg)?.name ?? app.pkg };
     latest = { app, items: r.items ?? [], view: r.items ? layout(r.items, size) : null, at: now() };
@@ -139,6 +143,17 @@ export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => s
    */
   async function settled() {
     const prior = sigOf(latest);
+    // A backend that can wait on the phone itself (the agent: until the screen has had no event for a moment) is
+    // asked to, once; and once more when what it gives is the screen from before the action.
+    if (backend.settle) {
+      size ??= (await Promise.resolve(backend.size?.()).catch(() => null)) ?? {};
+      let r = await backend.settle().catch(() => null);
+      if (r?.items) {
+        let s = await take(r);
+        if (prior !== null && sigOf(s) === prior && settle.againMs > 0) { await sleep(settle.againMs); r = await backend.settle().catch(() => null); if (r?.items) s = await take(r); }
+        return s;
+      }
+    }
     await sleep(settle.firstMs);
     let a = await read(), again = false;
     const end = now() + settle.maxMs;

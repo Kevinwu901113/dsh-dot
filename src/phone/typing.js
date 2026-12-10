@@ -19,8 +19,8 @@ export const chunks = (text, size = 3) => { const cp = [...String(text ?? '')], 
 // What is on the screen, as a list of things with words on them, and the fields to type in even while empty:
 // [{ words, x, y, w?, h?, focused, password, type?, selected?, checked?, disabled? }] (x, y: the centre, where to tap
 // it; w, h: how big it is, when the reader says; type: the class the reader names; the states only when they hold).
-// Two ways to get it, the same shape from both: mobilecli's `dump ui` (the reader mobile-mcp ships) and, where that is
-// not there, uiautomator's XML.
+// Two ways to get it, the same shape from both: the agent's `dump` (agent.js) and, where that is not up,
+// uiautomator's XML.
 const FIELD = /EditText|TextField|TextInput|AutoComplete/i;
 const states = (type, { selected, checked, enabled }) => ({ ...(type ? { type } : {}), ...(selected ? { selected: true } : {}), ...(checked ? { checked: true } : {}), ...(enabled ? {} : { disabled: true }) });
 const attr = (tag, name) => { const m = new RegExp(`\\b${name}="([^"]*)"`).exec(tag); return m ? m[1].replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#10;/g, '\n').replace(/&amp;/g, '&') : undefined; };
@@ -36,18 +36,27 @@ export function itemsFromXml(xml) {
   }
   return out;
 }
-/** From mobilecli's `dump ui` (`data.elements`, each with children). */
-export function itemsFromElements(elements) {
+/**
+ * From the phone agent's `dump` (src/phone/agent.js): the windows of a display, topmost first, each with a tree of
+ * nodes ({ cls, text, desc, bounds:[l,t,r,b], flags, children }; flags: F focused, p password, S selected, K checked,
+ * e enabled, v visible). The keyboard's window is left out (its keys are not on the screen she looks at); the app's
+ * and the system's (status bar, the pulled-down shade, a permission dialog) are kept.
+ */
+const IME_WINDOW = 2;
+export function itemsFromNodes(dump) {
   const out = [];
-  const walk = (e) => {
-    if (!e || typeof e !== 'object') return;
-    const words = String(e.text || e.value || e.label || e.name || '').replace(/\s+/g, ' ').trim();
-    const r = e.rect ?? {};
-    const focused = e.focused === true, type = String(e.type ?? '');
-    if (words || focused || FIELD.test(type)) out.push({ words, x: Math.round((Number(r.x) || 0) + (Number(r.width) || 0) / 2), y: Math.round((Number(r.y) || 0) + (Number(r.height) || 0) / 2), ...(Number(r.width) > 0 && Number(r.height) > 0 ? { w: Number(r.width), h: Number(r.height) } : {}), focused, password: /password|secure/i.test(type), ...states(type, { selected: e.selected === true, checked: e.checked === true, enabled: e.enabled !== false }) });
-    for (const c of Array.isArray(e.children) ? e.children : []) walk(c);
+  const walk = (n) => {
+    if (!n || typeof n !== 'object') return;
+    const f = String(n.flags ?? '');
+    if (f.includes('v')) {
+      const words = String(n.text || n.desc || '').replace(/\s+/g, ' ').trim();
+      const focused = f.includes('F'), type = String(n.cls ?? '');
+      const [l, t, r, b] = Array.isArray(n.bounds) ? n.bounds.map(Number) : [0, 0, 0, 0];
+      if (words || focused || FIELD.test(type)) out.push({ words, x: Math.round((l + r) / 2), y: Math.round((t + b) / 2), w: r - l, h: b - t, focused, password: f.includes('p'), ...states(type, { selected: f.includes('S'), checked: f.includes('K'), enabled: f.includes('e') }) });
+    }
+    for (const c of Array.isArray(n.children) ? n.children : []) walk(c);
   };
-  for (const e of Array.isArray(elements) ? elements : []) walk(e);
+  for (const w of Array.isArray(dump?.windows) ? dump.windows : []) if (w?.type !== IME_WINDOW) walk(w.root);
   return out;
 }
 /** The uiautomator way of reading the screen: written to a file on the phone and read back (`adb shell` has no terminal for /dev/tty). */

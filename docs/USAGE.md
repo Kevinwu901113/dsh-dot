@@ -9,7 +9,7 @@ README 讲她是谁、怎么装；这里是装好以后查的东西：组件、�
 | 组件 | 是什么 | 依赖 | 关掉 |
 |---|---|---|---|
 | **`dot`** ◎ | 她的会话（只有插件为她开的那一个）：进来的都排成一条消息，话只经 `send` 出去，人设卡是她的系统提示词，记忆是她自己写的文件，手是她会话的子代理，她和手的每次调用前一道阀门（不花钱），提醒和主动机会 · [文档](INTERFACES.md) | — | `DSH_DOT_CONTACT=off` |
-| **`phone`** 📱 | Android 模拟器，七个工具 `phone_*`（[mobile-mcp](https://github.com/mobile-next/mobile-mcp) 带的 mobilecli 和 adb）· [文档](phone.md) | 硬件虚拟化 | `DSH_DOT_PHONE=off` |
+| **`phone`** 📱 | Android 模拟器，七个工具 `phone_*`（手机端程序和 adb）· [文档](phone.md) | 硬件虚拟化 | `DSH_DOT_PHONE=off` |
 | **`computer`** 🖥️ | 自带 microVM，以宿主的 `bash` 和三个 `browser_*` 工具暴露：命令行、浏览器、桌面、实时画面、闸门、审计 · [文档](computer.md) | [microsandbox](https://github.com/zerocore-ai/microsandbox)（自带）或 Docker | `DSH_DOT_COMPUTER=off` |
 | **`qq`** 💬 | 她电脑里的 QQ（NapCat / SnowLuma，OneBot 11），和手机同号；表情包 · [文档](qq.md) | computer | `DSH_DOT_QQ=off` |
 | **`compat`** 🤝 | 和别的插件共处：每个会话归谁、看得见哪些工具、命令在哪跑；现在认 [qq-bridge](https://github.com/Derpyu520/qq-bridge) · [文档](qq-bridge.md) | — | `DSH_DOT_COMPAT=off` |

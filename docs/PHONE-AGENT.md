@@ -61,8 +61,6 @@
 | `settle idle_ms ms timeout_ms ms` | 等**这块屏**连续 `idle_ms` 没有界面事件，再读一次 | 同 `dump`，加 `waited` |
 | `displays` | 现有的屏 | `[{id, w, h, owned}]` |
 | `display_create name w h dpi` | 建一块副屏，代理持有它，代理退出它就消失，上面的应用回主屏 | `{id}` |
-| `tasks` | 所有任务在哪块屏 | `[{task, pkg, display, resumed}]` |
-| `move task display` | 把任务挪到某块屏（`am display move-stack`） | `ok` |
 | `stream fps q` | 专用连接：这块屏的 JPEG 帧，变化时推 | 连续的帧 |
 | `watch quiet_ms` | 专用连接：这块屏的内容变了、并安静了 `quiet_ms`，推一次「和上次相比多出来的文字行」 | 连续的 JSON：`{display, ts, added:[…]}` |
 | `quit` | | `bye` |
@@ -78,7 +76,7 @@
 
 | 后端方法 | 现在 | 换成 |
 |---|---|---|
-| `read` | mobilecli `dump ui` + `apps foreground` | `dump` + `top` |
+| `read` | mobilecli `dump ui` + `apps foreground` | `dump`（前台应用取最上面的应用窗口） |
 | `settle`（新） | 宿主轮询读屏 | `settle` |
 | `apps` | mobilecli `apps list` | `apps` |
 | `tap` `doubleTap` `longPress` `swipe` `drag` | mobilecli `io …` | 同名命令 |
@@ -101,7 +99,7 @@
 ## 8. 副屏常驻（同在 1.1.0）
 
 - 设置 `phone.resident`：要常驻副屏的应用包名列表，默认空。空就不建副屏，行为和 1.0 一样。
-- 手机就绪后，代理为常驻应用建一块副屏（720×1600），把它们开在上面，各开一个 `watch`。
+- 手机就绪后，代理为常驻应用建一块副屏（720×1600），把它们开在上面，各开一个 `watch`。任务在哪块屏、挪屏（`dumpsys activity`、`am start --display`、`am display move-stack`）由宿主走 adb 做，不经代理：这几样用不着 UiAutomation，代理不在时也做得了。
 - 手这一轮结束时（现在「回主屏」的那个点），把在主屏上的常驻应用挪回副屏，主屏回桌面。
 - `watch` 推来的增量，按应用合成一条消息送进她的对话，和手机通知同一种信封。合并多久、她正忙时怎么攒、要不要按会话静音：等 Astra 长跑的数，先定一个保守值（10 秒）并写进设置。
 

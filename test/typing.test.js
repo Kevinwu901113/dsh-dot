@@ -1,14 +1,16 @@
 // dsh-dot/phone typing: through the input method, a few characters at a time, read back.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createTyping, chunks, itemsFromXml, itemsFromElements, KEYBOARD } from '../src/phone/typing.js';
+import { createTyping, chunks, itemsFromXml, itemsFromNodes, KEYBOARD } from '../src/phone/typing.js';
 
 const dump = (text, { password = false } = {}) => `<?xml version='1.0'?><hierarchy><node index="0" text="百度一下" class="android.widget.Button" focused="false" password="false" /><node index="1" text="${text}" class="android.widget.EditText" focused="true" password="${password}" /></hierarchy>UI hierchary dumped to: /dev/tty`;
 
 test('typing: installs the keyboard once, sends the text in pieces through it, and says whether it arrived', async () => {
   assert.deepEqual(chunks('鲸鱼娘 贴吧😀x', 3), ['鲸鱼娘', ' 贴吧', '😀x']);
   assert.deepEqual(itemsFromXml(dump('a &amp; b')).find((i) => i.focused), { words: 'a & b', x: 0, y: 0, focused: true, password: false, type: 'android.widget.EditText' });
-  assert.deepEqual(itemsFromElements([{ type: 'View', children: [{ type: 'EditText', text: '鲸鱼娘', focused: true, rect: { x: 100, y: 300, width: 400, height: 100 }, children: [] }, { label: '百度一下', rect: { x: 800, y: 300, width: 200, height: 100 } }] }]), [{ words: '鲸鱼娘', x: 300, y: 350, w: 400, h: 100, focused: true, password: false, type: 'EditText' }, { words: '百度一下', x: 900, y: 350, w: 200, h: 100, focused: false, password: false }]);
+  const win = (type, ...nodes) => ({ type, root: { cls: 'android.widget.FrameLayout', flags: 'ev', bounds: [0, 0, 1080, 2400], children: nodes } });
+  assert.deepEqual(itemsFromNodes({ windows: [win(2, { cls: 'android.view.View', text: 'q', flags: 'ev', bounds: [0, 2000, 100, 2100] }), win(1, { cls: 'android.widget.EditText', text: '鲸鱼娘', flags: 'Fev', bounds: [100, 300, 500, 400], children: [] }, { cls: 'android.widget.Button', desc: '百度一下', flags: 'ev', bounds: [800, 300, 1000, 400] }, { cls: 'android.widget.TextView', text: '看不见', flags: 'e', bounds: [0, 0, 10, 10] })] }),
+    [{ words: '鲸鱼娘', x: 300, y: 350, w: 400, h: 100, focused: true, password: false, type: 'android.widget.EditText' }, { words: '百度一下', x: 900, y: 350, w: 200, h: 100, focused: false, password: false, type: 'android.widget.Button' }], 'the keyboard\'s window and what is not visible are left out');
   const cmds = []; let field = '', installed = 0, hasPkg = false, ime = 'com.google.android.inputmethod.latin/.LatinIME', works = true;
   const shell = async (cmd) => {
     cmds.push(cmd);
@@ -55,9 +57,9 @@ test('typing: clear first empties the field through the input method, then types
   assert.ok(cmds.indexOf('am broadcast -a ADB_CLEAR_TEXT') < cmds.findIndex((c) => c.startsWith('am broadcast -a ADB_INPUT_B64')), 'cleared before typing');
   assert.deepEqual(await typing.type('', { clear: true }), { typed: 0, verified: null, cleared: true });
   assert.equal(field, '');
-  // the elements reader keeps an empty field to type in, and the states that hold
-  assert.deepEqual(itemsFromElements([{ type: 'android.widget.EditText', rect: { x: 0, y: 0, width: 10, height: 10 } }, { type: 'android.widget.Switch', text: '开', checked: true, enabled: false, rect: { x: 0, y: 0, width: 10, height: 10 } }, { type: 'android.view.View', rect: { x: 0, y: 0, width: 10, height: 10 } }]),
-    [{ words: '', x: 5, y: 5, w: 10, h: 10, focused: false, password: false, type: 'android.widget.EditText' }, { words: '开', x: 5, y: 5, w: 10, h: 10, focused: false, password: false, type: 'android.widget.Switch', checked: true, disabled: true }]);
+  // the agent's reader keeps an empty field to type in, and the states that hold
+  assert.deepEqual(itemsFromNodes({ windows: [{ type: 1, root: { cls: 'android.widget.LinearLayout', flags: 'ev', bounds: [0, 0, 10, 10], children: [{ cls: 'android.widget.EditText', flags: 'evp', bounds: [0, 0, 10, 10] }, { cls: 'android.widget.Switch', text: '开', flags: 'vK', bounds: [0, 0, 10, 10] }] } }] }),
+    [{ words: '', x: 5, y: 5, w: 10, h: 10, focused: false, password: true, type: 'android.widget.EditText' }, { words: '开', x: 5, y: 5, w: 10, h: 10, focused: false, password: false, type: 'android.widget.Switch', checked: true, disabled: true }]);
 });
 
 test('typing: no focused field in the dump (a web page) — the text newly on the screen counts; its absence claims nothing', async () => {

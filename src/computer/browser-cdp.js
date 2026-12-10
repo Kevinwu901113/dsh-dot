@@ -1,8 +1,8 @@
 // dsh-dot/computer/browser-cdp: the backend of her browser's tools (browser.js) — the Chromium already running in her
 // VM, driven from here with playwright-core over its DevTools endpoint behind the gateway key. Nothing is installed in
 // the VM for it. The page is read as Playwright's accessibility snapshot for AI (`ariaSnapshotJSON({ mode: 'ai' })`,
-// the one Playwright MCP gives, with refs), and an element is reached by its ref (`aria-ref=…`). playwright-core comes
-// with @mobilenext/mobile-mcp already (mobilewright → playwright), the same version is named here.
+// the one Playwright MCP gives, with refs), and an element is reached by its ref (`aria-ref=…`). playwright-core is a
+// dependency of its own.
 //
 // Downloads go to her computer's Downloads folder (the browser saves them; Browser.downloadWillBegin/Progress say what
 // and when). A file to upload is a path in her computer: it is handed to the page's file field by the browser itself

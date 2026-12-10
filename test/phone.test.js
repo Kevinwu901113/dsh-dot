@@ -102,14 +102,10 @@ function harness({ installed = true, license = true, bootAfter = 1, running = fa
   let polls = 0;
   const run = async (file, args) => {
     execs.push([file.split('/').slice(-1)[0], ...args]);
-    // mobilecli (the binary mobile-mcp ships): the screen, the app in front, the apps; every action answers ok
-    if (/mobilecli/.test(file)) {
-      if (args[0] === 'dump') return { stdout: JSON.stringify({ status: 'ok', data: { elements: state.screen ?? [] } }) };
-      if (args[0] === 'apps' && args[1] === 'foreground') return { stdout: JSON.stringify({ status: 'ok', data: { packageName: 'com.tencent.mm', appName: '微信' } }) };
-      if (args[0] === 'apps' && args[1] === 'list') return { stdout: JSON.stringify({ status: 'ok', data: [{ packageName: 'com.tencent.mm', appName: '微信' }] }) };
-      if (args[0] === 'screenshot') return { stdout: Buffer.from('jpeg') };
-      return { stdout: '{"status":"ok"}' };
-    }
+    // without the agent: uiautomator's XML, the app in front, the apps
+    if (args.at(-1)?.startsWith?.('uiautomator dump')) return { stdout: state.xml ?? '' };
+    if (args.at(-1)?.startsWith?.('dumpsys activity activities')) return { stdout: '  topResumedActivity=ActivityRecord{1 u0 com.tencent.mm/.ui.LauncherUI t9}\n' };
+    if (args.at(-1) === 'pm list packages -3') return { stdout: 'package:com.tencent.mm\n' };
     if (args.includes('wm size')) return { stdout: 'Physical size: 1080x2400\n' };
     if (args[0] === 'devices') return { stdout: `List of devices attached\n${state.running || state.foreign ? 'emulator-5554\tdevice\n' : ''}` };
     if (args.includes('emu') && args.includes('avd') && args.includes('name')) { if (state.running && args.includes('emulator-5554')) return { stdout: 'dot\r\nOK\r\n' }; throw new Error('connection refused'); }
@@ -135,10 +131,21 @@ function harness({ installed = true, license = true, bootAfter = 1, running = fa
     }[n]),
   };
   const routes = [];
-  apply(ctx, { home, abi: 'arm64-v8a', acceptLicense: license, bootTimeoutMs: 2000, restartDelayMs: 10, aliveEveryMs: 20, mcp: true, ...config }, { spawn, run, fetch: async () => { throw new Error('no network in tests'); }, mcpClient: { name: 'fake-mcp' } });
+  // The agent on her phone (agent.js), as the backend sees it: every command recorded; up unless state.agentDown.
+  const agentCalls = [];
+  const answer = (cmd) => {
+    agentCalls.push(cmd);
+    if (state.agentDown) throw new Error('agent not up');
+    if (/^(dump|settle) /.test(cmd)) return JSON.stringify(state.dump ?? { windows: [] });
+    if (cmd === 'apps') return JSON.stringify([{ pkg: 'com.tencent.mm', label: '微信' }]);
+    if (cmd.startsWith('screenshot')) return 'jpeg';
+    return '{"ok":true}';
+  };
+  const createAgent = () => ({ get up() { return !state.agentDown; }, call: async (c) => Buffer.from(answer(c)), json: async (c) => JSON.parse(answer(c)), text: async (c) => answer(c), listen: async () => { throw new Error('no stream in tests'); }, close: async () => {}, dispose: async () => {} });
+  apply(ctx, { home, abi: 'arm64-v8a', acceptLicense: license, bootTimeoutMs: 2000, restartDelayMs: 10, aliveEveryMs: 20, mcp: true, ...config }, { spawn, run, createAgent, fetch: async () => { throw new Error('no network in tests'); }, mcpClient: { name: 'fake-mcp' } });
   const gate = async (name, input, session) => { const exec = { name, input, agent: session ? { session: { id: session } } : undefined }; const run = (i) => (i < gates.length ? gates[i](exec, () => run(i + 1)) : { kind: 'allow', via: 'next' }); return run(0); };
   const turnEnd = (id) => events.forEach((fn) => fn({ id }, { type: 'turn/end' }));
-  return { ctx, turnEnd, home, state, spawned, execs, effects, gate, sections, plugins, logcats, tools, cmd: () => cmd, child: () => child, stop: () => effects.forEach((d) => typeof d === 'function' && d()) };
+  return { ctx, turnEnd, home, state, spawned, execs, agentCalls, effects, gate, sections, plugins, logcats, tools, cmd: () => cmd, child: () => child, stop: () => effects.forEach((d) => typeof d === 'function' && d()) };
 }
 const until = async (pred, ms = 1500) => { const end = Date.now() + ms; while (Date.now() < end) { if (pred()) return true; await new Promise((r) => setTimeout(r, 10)); } return pred(); };
 
@@ -583,20 +590,30 @@ test('zoomPng: crops screen px (clamped), enlarges ≤ 3× (bilinear), encodes a
   assert.equal(blankPng(encodePng({ width: 3, height: 2, bpp: 3, pixels: Buffer.alloc(18, 255) })), true);
 });
 
-test('phone tools through mobilecli and adb: the screen read by `dump ui` and the app in front, a tap by number at the element\'s centre on her device, a picture through the attachment store; each call says what it lands on', async () => {
+test('phone tools through the agent on her phone: the screen read from its dump of the main display, a tap by number at the element\'s centre, the wait for a quiet screen done there; over adb the same answers while it is down; a picture through the attachment store; each call says what it lands on', async () => {
   const { lands } = await import('../src/lands.js');
   const h = harness();
   assert.ok(await until(() => h.ctx.dshPhone.isReady), 'ready');
-  h.state.screen = [{ type: 'FrameLayout', rect: { x: 0, y: 0, width: 1080, height: 2400 }, children: [{ type: 'android.widget.Button', text: '发送', rect: { x: 900, y: 2200, width: 160, height: 100 } }, { type: 'android.widget.EditText', text: '', focused: true, rect: { x: 100, y: 2190, width: 700, height: 120 } }] }];
+  h.state.dump = { display: 0, windows: [
+    { type: 2, pkg: 'com.google.android.inputmethod.latin', root: { cls: 'android.widget.FrameLayout', flags: 'ev', bounds: [0, 1600, 1080, 2400], children: [{ cls: 'android.widget.Button', desc: 'q', flags: 'ev', bounds: [0, 1600, 100, 1700] }] } },
+    { type: 1, pkg: 'com.tencent.mm', root: { cls: 'android.widget.FrameLayout', flags: 'ev', bounds: [0, 0, 1080, 2400], children: [{ cls: 'android.widget.Button', text: '发送', flags: 'ev', bounds: [900, 2200, 1060, 2300] }, { cls: 'android.widget.EditText', text: '', flags: 'Fev', bounds: [100, 2190, 800, 2310] }] } }] };
   const tool = (n) => h.tools.find((t) => t.name === n);
   const text = async (n, args) => tool(n).output.render({}, await tool(n).execute(args)).map((c) => c.text ?? c.type).join('\n');
-  assert.equal(await text('phone_look', {}), '微信（com.tencent.mm）\n[1] 输入框「」(450,2250) ←光标\n[2] 按钮「发送」(980,2250)');
-  assert.ok(h.execs.some((e) => e[0].includes('mobilecli') && e.join(' ').endsWith('dump ui --device dot')), 'mobilecli names her phone by its AVD');
+  const LOOK = '微信（com.tencent.mm）\n[1] 输入框「」(450,2250) ←光标\n[2] 按钮「发送」(980,2250)';
+  assert.equal(await text('phone_look', {}), LOOK, 'the keyboard\'s keys are not on her screen');
   assert.equal(await lands('phone_tap', { target: 2 }), '在 微信（com.tencent.mm） 里点 [2] 按钮「发送」(980,2250)');
+  h.agentCalls.length = 0;
   assert.match(await text('phone_tap', { target: 2 }), /^微信（com\.tencent\.mm） 点了 \[2\] 按钮「发送」\(980,2250\)\n屏幕上读得出的字和上次一样/);
-  assert.ok(h.execs.some((e) => e.join(' ').endsWith('io tap 980,2250 --device dot')));
+  assert.deepEqual(h.agentCalls.slice(0, 2), ['tap x=980 y=2250', 'settle display=0 idle_ms=250 timeout_ms=1500'], 'pressed, then waited for on the phone');
   await tool('phone_key').execute({ key: 'back' });
-  assert.ok(h.execs.some((e) => e.join(' ').endsWith('io button BACK --device dot')));
+  assert.ok(h.agentCalls.includes('key name=BACK'));
+  // the agent down: the same tools over adb (uiautomator, input), the same answers
+  h.state.agentDown = true;
+  h.state.xml = '<hierarchy><node text="发送" class="android.widget.Button" bounds="[900,2200][1060,2300]" /><node text="" class="android.widget.EditText" focused="true" bounds="[100,2190][800,2310]" /></hierarchy>';
+  assert.match(await text('phone_look', {}), /^微信（com\.tencent\.mm）\n屏幕上读得出的字和上次一样.*\n\[1\] 输入框「」\(450,2250\) ←光标\n\[2\] 按钮「发送」\(980,2250\)$/, 'read the same through uiautomator');
+  await tool('phone_tap').execute({ target: 2 });
+  assert.ok(h.execs.some((e) => e.at(-1) === 'input tap 980 2250'), 'tapped through adb');
+  h.state.agentDown = false;
   // a picture: through the attachment store, or said that it cannot go; kept as a file where pictures are kept, or said that it was not
   assert.match(await text('phone_look', { image: true }), /整屏的截图在下面。\n（图传不过去：没有附件仓库）\n截图没存成文件：没有她的电脑可存$/);
   // her computer keeps it (computer/vm.js; a backend whose exec runs here, into a folder of this test): the file is there

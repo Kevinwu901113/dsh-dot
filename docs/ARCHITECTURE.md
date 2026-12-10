@@ -16,7 +16,7 @@ dot 是一个角色：她是一条 dsh 会话，人设卡是她的系统提示�
 
 ## 设备
 
-- **手机**（`src/phone/`，`docs/phone.md`）：插件下载、建 AVD、开机、接管的 Android 模拟器，七个工具 `phone_*`（`src/phone/tools.js`，底下是 mobile-mcp 带的 mobilecli 和 adb）。
+- **手机**（`src/phone/`，`docs/phone.md`）：插件下载、建 AVD、开机、接管的 Android 模拟器，七个工具 `phone_*`（`src/phone/tools.js`，底下是手机端程序 `src/phone/agent.js`（[PHONE-AGENT.md](PHONE-AGENT.md)），不在时 adb）。
 - **电脑**（`src/computer/`，`docs/computer.md`，可选）：microsandbox 微型虚拟机（Intel Mac 用 Docker），网关带密钥，实时桌面挂在 dsh 自己的 web server 上；宿主的 `bash` 改道进虚拟机；浏览器三个工具 `browser_*`。
 - **QQ**（`src/qq/`，`docs/qq.md`）：电脑里的 NapCat 或 SnowLuma（OneBot 11），和手机同号；`qq.owner` 是他。消息进她的会话，她的 `send` 经它发出。需要电脑。
 - **和 qq-bridge 共处**（`src/compat/qq-bridge.js`，`docs/qq-bridge.md`）：每个会话归谁（`dot` / `hand` / `qqb-sandbox` / `qqb-owner` / `other`），按归属藏工具；手只拿在 `src/lands.js` 登记过的工具。

@@ -46,6 +46,8 @@
   "files": [
     "src",
     "lib",
+    "vendor/dsh-dot-phone.jar",
+    "vendor/dsh-dot-phone.json",
     "scripts/prompts.mjs",
     "dsh-dot-build.json",
     "cordis.patch.yml",
@@ -96,7 +98,6 @@
   },
   "dependencies": {
     "microsandbox": "0.7.8",
-    "@mobilenext/mobile-mcp": "1.0.21",
     "playwright-core": "1.63.0",
     "ws": "^8.18.0"
   }

@@ -13,7 +13,7 @@
 // whole dsh window died at 2 GB.)
 //
 // Where frames come from is this module's own business, behind that one request:
-//   - the phone's screen stream (mobilecli `screencapture --format mjpeg`, JPEG frames as the screen
+//   - the phone's screen stream (the agent on the phone, agent.js: JPEG frames as the screen
 //     changes) when the phone gives one — smooth;
 //   - else whole-screen PNG screencaps over adb, paced by how long a capture takes.
 // Either source runs only while somebody is asking for frames, and only pictures are published.

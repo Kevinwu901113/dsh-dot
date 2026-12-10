@@ -1,13 +1,13 @@
 # dsh-dot/phone · 她的手机
 
-An Android phone the plugin installs and runs for the character, given to the model as seven tools (`phone_look`, `phone_tap`, `phone_type`, `phone_swipe`, `phone_key`, `phone_open`, `phone_wait`). No Android Studio, no Java: the plugin fetches three archives from Google's repository, writes the AVD itself, boots the emulator, and drives it with mobilecli (the binary [mobile-mcp](https://github.com/mobile-next/mobile-mcp) ships) and adb.
+An Android phone the plugin installs and runs for the character, given to the model as seven tools (`phone_look`, `phone_tap`, `phone_type`, `phone_swipe`, `phone_key`, `phone_open`, `phone_wait`). No Android Studio, no Java: the plugin fetches three archives from Google's repository, writes the AVD itself, boots the emulator, and drives it through an agent of its own on the phone (from [Handsets](https://github.com/elliotgao2/handsets), MIT; see [PHONE-AGENT.md](PHONE-AGENT.md)) and adb.
 
 ## 它做什么
 
 1. **安装**（第一次）：接受 [Android SDK 许可](https://developer.android.com/studio/terms)后（`/phone accept`，或配置 `acceptLicense: true`，或 `~/.dsh/dsh-phone.json` 里 `{"acceptLicense": true}`），从 `dl.google.com/android/repository` 读索引，下载 stable 通道的 emulator、platform-tools 和 `system-images;android-<api>;google_apis;<abi>`（约 1.7 GB），解压到 `~/.dsh/phone/`（`home`，可以换盘，见「装到别的盘」）。`google_apis` 镜像没有 Play 商店——检测面最小，App 用 APK 装。
 2. **AVD**：`~/.dsh/phone/avd/dot.avd/config.ini` 由插件写（Pixel 6 尺寸、1080×2400、3 GB 内存、数据分区默认 16 GB、不带 Play）。数据分区大小在手机建好之前选：`/phone accept <GB>` 或 `/phone size <GB>`（8–256）；建好后模拟器不会扩大已有分区，`/phone size` 只显示当前大小。想改尺寸或内存，改配置后删掉这个目录重建（手机里的数据会没）。
 3. **开机**：`emulator -avd dot -port <端口> -no-boot-anim -gpu auto`，等 `sys.boot_completed`，然后常亮屏幕、关动画、解锁。上一次 dsh 留下的还在跑的模拟器会被直接接管，不会开两个——但只接管控制台报告 AVD 名是 `dot` 的那台（`adb emu avd name`）：MuMu、雷电、BlueStacks 等也会以 `emulator-5554` 出现在 adb 里，占着端口不等于是她的手机。端口从 `port`（5554）起找第一个 adb 没列出的（到 5584 为止）。模拟器自己退出会在 `restartDelayMs` 后重开。手机在 dsh 退出后继续运行。
-4. **工具**（`src/phone/tools.js`）：七个，前缀 `phone_`，没有设备参数，坐标只有一种（屏幕像素，元素中心）。`phone_look` 看屏幕（可带整屏截图 `image`，或 `zoom` 放大一块；图同时存成她电脑里的文件，结果里说路径）；`phone_tap` 点（`target` 填屏幕里的号、上面的字或 `[x,y]`；`hold` 长按、`twice` 连点）；`phone_type` 打字（`into` 先点哪个框，默认先清空，`append` 接着打，`enter` 打完回车）；`phone_swipe` 翻（`direction` 按内容走：看下面写 down；`distance` short/half/long；`until` 翻到出现某几个字为止；`on` + `to` 拖动）；`phone_key`（back/home/enter/delete/recent）；`phone_open`（`app` 名字或包名，名字找不到时列出装着的 App；`link` 网址或 App 链接；`fresh` 先关再开）；`phone_wait`（`appear` / `gone` / `seconds`）。每个动作回同一个样子：第一行前台 App 和这一步做了什么，读得出的字和上次一样时照实说只是字一样（图片、网页里的字读不出来，可能动了），下面一行一个元素 `[号] 类型「字」(x,y)`，最多 60 行，没列出来的合成一行。号和字在动手前对着新读的屏幕再找一次（按字和位置）；找不到、有几个一样的，就不做，带着现在的屏幕说一句。动作之后等屏幕两次读出来一样（最多 2 秒）再读。工具说明和返回的句子都在 `src/prompts/phone.*`。读屏用 mobilecli `dump ui`（不行时 uiautomator），点、滑、按键、开 App 用 mobilecli，打字用输入法（首次使用自动装 ADB Keyboard），截图用 adb `screencap`。mobile-mcp 自己的 MCP 服务器不再挂。
+4. **工具**（`src/phone/tools.js`）：七个，前缀 `phone_`，没有设备参数，坐标只有一种（屏幕像素，元素中心）。`phone_look` 看屏幕（可带整屏截图 `image`，或 `zoom` 放大一块；图同时存成她电脑里的文件，结果里说路径）；`phone_tap` 点（`target` 填屏幕里的号、上面的字或 `[x,y]`；`hold` 长按、`twice` 连点）；`phone_type` 打字（`into` 先点哪个框，默认先清空，`append` 接着打，`enter` 打完回车）；`phone_swipe` 翻（`direction` 按内容走：看下面写 down；`distance` short/half/long；`until` 翻到出现某几个字为止；`on` + `to` 拖动）；`phone_key`（back/home/enter/delete/recent）；`phone_open`（`app` 名字或包名，名字找不到时列出装着的 App；`link` 网址或 App 链接；`fresh` 先关再开）；`phone_wait`（`appear` / `gone` / `seconds`）。每个动作回同一个样子：第一行前台 App 和这一步做了什么，读得出的字和上次一样时照实说只是字一样（图片、网页里的字读不出来，可能动了），下面一行一个元素 `[号] 类型「字」(x,y)`，最多 60 行，没列出来的合成一行。号和字在动手前对着新读的屏幕再找一次（按字和位置）；找不到、有几个一样的，就不做，带着现在的屏幕说一句。动作之后等屏幕静下来再读：有手机端程序时在手机上等主屏 250 ms 没有界面事件（一次往返，最多 1.5 秒）；没有时读到两次一样（最多 1.2 秒）。工具说明和返回的句子都在 `src/prompts/phone.*`。读屏、点、滑、按键、开 App、打字（直接写进输入框，再读回）、截图都走手机端程序（`src/phone/agent.js`，jar 在 `vendor/`，首次用时推到手机）；它没起来时同样的事走 adb：uiautomator、`input`、输入法（首次使用自动装 ADB Keyboard）、`screencap`。
 5. **提示**：怎么用手机只在工具里讲，不进她和手的系统提示；手机也不往任何会话的系统提示里加段落。
 6. **落在哪**：每个工具向 `src/lands.js` 登记一个函数，说这一次调用会落在哪（前台 App、号或字解析到的元素、要开的 App 或链接），一行字。阀门（`src/trunk/gate.js`）只拿工具名、输入和这一行去比钱的名单。
 7. **通知**：插件盯着系统的事件日志（`adb logcat -b events notification_enqueue`），每有 App 发通知就立刻读一次通知栏（`dumpsys notification`），另外每 `notifyPollMs` 兜底轮询一次。新出现的通知（启动时已经在栏里的不算；系统包不算；`notifyApps` 可以只挑几个 App）记进审计，最近 20 条 `/phone notifications` 看；可以按 App 静音——`/phone notify mute <包名>` / `wake <包名>`（持久化在 `dsh-phone.json`），`/phone notify` 看每个 App 发过多少条和当前策略。放行的每条新通知（或更新）还交给 `dshPhone.onNotification(fn)` 的监听者（`{ pkg, title, text, postedAt }`）：主干把几秒内的合成一条通知消息送进她的会话（见 [INTERFACES.md](INTERFACES.md)），不想让某个 App 的进来就 `notify mute` 它。
@@ -29,7 +29,7 @@ An Android phone the plugin installs and runs for the character, given to the mo
 | `window` / `DSH_DOT_PHONE_WINDOW=on` | `false` | 另外弹出模拟器自己的窗口（默认不弹，画面在 dsh 里看） |
 | `power` | `true` | 电源开关：`false` = 关机，重启 dsh 也保持关着；用 dot 页面顶部的开关或 `/phone on`、`/phone off` 改 |
 | `liveView` | `true` | 在 dsh 的 web server 上挂实时画面页（`/dsh-dot/phone/`）；`false` 关闭 |
-| `liveStream` | `true` | 实时画面优先用手机自己的屏幕流（mobilecli `screencapture`，只在有人看的时候开）；`false` 只用 adb 截图 |
+| `liveStream` | `true` | 实时画面优先用手机端程序的屏幕流（JPEG，只在有人看的时候开）；`false` 只用 adb 截图 |
 | `publicUrl` | 无 | 这个 dsh 对外的地址（你自己的暴露方式）；实时画面链接 = `<publicUrl>/dsh-dot/phone/`，写进审批提醒 |
 | `gpu` | 空（Windows 用 `swiftshader_indirect`，其他系统 `auto`） | 模拟器 `-gpu`（`auto` / `host` / `software` 等）。`auto` 在 API 35 上可能被强制成 CPU 软件渲染：`~/.dsh/phone/emulator.log` 里有 `forcing software rendering for GLES`。软件渲染下每次截屏都是宿主 CPU 重新合成整屏，持续高频截屏会让虚拟机卡过 15 秒、被模拟器的卡死检测杀掉（日志 `detected a hanging thread 'QEMU2 main loop'`）。Mac 上可改 `"host"` 用显卡，改后重启手机，确认日志里不再有 `forcing software rendering` |
 | `keepAppsAlive` / `keepAliveEveryMinutes` | `true` / `10` | 关掉 doze、standby、cached-apps freezer，给所有第三方 App（含她以后装的）后台运行许可，否则 QQ 退后台几分钟就被冻结、收不到消息（真机实测：发出到弹通知差 3.5 分钟） |
@@ -86,7 +86,6 @@ An Android phone the plugin installs and runs for the character, given to the mo
 - 第一次下载约 2 GB，取决于到 `dl.google.com` 的速度。
 - 没有 Play 商店和 Google 服务；需要 GMS 的 App 不能用。
 - 模拟器检测：部分 App 会限制功能或拒绝登录。退路是一台真安卓机接 adb——`ANDROID_SERIAL` 换成真机序列号即可，组件其余不变（待做：`serial` 配置项）。
-- mobile-mcp 的工具每次调用都要带 `device`，模型偶尔会忘；提示段里给了设备号。
 - 多台手机未做。
 - 数据分区建好后不能扩大（改 `config.ini` 的 `disk.dataPartition.size` 不生效，实测）；满了只能清 App 数据、卸 App，或清空重建。
 

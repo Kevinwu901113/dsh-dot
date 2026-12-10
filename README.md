@@ -215,12 +215,12 @@ flowchart LR
 - **她是主体**：先有人设和记忆，再有设备。能干活是附带的。
 - **能由代码判断的，不交给模型**：碰不碰钱、发没发出去，都是代码看、代码说。
 - **工具说真话**：每次调用的结果照实说发生了什么，原因由她自己找。
-- **最好的代码是不写代码**：手机用 Google 官方模拟器 + mobile-mcp，电脑用 microsandbox，手用 dsh 自带的子代理，定时用 dsh 自带的。
+- **最好的代码是不写代码**：手机用 Google 官方模拟器 + Handsets 改的手机端程序，电脑用 microsandbox，手用 dsh 自带的子代理，定时用 dsh 自带的。
 - **可审计**：每一次工具调用都有记录。
 
 ## 🙏 致谢
 
-[HDS-Interlude](https://github.com/REcklessNOLOve117/HDS-Interlude) · [mobile-mcp](https://github.com/mobile-next/mobile-mcp) · [microsandbox](https://github.com/zerocore-ai/microsandbox) · [NapCatQQ](https://github.com/NapNeko/NapCatQQ) · [SnowLuma](https://github.com/SnowLuma/SnowLuma) · [dsh-im](https://github.com/xmanrui/dsh-im) · [Moltbook](https://www.moltbook.com/heartbeat.md) · [chat-memory-benchmark](https://github.com/Ornn8/chat-memory-benchmark)
+[HDS-Interlude](https://github.com/REcklessNOLOve117/HDS-Interlude) · [Handsets](https://github.com/elliotgao2/handsets) · [microsandbox](https://github.com/zerocore-ai/microsandbox) · [NapCatQQ](https://github.com/NapNeko/NapCatQQ) · [SnowLuma](https://github.com/SnowLuma/SnowLuma) · [dsh-im](https://github.com/xmanrui/dsh-im) · [Moltbook](https://www.moltbook.com/heartbeat.md) · [chat-memory-benchmark](https://github.com/Ornn8/chat-memory-benchmark)
 
 ## 📄 许可证
 

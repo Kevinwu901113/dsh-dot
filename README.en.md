@@ -196,12 +196,12 @@ Interfaces and details in [docs/INTERFACES.md](docs/INTERFACES.md) (Chinese); us
 - **She is the subject.** Persona and memory come first; devices come after. Getting things done is a by-product.
 - **What code can decide, the model doesn't.** Whether a call touches money, whether a message went out: code looks and says.
 - **Tools tell the truth.** Every call's result says what happened, so she can find causes herself.
-- **The best code is no code.** Google's emulator + mobile-mcp for the phone, microsandbox for the computer, dsh's own subagents for her hands and its own scheduler for reminders.
+- **The best code is no code.** Google's emulator + an agent adapted from Handsets for the phone, microsandbox for the computer, dsh's own subagents for her hands and its own scheduler for reminders.
 - **Auditable.** Every tool call is on record.
 
 ## 🙏 Acknowledgements
 
-[HDS-Interlude](https://github.com/REcklessNOLOve117/HDS-Interlude) · [mobile-mcp](https://github.com/mobile-next/mobile-mcp) · [microsandbox](https://github.com/zerocore-ai/microsandbox) · [NapCatQQ](https://github.com/NapNeko/NapCatQQ) · [SnowLuma](https://github.com/SnowLuma/SnowLuma) · [dsh-im](https://github.com/xmanrui/dsh-im) · [Moltbook](https://www.moltbook.com/heartbeat.md) · [chat-memory-benchmark](https://github.com/Ornn8/chat-memory-benchmark)
+[HDS-Interlude](https://github.com/REcklessNOLOve117/HDS-Interlude) · [Handsets](https://github.com/elliotgao2/handsets) · [microsandbox](https://github.com/zerocore-ai/microsandbox) · [NapCatQQ](https://github.com/NapNeko/NapCatQQ) · [SnowLuma](https://github.com/SnowLuma/SnowLuma) · [dsh-im](https://github.com/xmanrui/dsh-im) · [Moltbook](https://www.moltbook.com/heartbeat.md) · [chat-memory-benchmark](https://github.com/Ornn8/chat-memory-benchmark)
 
 ## 📄 License
 
