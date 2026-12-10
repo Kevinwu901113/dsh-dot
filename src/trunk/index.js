@@ -280,7 +280,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const heardQq = (m) => { const text = String(m?.text ?? '').trim(); if (text) { viaQq.push({ text, at: now() }); if (viaQq.length > 40) viaQq.shift(); } return channel.heard(m); };
   ctx.inject(['dshQq'], (c) => c.effect(() => c.dshQq.onMessage?.(heardQq) ?? (() => {}), 'dsh-dot/trunk: qq messages'));
   ctx.effect(() => () => channel.stop(), 'dsh-dot/trunk: batches waiting');
-  // What her phone shows her (the phone says which apps count): the notifications of a few seconds as one message.
+  // What her phone shows her (the phone says which apps count): the notifications of a second or two as one message.
   const notices = []; let noticeTimer = null;
   const flushNotices = () => {
     noticeTimer = null;
@@ -292,7 +292,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   };
   ctx.inject(['dshPhone'], (c) => c.effect(() => c.dshPhone.onNotification?.((n) => {
     notices.push({ pkg: String(n.pkg ?? ''), title: head(String(n.title ?? ''), 80), text: head(String(n.text ?? ''), 300) });
-    if (!noticeTimer) { noticeTimer = setTimeout(flushNotices, deps.noticeMs ?? 5000); noticeTimer.unref?.(); }
+    if (!noticeTimer) { noticeTimer = setTimeout(flushNotices, deps.noticeMs ?? 1500); noticeTimer.unref?.(); }
   }) ?? (() => {}), 'dsh-dot/trunk: phone notifications'));
   ctx.effect(() => () => { clearTimeout(noticeTimer); }, 'dsh-dot/trunk: notifications waiting');
   const busyHands = () => [...hands].filter((id) => ctx.get('agents')?.get?.(id)?.status === 'running').length;
