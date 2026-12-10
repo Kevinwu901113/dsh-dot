@@ -9,7 +9,7 @@ She remembers you, and has her own QQ, phone and computer.
 
 [![npm](https://img.shields.io/npm/v/dsh-dot-life?style=flat-square&color=4f46e5&label=npm)](https://www.npmjs.com/package/dsh-dot-life)
 [![license](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
-[![dsh](https://img.shields.io/badge/dsh-%E2%89%A5%200.2.1-111827?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
+[![dsh](https://img.shields.io/badge/dsh-%E2%89%A5%200.2.2-111827?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![node](https://img.shields.io/badge/node-%E2%89%A5%2022-339933?style=flat-square&logo=node.js&logoColor=white)](package.json)
 [![stars](https://img.shields.io/github/stars/Kevinwu901113/dsh-dot?style=flat-square&color=f59e0b)](https://github.com/Kevinwu901113/dsh-dot/stargazers)
 
@@ -59,7 +59,9 @@ The phone and the computer each have a power switch (`/phone off`, `/computer of
 
 ### Install
 
-Needs dsh ≥ 0.2.1 and hardware virtualization (Apple silicon / Intel Mac; KVM on Linux; WHPX on Windows).
+Needs dsh ≥ 0.2.2 (1.0 was verified on 0.2.2-rc.5) and hardware virtualization (Apple silicon / Intel Mac; KVM on Linux; WHPX on Windows).
+
+Upgrading from 0.26, or staying on it: see "从旧版本升级" in [docs/USAGE.md](docs/USAGE.md#从旧版本升级).
 
 **From [DSH Market](https://dsh.market/) (recommended):** once the market is installed, search `dsh-dot` under Settings → Plugin market.
 
