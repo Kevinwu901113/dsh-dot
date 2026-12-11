@@ -53,7 +53,7 @@ export function createResident({ pkgs, shell, agent, notice, audit = () => {}, l
   async function ensureWatch() {
     if (watching) return;
     const mine = display;
-    watching = await agent.listen(`watch display=${mine} quiet_ms=1500`, heard, () => { if (display === mine) watching = null; });
+    watching = await agent.listen(`watch display=${mine} quiet_ms=1500`, heard, () => { if (display === mine) watching = null; }, { quietMs: 150_000 });
   }
   const resolve = async (pkg) => String(await shell(`cmd package resolve-activity --brief -c android.intent.category.LAUNCHER ${pkg}`)).trim().split('\n').pop().trim();
 

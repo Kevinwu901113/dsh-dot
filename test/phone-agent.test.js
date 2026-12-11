@@ -32,7 +32,7 @@ function phone({ have = '' } = {}) {
     connect: () => {
       const s = new EventEmitter(), read = frameReader();
       s.write = (b) => { for (const f of read(b)) { const cmd = String(f); p.cmds.push(cmd); setImmediate(() => { if (!p.alive) { s.emit('close'); return; } s.emit('data', frame(cmd === 'ping' ? 'pong dsh-dot-phone src1' : cmd === 'bad' ? 'ERR:unknown command bad' : `{"echo":"${cmd}"}`)); }); } };
-      s.destroy = () => {}; s.off = s.removeListener;
+      s.destroy = () => { if (!s.gone) { s.gone = true; s.emit('close'); } }; s.off = s.removeListener;
       setImmediate(() => (p.alive ? s.emit('connect') : s.emit('error', new Error('ECONNREFUSED'))));
       return s;
     },
@@ -82,4 +82,12 @@ test('phone agent: when it dies the call fails (the caller goes over adb), it is
   assert.ok(p.agent.up);
   await p.agent.dispose();
   await assert.rejects(p.agent.call('ping'), /stopped/);
+});
+
+test('phone agent: a watch that has sent nothing, not even its empty frames, for quietMs is closed (to be made again)', async () => {
+  const p = phone();
+  let closed = false;
+  await p.agent.listen('watch display=2', () => {}, () => { closed = true; }, { quietMs: 30 });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.ok(closed);
 });

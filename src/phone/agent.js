@@ -138,13 +138,18 @@ export function createAgent({ adb, spawn, connect = (port) => createConnection({
   }
 
   /** A connection of its own that the agent sends frames on (`stream …`, `watch …`): onFrame(Buffer) for each. */
-  async function listen(cmd, onFrame, onClose = () => {}) {
+  /** A connection that only listens. `quietMs`: it is closed when nothing (not even the empty frames a watch sends
+   * at least every minute) came for that long — an agent that answers commands but whose watch stopped. */
+  async function listen(cmd, onFrame, onClose = () => {}, { quietMs = 0 } = {}) {
     await ready();
     const s = await dial();
     extra.add(s);
     const read = frameReader();
-    s.on('data', (chunk) => { for (const f of read(chunk)) { if (isErr(f)) logger.warn?.(`phone agent ${cmd.split(' ')[0]}: ${f.toString().slice(4)}`); else if (f.length) onFrame(f); } });
-    s.once('close', () => { extra.delete(s); onClose(); });
+    let quiet = null;
+    const heard = () => { if (!quietMs) return; clearTimeout(quiet); quiet = setTimeout(() => { logger.warn?.(`phone agent ${cmd.split(' ')[0]}: nothing for ${quietMs / 1000} s, reconnecting`); s.destroy(); }, quietMs); quiet.unref?.(); };
+    heard();
+    s.on('data', (chunk) => { heard(); for (const f of read(chunk)) { if (isErr(f)) logger.warn?.(`phone agent ${cmd.split(' ')[0]}: ${f.toString().slice(4)}`); else if (f.length) onFrame(f); } });
+    s.once('close', () => { clearTimeout(quiet); extra.delete(s); onClose(); });
     s.on('error', () => {});
     s.write(frame(cmd));
     return () => { try { s.destroy(); } catch { /* gone */ } };
