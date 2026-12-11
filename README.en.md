@@ -59,7 +59,7 @@ The phone and the computer each have a power switch (`/phone off`, `/computer of
 
 ### Install
 
-Needs dsh ≥ 0.2.2 (1.0 was verified on 0.2.2-rc.5) and hardware virtualization (Apple silicon / Intel Mac; KVM on Linux; WHPX on Windows).
+Needs dsh ≥ 0.2.2 (1.1 was verified on 0.2.2-rc.5) and hardware virtualization (Apple silicon / Intel Mac; KVM on Linux; WHPX on Windows).
 
 Upgrading from 0.26, or staying on it: see "从旧版本升级" in [docs/USAGE.md](docs/USAGE.md#从旧版本升级).
 

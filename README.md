@@ -78,9 +78,9 @@ QQ 跑在她的电脑里，和手机上是同一个号。同一处连着来的�
 
 ### 安装
 
-需要 dsh ≥ 0.2.2（1.0 是在 0.2.2-rc.5 上验证的），以及硬件虚拟化（Apple silicon / Intel Mac；Linux 需 KVM；Windows 需 WHPX）。
+需要 dsh ≥ 0.2.2（1.1 是在 0.2.2-rc.5 上验证的），以及硬件虚拟化（Apple silicon / Intel Mac；Linux 需 KVM；Windows 需 WHPX）。
 
-从 0.26 升到 1.0 要注意什么、想留在旧版怎么装，见[用法手册](docs/USAGE.md#从旧版本升级)的「从旧版本升级」。
+从 0.26 升到 1.1 要注意什么、想留在旧版怎么装，见[用法手册](docs/USAGE.md#从旧版本升级)的「从旧版本升级」。
 
 **从 [DSH Market](https://dsh.market/) 装（推荐）**：装好插件市场后，在「设置 → 插件市场」里搜 `dsh-dot` 点安装。
 
