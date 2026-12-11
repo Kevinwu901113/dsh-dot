@@ -979,6 +979,7 @@ export function apply(ctx, config = {}, deps = {}) {
     // back what the field now holds); a field that takes no such thing (a web page's, a game's own) gets them through
     // the input method, as before.
     type: async (text, opts = {}) => {
+      resident.wrote(text);
       if (phone.isReady) {
         try {
           let value = String(text ?? '');

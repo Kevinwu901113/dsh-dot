@@ -31,9 +31,13 @@ export function createResident({ pkgs, shell, agent, notice, audit = () => {}, l
   let display = null, watching = null, lastUsed = 0, timer = null, running = null;
   const pending = new Map(); let flushAt = null;
 
+  // What she typed, the last ten minutes: a chat list shows her own last message as the conversation's newest line,
+  // and that is not someone writing to her. Its start only, on one line: a list cuts a long message short.
+  const typed = [];
+  const hers = (line) => typed.some((w) => now() - w.at < 600_000 && line.includes(w.text));
   const flush = () => {
     flushAt = null;
-    for (const [pkg, lines] of pending) notice({ pkg, title: '', text: lines.join('\n') });
+    for (const [pkg, lines] of pending) { const text = lines.filter((l) => !hers(l)).join('\n'); if (text) notice({ pkg, title: '', text }); }
     pending.clear();
   };
   const heard = (buf) => {
@@ -86,6 +90,11 @@ export function createResident({ pkgs, shell, agent, notice, audit = () => {}, l
 
   return {
     has: (pkg) => pkgs().includes(pkg),
+    /** She typed this on her phone (any app): kept ten minutes, so it is not told to her as news. */
+    wrote(text) {
+      const start = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 12);
+      if ([...start].length >= 2) { typed.push({ text: start, at: now() }); if (typed.length > 30) typed.shift(); }
+    },
     /** The phone is being used (a tool, a tap in the live view): nothing is moved back for a minute. */
     used() { lastUsed = now(); },
     /** One of these apps to the main display, in front (opening it). → true if it was running on its display. */

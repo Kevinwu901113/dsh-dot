@@ -102,7 +102,7 @@ test('phone agent: a watched display\'s lines that only changed their time are n
   mkdirSync(pkg, { recursive: true });
   cpSync(new URL('../android/phone-agent/src/dev/dshdot/phone/Lines.java', import.meta.url), join(pkg, 'Lines.java'));
   cpSync(new URL('./java/LinesCheck.java', import.meta.url), join(pkg, 'LinesCheck.java'));
-  execFileSync('javac', [join(pkg, 'Lines.java'), join(pkg, 'LinesCheck.java')], { stdio: 'ignore' });
-  const out = execFileSync('java', ['-cp', dir, 'dev.dshdot.phone.LinesCheck'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('\n');
-  assert.deepEqual(out, ['[]', '[DS48261, 3, known now]', 'known|||']);
+  execFileSync('javac', ['-encoding', 'UTF-8', join(pkg, 'Lines.java'), join(pkg, 'LinesCheck.java')], { stdio: 'ignore' });
+  const out = execFileSync('java', ['-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-cp', dir, 'dev.dshdot.phone.LinesCheck'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('\n');
+  assert.deepEqual(out, ['[]', '[宽,DS48262刚刚朋友在线,, 一般路过提示词（？,未读72条消息,枫叶: 昨天那章刚刚有群友在线,, 72]', '||false|false']);
 });

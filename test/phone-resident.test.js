@@ -69,6 +69,18 @@ test('resident: what shows on its display, an app\'s lines of a while as one not
   assert.deepEqual(p.notices, []);
   await new Promise((r) => setTimeout(r, 40));
   assert.deepEqual(p.notices, [{ pkg: 'my.maya.android', title: '', text: '木槿\n在吗\n晚上吃什么' }]);
+  // her own message, as the list shows it after she sent it: not news; someone else's, in the same batch, is
+  p.r.wrote('你那一串字母数字 是在试我收不收得到吧');
+  p.send({ display: 2, pkg: 'my.maya.android', added: ['宽,你那一串字母数字 是在试我收不收得到吧刚刚朋友在线,'] });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(p.notices.length, 1, 'nothing told');
+  p.send({ display: 2, pkg: 'my.maya.android', added: ['宽,你那一串字母数字 是在试我收不收得到吧刚刚朋友在线,', '宽,对，试你的'] });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(p.notices.at(-1).text, '宽,对，试你的');
+  p.t += 600_000;
+  p.send({ display: 2, pkg: 'my.maya.android', added: ['你那一串字母数字 是在试我'] });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(p.notices.at(-1).text, '你那一串字母数字 是在试我', 'ten minutes on, it is anyone\'s');
   // the agent restarted: its display is gone, the watch closed
   p.made = false; p.drop();
   await p.r.putBack();
