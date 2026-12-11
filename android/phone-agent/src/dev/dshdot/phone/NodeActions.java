@@ -127,20 +127,22 @@ final class NodeActions {
         return ok ? ok("ok submit") : err("submit-rejected");
     }
 
-    /** Walk every window's tree looking for the node that holds input focus
-     *  (an EditText the IME is bound to). Falls back to the active window. */
+    /** The editable field that holds input focus, in the windows of the apps (the keyboard's own window is on top
+     *  and has a focused node of its own, which takes no text). Falls back to the active window. */
     AccessibilityNodeInfo findInputFocus() {
         List<AccessibilityWindowInfo> windows = ua.getWindows();
         if (windows != null) {
             for (AccessibilityWindowInfo w : windows) {
+                if (w.getType() == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
                 AccessibilityNodeInfo root = w.getRoot();
                 if (root == null) continue;
                 AccessibilityNodeInfo f = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-                if (f != null) return f;
+                if (f != null && f.isEditable()) return f;
             }
         }
         AccessibilityNodeInfo root = ua.getRootInActiveWindow();
-        return root == null ? null : root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        AccessibilityNodeInfo f = root == null ? null : root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        return f != null && f.isEditable() ? f : null;
     }
 
     // ---------- selector-based finder (also reusable by wait_for_text) ----------
