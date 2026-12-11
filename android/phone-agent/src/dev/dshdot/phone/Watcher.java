@@ -75,7 +75,7 @@ final class Watcher implements UiEvents.Consumer {
         String pkg = dumper.top(display);
         List<String> now = dumper.lines(display);
         boolean sameApp = pkg != null && pkg.equals(baselinePkg);
-        List<String> added = sameApp ? added(baseline, now) : new ArrayList<String>();
+        List<String> added = sameApp ? Lines.added(baseline, now) : new ArrayList<String>();
         baseline = now;
         baselinePkg = pkg;
         if (added.isEmpty()) return null;
@@ -92,16 +92,4 @@ final class Watcher implements UiEvents.Consumer {
         return out.finish().getBytes(StandardCharsets.UTF_8);
     }
 
-    /** The lines of {@code now} beyond those of {@code before}, counted: a line shown twice now and once before is one. */
-    static List<String> added(List<String> before, List<String> now) {
-        Map<String, Integer> had = new HashMap<>();
-        for (String l : before) had.put(l, had.containsKey(l) ? had.get(l) + 1 : 1);
-        List<String> out = new ArrayList<>();
-        for (String l : now) {
-            Integer n = had.get(l);
-            if (n != null && n > 0) had.put(l, n - 1);
-            else out.add(l);
-        }
-        return out;
-    }
 }

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { AGENT_INFO, AGENT_JAR, createAgent, frame, frameReader } from '../src/phone/agent.js';
 import { agentSource } from '../scripts/phone-agent-source.mjs';
 
@@ -90,4 +91,18 @@ test('phone agent: a watch that has sent nothing, not even its empty frames, for
   await p.agent.listen('watch display=2', () => {}, () => { closed = true; }, { quietMs: 30 });
   await new Promise((r) => setTimeout(r, 60));
   assert.ok(closed);
+});
+
+test('phone agent: a watched display\'s lines that only changed their time are not news; a new line is (needs a JDK, else skipped)', async (t) => {
+  const { execFileSync } = await import('node:child_process');
+  const { mkdtempSync, cpSync, mkdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  try { execFileSync('javac', ['-version'], { stdio: 'ignore' }); } catch { t.skip('no javac'); return; }
+  const dir = mkdtempSync(join(tmpdir(), 'lines-')), pkg = join(dir, 'dev/dshdot/phone');
+  mkdirSync(pkg, { recursive: true });
+  cpSync(new URL('../android/phone-agent/src/dev/dshdot/phone/Lines.java', import.meta.url), join(pkg, 'Lines.java'));
+  cpSync(new URL('./java/LinesCheck.java', import.meta.url), join(pkg, 'LinesCheck.java'));
+  execFileSync('javac', [join(pkg, 'Lines.java'), join(pkg, 'LinesCheck.java')], { stdio: 'ignore' });
+  const out = execFileSync('java', ['-cp', dir, 'dev.dshdot.phone.LinesCheck'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('\n');
+  assert.deepEqual(out, ['[]', '[DS48261, 3, known now]', 'known|||']);
 });
