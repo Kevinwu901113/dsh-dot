@@ -30,6 +30,10 @@ final class Watcher implements UiEvents.Consumer {
     private boolean dirty;
     private final Lines lines = new Lines();
     private String baselinePkg;
+    private long arrivedAt;
+    /** How long after an app comes onto the display what it shows is still taken as the baseline: it draws its list in
+     *  steps (12-11: a whole 多闪 list sent as news right after it was moved back). */
+    private static final long ARRIVING_MS = 5_000;
 
     Watcher(Dumper dumper, UiEvents events, int display, long quietMs) {
         this.dumper = dumper;
@@ -76,14 +80,18 @@ final class Watcher implements UiEvents.Consumer {
     private void rebase() {
         baselinePkg = dumper.top(display);
         lines.rebase(dumper.lines(display));
+        arrivedAt = System.currentTimeMillis();
     }
 
     private byte[] check() {
         String pkg = dumper.top(display);
         List<String> now = dumper.lines(display);
         List<String> added;
-        if (pkg != null && pkg.equals(baselinePkg)) added = lines.news(now);
-        else { lines.rebase(now); added = new ArrayList<String>(); }
+        if (pkg == null || !pkg.equals(baselinePkg)) { lines.rebase(now); arrivedAt = System.currentTimeMillis(); added = new ArrayList<String>(); }
+        else {
+            added = lines.news(now);
+            if (System.currentTimeMillis() - arrivedAt < ARRIVING_MS) added.clear();
+        }
         baselinePkg = pkg;
         if (added.isEmpty()) return null;
         StringBuilder sb = new StringBuilder(256);
