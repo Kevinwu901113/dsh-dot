@@ -27,6 +27,18 @@ export const RESET_LEVELS = [
   { id: 'memory', name: '只清记忆', what: '<home>/memory：聊天记录、关于你和她自己的笔记、没了的事、认识的人、日记、事实条、召回索引（不换对话：她当前对话的上下文里还留着旧聊天）' },
   { id: 'all', name: '记忆 + 表情包和日志', what: '存下的表情包（手机相册里同步过去的那些也会被清掉）、三份运行日志' },
 ];
+/**
+ * The levels as the page shows them, for the memory box in use (dot.memory.box as the trunk resolved it): 只清记忆
+ * covers that box's data — main's folder, or the simple box's one file; a box of his own (a module path) keeps its data
+ * where it keeps it, and the level says so rather than move what it does not know.
+ */
+export function resetLevels(box = 'main') {
+  if (box === 'main') return RESET_LEVELS;
+  const what = box === 'simple'
+    ? '<home>/her/记忆.md：她自己写的那份记忆（她文件夹里别的不动；不换对话：她当前对话的上下文里还留着旧聊天）'
+    : `记忆盒子是 ${box}：它的数据在它自己存的地方，这里不动，要清自己去清（不换对话）`;
+  return [{ ...RESET_LEVELS[0], what }, ...RESET_LEVELS.slice(1)];
+}
 const rank = (id) => RESET_LEVELS.findIndex((l) => l.id === id);
 const markerPath = () => join(dshHome(), 'dsh-dot-reset.json');
 const lastPath = () => join(dshHome(), 'dsh-dot-reset.last.json');
@@ -38,11 +50,11 @@ export const resetsDir = () => join(dshHome(), 'dsh-dot-resets');
 export const pendingReset = () => { const p = readJson(markerPath()); return p && rank(p.level) >= 0 ? p : null; };
 /** The last reset carried out ({ level, at, backup, moved, error? }), or null. */
 export const lastReset = () => readJson(lastPath());
-/** Schedule a reset of `level` for the next start. `home` is her home as the running dot sees it. */
-export function scheduleReset(level, home) {
+/** Schedule a reset of `level` for the next start. `home` is her home as the running dot sees it, `box` the memory box in use. */
+export function scheduleReset(level, home, box) {
   if (rank(level) < 0) throw new Error(`unknown reset level "${level}"`);
   mkdirSync(dshHome(), { recursive: true });
-  const p = { level, home: home || process.env.DSH_DOT_HOME || join(homedir(), 'dot'), requestedAt: new Date().toISOString() };
+  const p = { level, home: home || process.env.DSH_DOT_HOME || join(homedir(), 'dot'), ...(box ? { box: String(box) } : {}), requestedAt: new Date().toISOString() };
   writeFileSync(markerPath(), `${JSON.stringify(p, null, 2)}\n`);
   return p;
 }
@@ -77,13 +89,17 @@ export function runPendingReset({ logger, now = new Date(), startedAt = PROCESS_
     }
     moved.push(from);
   };
-  const record = { level: p.level, at: now.toISOString(), requestedAt: p.requestedAt, home, backup, moved };
+  const box = p.box || 'main'; // a marker from before 1.1.1 names none: main's, as it was
+  const record = { level: p.level, at: now.toISOString(), requestedAt: p.requestedAt, home, box, backup, moved };
   try {
-    mv(join(home, 'memory'), join(backup, 'memory'));
-    // Her memory starts empty on purpose: the old conversation is not read back into it (see NO_BACKFILL).
-    undo.push(() => rmSync(join(home, 'memory'), { recursive: true, force: true })); // before it is made: put back even if making it fails
-    mkdirSync(join(home, 'memory'), { recursive: true });
-    writeFileSync(join(home, 'memory', NO_BACKFILL), `${record.at} reset (${p.level})\n`);
+    if (box === 'main') {
+      mv(join(home, 'memory'), join(backup, 'memory'));
+      // Her memory starts empty on purpose: the old conversation is not read back into it (see NO_BACKFILL).
+      undo.push(() => rmSync(join(home, 'memory'), { recursive: true, force: true })); // before it is made: put back even if making it fails
+      mkdirSync(join(home, 'memory'), { recursive: true });
+      writeFileSync(join(home, 'memory', NO_BACKFILL), `${record.at} reset (${p.level})\n`);
+    } else if (box === 'simple') mv(join(home, 'her', '记忆.md'), join(backup, 'her', '记忆.md'));
+    // A box of his own: its data is where it keeps it — not moved here (resetLevels says so on the page).
     if (r >= rank('all')) {
       mv(join(dsh, 'stickers'), join(backup, 'stickers'));
       mv(join(dsh, 'dsh-qq-stickers.json'), join(backup, 'dsh-qq-stickers.json'));

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { NO_BACKFILL, RESET_LEVELS, cancelReset, lastReset, pendingReset, resetsDir, runPendingReset as runInProcess, scheduleReset } from '../src/reset.js';
+import { NO_BACKFILL, RESET_LEVELS, cancelReset, lastReset, pendingReset, resetLevels, resetsDir, runPendingReset as runInProcess, scheduleReset } from '../src/reset.js';
 
 // As the next start of dsh would: a process that began after the request, and (the tests run several) not the same one.
 const runPendingReset = (o = {}) => runInProcess({ startedAt: Date.now() + 60_000, again: true, ...o });
@@ -90,3 +90,28 @@ test('a scheduled reset can be cancelled before the restart', () => {
   assert.equal(runPendingReset({ now }), null);
   assert.ok(w.has(w.home, 'memory', 'transcript.jsonl'));
 });
+
+test('D4: 只清记忆 covers the memory box in use, as the page says before it is scheduled — main\'s folder, or the simple box\'s file; a box of his own is named and not touched; moved, never deleted', () => {
+  const what = (box) => resetLevels(box)[0].what;
+  assert.match(what('main'), /<home>\/memory/); assert.match(what('simple'), /her\/记忆\.md/); assert.doesNotMatch(what('simple'), /<home>\/memory：/);
+  assert.match(what('/x/my-box.js'), /my-box\.js/); assert.match(what('/x/my-box.js'), /不动/);
+  assert.deepEqual(resetLevels('main'), RESET_LEVELS, 'main: as it was');
+  for (const box of ['simple', '/x/my-box.js']) {
+    const w = world();
+    mkdirSync(join(w.home, 'her'), { recursive: true }); writeFileSync(join(w.home, 'her', '记忆.md'), '- 他喜欢猫\n');
+    scheduleReset('memory', w.home, box);
+    const r = runPendingReset({ now });
+    assert.ok(!r.error);
+    assert.equal(r.box, box);
+    if (box === 'simple') {
+      assert.ok(!w.has(w.home, 'her', '记忆.md'), 'her file moved');
+      assert.equal(readFileSync(join(r.backup, 'her', '记忆.md'), 'utf8'), '- 他喜欢猫\n', 'into the backup');
+    } else assert.ok(w.has(w.home, 'her', '记忆.md'), 'a box of his own: nothing of hers moved');
+    assert.ok(w.has(w.home, 'memory', 'transcript.jsonl'), 'main\'s folder is not the box in use: left');
+    assert.ok(w.has(w.home, 'her', 'howto', 'QQ.md'), 'the rest of her folder stays');
+  }
+  // a marker from before (no box): main's folder, as before
+  const w = world(); scheduleReset('memory', w.home);
+  assert.ok(runPendingReset({ now }).moved.includes(join(w.home, 'memory')));
+});
+

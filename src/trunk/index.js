@@ -131,7 +131,8 @@ export function apply(ctx, config = {}) {
   if (cfg.enabled === false) { logger.info('off (dsh-dot.json: dot.enabled = false)'); return; }
   // Her memory box is loaded first (→ the trunk, once it has started).
   const box = cfg.memory?.box || unnamedBox(cfg.home || join(homedir(), 'dot'), logger);
-  return loadMemoryBox({ ...cfg, memory: { ...cfg.memory, box } }, logger).then((createMemory) => applyTrunk(ctx, cfg, { logger, deps: createMemory ? { createMemory } : {} }));
+  const resolved = { ...cfg, memory: { ...cfg.memory, box } };
+  return loadMemoryBox(resolved, logger).then((createMemory) => applyTrunk(ctx, resolved, { logger, deps: createMemory ? { createMemory } : {} }));
 }
 
 /**
@@ -587,7 +588,9 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   { const a = sessionId ? ctx.get('agents')?.get?.(sessionId) : null; if (a) setup(a); }
 
   ctx.provide?.('dshDotTrunk', {
-    home, session: () => sessionId, hers: (id, cwd) => Boolean(id) && (id === sessionId || (making > 0 && cwd === herDir)),
+    home, session: () => sessionId,
+    // The memory box in use, by the name dot.memory.box gives it (the reset page covers its data).
+    memoryBox: deps.createMemory ? String(cfg.memory?.box || 'main') : 'simple', hers: (id, cwd) => Boolean(id) && (id === sessionId || (making > 0 && cwd === herDir)),
     // compat (per-session tools): a subagent of her conversation is a hand of hers.
     isHand: (id, cwd, header) => hands.has(id) || isHand(header),
   });
