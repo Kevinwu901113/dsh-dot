@@ -476,7 +476,8 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   }, { prepend: true });
   // A call of hers that sets a thing going, as it runs (after every refusal): where a send goes now. And its result:
   // the hand's name or the reminder's id, by which that place is found again; her memory is told of a hand only now.
-  const setsGoing = (exec) => Boolean(sessionId) && exec?.agent?.session?.id === sessionId && (exec.name === HAND_TOOL || (exec.name === 'schedule_create' && typeof argsOf(exec).prompt === 'string'));
+  // A reminder's words changed (schedule_edit with a prompt) is set going again, from wherever she is now.
+  const setsGoing = (exec) => Boolean(sessionId) && exec?.agent?.session?.id === sessionId && (exec.name === HAND_TOOL || (['schedule_create', 'schedule_edit'].includes(exec.name) && typeof argsOf(exec).prompt === 'string'));
   ctx.on('tools/execute', (exec, next) => { if (setsGoing(exec)) asked.set(exec, replyTo); return next(); });
   ctx.on('tools/result', (exec, result) => {
     if (!asked.has(exec)) return;
@@ -487,7 +488,13 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       observed({ at: now(), kind: 'task', place: 'hand', text: String(input.prompt ?? '') });
       if (typeof value?.name !== 'string') { audit('trunk-hand-unnamed', {}); return; }
       waiting.set(value.name, { to, task: head(oneLine(String(input.description || input.prompt || '')), 80) }); bind(value.name);
-    } else if (typeof value?.id === 'string') store.set('set', Object.fromEntries(Object.entries({ ...(store.get('set') ?? {}), [value.id]: to }).slice(-KEPT)));
+    } else if (typeof value?.id === 'string' && value.code === undefined) {
+      const set = store.get('set') ?? {};
+      if (exec.name === 'schedule_create') store.set('set', Object.fromEntries(Object.entries({ ...set, [value.id]: to }).slice(-KEPT)));
+      // Its words changed from somewhere else than where it was set: which place it now speaks to is not known, so it
+      // has none (due, she names `to`) rather than going back where it was set with words meant for here.
+      else if (Object.hasOwn(set, value.id) && set[value.id] !== to) { store.set('set', { ...set, [value.id]: '' }); audit('trunk-reminder-unplaced', { id: value.id, was: set[value.id], changedAt: to }); }
+    }
   });
   ctx.on('tools/change', () => current?.hide());
   // What the host puts into her conversation itself, by its source.kind, as the thing it is: a reminder due or a task of

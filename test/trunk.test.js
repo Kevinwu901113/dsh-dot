@@ -1122,6 +1122,32 @@ test('trunk origins: a hand and a reminder come back saying where a send went wh
   h.stop();
 });
 
+test('trunk T1: a reminder set in a group whose words she changes from another place no longer goes back to that group — due, it has no place and she names `to`; a change of time only, a change from the same place, or a change that failed keep the place', async () => {
+  const h = host();
+  const clock = new Date(2026, 11, 5, 14, 30).getTime();
+  const t = bootNew(h, { now: () => clock, tickMs: 1e9 });
+  const group = (id, text) => h.qq.emit({ ...msg({ text }), kind: 'group', groupId: id, userId: '123', owner: false });
+  const quiet = () => new Promise((r) => setTimeout(r, 40));
+  const step = stepOf(h), S = '[12-05 14:30] 系统（这不是谁发来的消息）\n', NONE = '（来处不知道：要发给谁，在 send 里写明 to）';
+  const set = () => JSON.parse(readFileSync(join(h.dsh, 'dsh-dot-trunk.json'), 'utf8')).set;
+  group('777', '@木槿 提醒大家'); await quiet();
+  for (const id of ['r1', 'r2', 'r3', 'r4']) await call(h, 'schedule_create', { title: id, prompt: '群里说一声', rrule: 'x', target: 'this_session' }, { isError: false, value: { id } });
+  // from the same group: words changed, the place stays
+  await call(h, 'schedule_edit', { id: 'r4', action: 'update', prompt: '群里再说一声' }, { isError: false, value: { id: 'r4' } });
+  h.qq.emit(msg({ text: '把那个提醒改成私下提醒我' })); await quiet();
+  assert.equal(t.replyTo(), `user:${HIM}`);
+  // from his private chat: r1's words changed; r2 only its time; r3's change refused by the host
+  await call(h, 'schedule_edit', { id: 'r1', action: 'update', prompt: '私下提醒他交报告' }, { isError: false, value: { id: 'r1' } });
+  await call(h, 'schedule_edit', { id: 'r2', action: 'update', rrule: 'y' }, { isError: false, value: { id: 'r2' } });
+  await call(h, 'schedule_edit', { id: 'r3', action: 'update', prompt: '私下的' }, { isError: false, value: { code: 'schedule_conflict', message: 'changed' } });
+  assert.deepEqual(set(), { r1: '', r2: 'group:777', r3: 'group:777', r4: 'group:777' });
+  let d = await step([hostMsg('schedule', due('r1', '私下提醒他交报告'))]);
+  assert.deepEqual(textsOf(d), [`${S}你给自己定的提醒到点了${NONE}：私下提醒他交报告`]); assert.equal(t.replyTo(), '');
+  d = await step([hostMsg('schedule', due('r2', '群里说一声'))]);
+  assert.equal(t.replyTo(), 'group:777');
+  h.stop();
+});
+
 test('trunk replyTo: where a send goes changes when a thing goes into her conversation, not when it is handed to the host — a message waiting while she is in a step does not move the place of what she does in that step', async () => {
   const h = host();
   const t = bootNew(h, { tickMs: 1e9 });
