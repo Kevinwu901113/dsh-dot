@@ -4,7 +4,7 @@
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createNight } from '../src/trunk/clock.js';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -130,6 +130,30 @@ test('A1: with no dot.memory.box the trunk runs main\'s memory box, as documente
   const both = await run({ simple: true, main: true });
   assert.equal(both.box, 'main'); assert.ok(both.warns.some((w) => /记忆\.md/.test(w) && /simple/.test(w)));
   assert.equal((await run({ main: true, box: 'simple' })).box, 'simple');
+});
+
+test('A1 + D4: with both memories and no box named, 只清记忆 of main\'s and a restart stay on main — the reset leaves main\'s folder with its no-backfill note; main\'s data folder set elsewhere is the one looked at and the one moved', async () => {
+  const { scheduleReset, runPendingReset } = await import('../src/reset.js');
+  for (const custom of [false, true]) {
+    const h = host();
+    const data = custom ? join(h.dsh, 'her-memory-elsewhere') : join(h.home, 'memory');
+    if (custom) writeFileSync(join(h.dsh, 'dsh-dot.json'), JSON.stringify({ dot: { memory: { data } } }));
+    mkdirSync(join(h.home, 'her'), { recursive: true }); writeFileSync(join(h.home, 'her', '记忆.md'), '- 他喜欢猫\n');
+    mkdirSync(data, { recursive: true }); writeFileSync(join(data, 'memory.json'), '{}');
+    if (custom) { mkdirSync(join(h.home, 'memory'), { recursive: true }); writeFileSync(join(h.home, 'memory', 'keep'), 'x'); }
+    const t1 = await applyDot(h.ctx, { home: h.home });
+    assert.match(t1.status(), /记忆（main 的记忆盒子/);
+    h.stop();
+    scheduleReset('memory', h.home, h.provided.dshDotTrunk.memoryBox, h.provided.dshDotTrunk.memoryData);
+    const r = runPendingReset({ startedAt: Date.now() + 60_000, again: true });
+    assert.ok(!r.error); assert.deepEqual(r.moved, [data], 'main\'s data folder, wherever it is');
+    assert.ok(!existsSync(join(data, 'memory.json')));
+    if (custom) assert.ok(existsSync(join(h.home, 'memory', 'keep')), 'not the folder in use: left');
+    const t2 = await applyDot(h.ctx, { home: h.home });
+    assert.match(t2.status(), /记忆（main 的记忆盒子/, 'after the reset: still main, not the old simple file');
+    assert.equal(readFileSync(join(h.home, 'her', '记忆.md'), 'utf8'), '- 他喜欢猫\n');
+    h.stop();
+  }
 });
 
 test('trunk system prompt: how it works, her card exactly as on disk, her memory file — in that order', () => {

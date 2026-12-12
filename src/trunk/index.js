@@ -25,7 +25,7 @@ import { pathToFileURL } from 'node:url';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { createJsonStore } from '../fsstore.js';
 import { dshHome, sectionOf, setValues } from '../settings.js';
-import { runPendingReset } from '../reset.js';
+import { runPendingReset, NO_BACKFILL } from '../reset.js';
 import { configure as configurePrompts, prompt } from '../prompts.js';
 import { effortFor } from '../effort.js';
 import { buildText } from '../build.js';
@@ -44,7 +44,7 @@ import { clockUsage, createChance, createNight, scheduleEvent, scheduleRefusal, 
 import { askTool, askUsage } from './ask.js';
 import { pathRefusal, version, FILE_TOOLS } from './files.js';
 import { createMemory, MEMORY_FILE } from '../memory-box/index.js';
-import { MEMORY_DIR } from '../memory-main/index.js';
+import { dataDir } from '../memory-main/index.js';
 
 /** Her conversation's agent preset (cordis.patch.yml: preset-dot-chat). */
 export const TRUNK_PRESET = 'dot-chat';
@@ -130,7 +130,8 @@ export function apply(ctx, config = {}) {
   const cfg = { ...defaults, ...setValues(config), ...sectionOf('dot', (m) => logger.warn(m)) };
   if (cfg.enabled === false) { logger.info('off (dsh-dot.json: dot.enabled = false)'); return; }
   // Her memory box is loaded first (→ the trunk, once it has started).
-  const box = cfg.memory?.box || unnamedBox(cfg.home || join(homedir(), 'dot'), logger);
+  const home = cfg.home || join(homedir(), 'dot');
+  const box = cfg.memory?.box || unnamedBox(home, dataDir({ data: cfg.memory?.data, dir: join(home, 'her') }), logger);
   const resolved = { ...cfg, memory: { ...cfg.memory, box } };
   return loadMemoryBox(resolved, logger).then((createMemory) => applyTrunk(ctx, resolved, { logger, deps: createMemory ? { createMemory } : {} }));
 }
@@ -140,12 +141,13 @@ export function apply(ctx, config = {}) {
  * one who has only the simple box's file (and nothing of main's) keeps the simple box: what she wrote is not hidden.
  * With both, main's, and he is told the file is not read and how to have it. Nothing is moved, merged or deleted.
  */
-function unnamedBox(home, logger) {
-  const simple = join(home, 'her', MEMORY_FILE), main = existsSync(join(home, MEMORY_DIR, 'memory.json'));
+function unnamedBox(home, data, logger) {
+  // main's is there when its data folder has its memory, or the note a reset of it left (an emptied main is still main).
+  const simple = join(home, 'her', MEMORY_FILE), main = existsSync(join(data, 'memory.json')) || existsSync(join(data, NO_BACKFILL));
   let has = false;
   try { has = statSync(simple).size > 0; } catch { /* none */ }
   if (has && !main) { logger.warn(`dot.memory.box is not set and only ${simple} holds her memory: the simple box goes on with it (set dot.memory.box to "main" for main's)`); return 'simple'; }
-  if (has) logger.warn(`dot.memory.box is not set: main's memory box (${join(home, MEMORY_DIR)}); ${simple} is not read (set dot.memory.box to "simple" for that one)`);
+  if (has) logger.warn(`dot.memory.box is not set: main's memory box (${data}); ${simple} is not read (set dot.memory.box to "simple" for that one)`);
   return 'main';
 }
 
@@ -590,7 +592,9 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   ctx.provide?.('dshDotTrunk', {
     home, session: () => sessionId,
     // The memory box in use, by the name dot.memory.box gives it (the reset page covers its data).
-    memoryBox: deps.createMemory ? String(cfg.memory?.box || 'main') : 'simple', hers: (id, cwd) => Boolean(id) && (id === sessionId || (making > 0 && cwd === herDir)),
+    memoryBox: deps.createMemory ? String(cfg.memory?.box || 'main') : 'simple',
+    memoryData: dataDir({ data: cfg.memory?.data, dir: herDir }), // main's data folder (what its reset moves)
+    hers: (id, cwd) => Boolean(id) && (id === sessionId || (making > 0 && cwd === herDir)),
     // compat (per-session tools): a subagent of her conversation is a hand of hers.
     isHand: (id, cwd, header) => hands.has(id) || isHand(header),
   });

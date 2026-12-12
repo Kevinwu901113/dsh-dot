@@ -31,6 +31,8 @@ import { annotate } from './when.js';
 import { configureTexts, dayMark, head, lastMidnight, nameText, oneLine, prompt, readJsonl, table, tagged } from './support.js';
 
 export const MEMORY_DIR = 'memory';
+/** The box's data folder: `data` when set, else <her folder>/../memory (<dot home>/memory, the folder main used). */
+export const dataDir = ({ data, dir } = {}) => (data ? String(data) : join(dir ? join(dir, '..') : join(homedir(), 'dot'), MEMORY_DIR));
 /** The model the box calls when dot.memory.llm names none: DeepSeek's public API, its chat model. */
 export const LLM_DEFAULTS = Object.freeze({ url: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash', key: '', keyEnv: 'DEEPSEEK_API_KEY', timeoutMs: 180000, effort: 'none', workEffort: 'high' });
 
@@ -195,7 +197,7 @@ export function createMemory(options = {}) {
   const cfg = { ...defaults, ...settings, llm: { ...LLM_DEFAULTS, ...(injected || !options.llm || typeof options.llm !== 'object' ? {} : options.llm) }, limits: { ...DEFAULT_LIMITS, ...(settings.limits ?? {}) } };
   if (process.env.DSH_DOT_FACTS === 'off') cfg.facts = false;
   const keep = { keepAfterDue: Number(cfg.openKeepDaysAfterDue), keepIdle: Number(cfg.openKeepDaysIdle) };
-  const data = cfg.data ? String(cfg.data) : join(dir ? join(dir, '..') : join(homedir(), 'dot'), MEMORY_DIR);
+  const data = dataDir({ data: cfg.data, dir });
   const files = { memory: join(data, 'memory.json'), md: join(data, 'memory.md'), transcript: join(data, 'transcript.jsonl'), calls: join(data, 'calls.jsonl'), diary: join(data, 'diary.md'), archive: join(data, 'memory.v019.json'), migration: join(data, 'memory-migration.md'), log: join(data, 'memory-main.log') };
   mkdirSync(data, { recursive: true });
 

@@ -19,7 +19,7 @@ import { dshHome } from './settings.js';
 const PROCESS_STARTED_AT = Date.now() - Math.round(process.uptime() * 1000);
 const RAN = Symbol.for('dsh-dot.reset.ran');
 
-/** A note left in <home>/memory by a reset: memory does not read the old conversation back in (backfill). */
+/** A note left in main's data folder by a reset: memory does not read the old conversation back in (backfill), and main's box is the one in use. */
 export const NO_BACKFILL = 'no-backfill';
 
 /** The levels, each including the ones before it. */
@@ -32,8 +32,8 @@ export const RESET_LEVELS = [
  * covers that box's data — main's folder, or the simple box's one file; a box of his own (a module path) keeps its data
  * where it keeps it, and the level says so rather than move what it does not know.
  */
-export function resetLevels(box = 'main') {
-  if (box === 'main') return RESET_LEVELS;
+export function resetLevels(box = 'main', data = '') {
+  if (box === 'main') return data ? [{ ...RESET_LEVELS[0], what: RESET_LEVELS[0].what.replace('<home>/memory', data) }, ...RESET_LEVELS.slice(1)] : RESET_LEVELS;
   const what = box === 'simple'
     ? '<home>/her/记忆.md：她自己写的那份记忆（她文件夹里别的不动；不换对话：她当前对话的上下文里还留着旧聊天）'
     : `记忆盒子是 ${box}：它的数据在它自己存的地方，这里不动，要清自己去清（不换对话）`;
@@ -50,11 +50,12 @@ export const resetsDir = () => join(dshHome(), 'dsh-dot-resets');
 export const pendingReset = () => { const p = readJson(markerPath()); return p && rank(p.level) >= 0 ? p : null; };
 /** The last reset carried out ({ level, at, backup, moved, error? }), or null. */
 export const lastReset = () => readJson(lastPath());
-/** Schedule a reset of `level` for the next start. `home` is her home as the running dot sees it, `box` the memory box in use. */
-export function scheduleReset(level, home, box) {
+/** Schedule a reset of `level` for the next start. `home` is her home as the running dot sees it, `box` the memory box in
+ *  use, `data` main's data folder (when it is not <home>/memory). */
+export function scheduleReset(level, home, box, data) {
   if (rank(level) < 0) throw new Error(`unknown reset level "${level}"`);
   mkdirSync(dshHome(), { recursive: true });
-  const p = { level, home: home || process.env.DSH_DOT_HOME || join(homedir(), 'dot'), ...(box ? { box: String(box) } : {}), requestedAt: new Date().toISOString() };
+  const p = { level, home: home || process.env.DSH_DOT_HOME || join(homedir(), 'dot'), ...(box ? { box: String(box) } : {}), ...(data ? { data: String(data) } : {}), requestedAt: new Date().toISOString() };
   writeFileSync(markerPath(), `${JSON.stringify(p, null, 2)}\n`);
   return p;
 }
@@ -93,11 +94,13 @@ export function runPendingReset({ logger, now = new Date(), startedAt = PROCESS_
   const record = { level: p.level, at: now.toISOString(), requestedAt: p.requestedAt, home, box, backup, moved };
   try {
     if (box === 'main') {
-      mv(join(home, 'memory'), join(backup, 'memory'));
-      // Her memory starts empty on purpose: the old conversation is not read back into it (see NO_BACKFILL).
-      undo.push(() => rmSync(join(home, 'memory'), { recursive: true, force: true })); // before it is made: put back even if making it fails
-      mkdirSync(join(home, 'memory'), { recursive: true });
-      writeFileSync(join(home, 'memory', NO_BACKFILL), `${record.at} reset (${p.level})\n`);
+      const data = p.data || join(home, 'memory');
+      mv(data, join(backup, 'memory'));
+      // Her memory starts empty on purpose: the old conversation is not read back into it; the note also says main's box
+      // is the one in use here (an unnamed box stays main after this, the trunk reads it).
+      undo.push(() => rmSync(data, { recursive: true, force: true })); // before it is made: put back even if making it fails
+      mkdirSync(data, { recursive: true });
+      writeFileSync(join(data, NO_BACKFILL), `${record.at} reset (${p.level})\n`);
     } else if (box === 'simple') mv(join(home, 'her', '记忆.md'), join(backup, 'her', '记忆.md'));
     // A box of his own: its data is where it keeps it — not moved here (resetLevels says so on the page).
     if (r >= rank('all')) {

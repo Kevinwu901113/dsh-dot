@@ -96,6 +96,7 @@ test('D4: 只清记忆 covers the memory box in use, as the page says before it 
   assert.match(what('main'), /<home>\/memory/); assert.match(what('simple'), /her\/记忆\.md/); assert.doesNotMatch(what('simple'), /<home>\/memory：/);
   assert.match(what('/x/my-box.js'), /my-box\.js/); assert.match(what('/x/my-box.js'), /不动/);
   assert.deepEqual(resetLevels('main'), RESET_LEVELS, 'main: as it was');
+  assert.match(resetLevels('main', '/x/her-memory')[0].what, /^\/x\/her-memory：/, 'main\'s data folder where it really is');
   for (const box of ['simple', '/x/my-box.js']) {
     const w = world();
     mkdirSync(join(w.home, 'her'), { recursive: true }); writeFileSync(join(w.home, 'her', '记忆.md'), '- 他喜欢猫\n');
