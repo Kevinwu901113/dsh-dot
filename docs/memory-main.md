@@ -2,7 +2,7 @@
 
 2026-12-07。把 main（0.26.6）的记忆系统——`src/memory/{memory,store,recall,facts,when}.js`、它的 `memory.*` 提示词、它的数据格式——原样搬进一个盒子，接在记忆接口协议（[MEMORY-PROTOCOL.md](MEMORY-PROTOCOL.md)）的六个调用后面。算法、默认值、文件格式、措辞照 main；main 怎么工作见 `git show origin/main:docs/memory.md`，这里只写它在盒子里怎么接、和 main 哪里不一样。
 
-1.0 起这个盒子是默认的（`dot.memory.box` 不写，或写 `"main"`）。从 0.26 升上来的，`~/dot/memory/` 里的记忆原样接着用，不用迁移。另一个盒子（`src/memory-box/`，她自己写的一个文件）写 `"box": "simple"` 才用。
+1.0 起这个盒子是默认的（`dot.memory.box` 不写，或写 `"main"`）。（1.1.0 里 `dot.memory.box` 不写时实际跑的是她自己写的那个文件，1.1.1 改回 main；只有那个文件、没有 `~/dot/memory/` 的，接着用那个文件，两样都有的用 main，启动日志里说那个文件没在读、怎么换。）从 0.26 升上来的，`~/dot/memory/` 里的记忆原样接着用，不用迁移。另一个盒子（`src/memory-box/`，她自己写的一个文件）写 `"box": "simple"` 才用。
 
 ## 模型从哪来
 

@@ -100,15 +100,36 @@ const her = (h) => h.agents.get('s1');
 const msg = (o) => ({ kind: 'private', userId: HIM, owner: true, who: '宽', at: '2026-12-04T17:17:05+08:00', ...o });
 const bootNew = (h, deps = {}) => applyTrunk(h.ctx, { home: h.home, herEffort: '' }, { logger: h.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {}, ...deps } });
 
-test('the dot component starts the trunk, whatever dsh-dot.json says of a trunk: a leftover dot.trunk is ignored', () => {
+test('the dot component starts the trunk, whatever dsh-dot.json says of a trunk: a leftover dot.trunk is ignored', async () => {
   for (const settings of [{}, { dot: { trunk: 'new' } }, { dot: { trunk: 'old' } }]) {
     const h = host({ settings });
-    applyDot(h.ctx, { home: h.home });
+    await applyDot(h.ctx, { home: h.home });
     assert.deepEqual(Object.keys(h.provided), ['dshDotTrunk']);
     assert.equal(h.handlers['agent/pre-step']?.length, 1, 'one pre-step hook: for what the host puts into her conversation');
     assert.equal(h.handlers['tools/pre-execute']?.length, 1, 'one pre-execute hook: the valve on her and her hands');
     h.stop();
   }
+});
+
+test('A1: with no dot.memory.box the trunk runs main\'s memory box, as documented; one who has only the simple box\'s file keeps it; with both, main\'s, and she is told the file is not read; a named box is that box — nothing moved, merged or deleted', async () => {
+  const run = async ({ simple = false, main = false, box } = {}) => {
+    const h = host({ settings: box ? { dot: { memory: { box } } } : {} });
+    if (simple) { mkdirSync(join(h.home, 'her'), { recursive: true }); writeFileSync(join(h.home, 'her', '记忆.md'), '- 他喜欢猫\n'); }
+    if (main) { mkdirSync(join(h.home, 'memory'), { recursive: true }); writeFileSync(join(h.home, 'memory', 'memory.json'), '{}'); }
+    const warns = [], logger = h.ctx.logger;
+    h.ctx.logger = () => ({ ...logger(), warn: (m) => warns.push(m) });
+    const status = (await applyDot(h.ctx, { home: h.home })).status();
+    if (simple) assert.equal(readFileSync(join(h.home, 'her', '记忆.md'), 'utf8'), '- 他喜欢猫\n', 'left as it was');
+    h.stop();
+    return { box: /记忆（main 的记忆盒子/.test(status) ? 'main' : /记忆文件：/.test(status) ? 'simple' : '?', warns };
+  };
+  assert.equal((await run()).box, 'main');
+  assert.equal((await run({ main: true })).box, 'main');
+  const only = await run({ simple: true });
+  assert.equal(only.box, 'simple'); assert.ok(only.warns.some((w) => /记忆\.md/.test(w)));
+  const both = await run({ simple: true, main: true });
+  assert.equal(both.box, 'main'); assert.ok(both.warns.some((w) => /记忆\.md/.test(w) && /simple/.test(w)));
+  assert.equal((await run({ main: true, box: 'simple' })).box, 'simple');
 });
 
 test('trunk system prompt: how it works, her card exactly as on disk, her memory file — in that order', () => {

@@ -18,7 +18,7 @@
 // memory" below; what goes wrong in it is audited and never in her way.
 // Also here: /dot (status, the probe — probe.js — and a chance by hand), the dshDotTrunk service compat asks, and the
 // component's entry (name, defaults, apply).
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -43,7 +43,8 @@ import { isHers, registerLands } from '../lands.js';
 import { clockUsage, createChance, createNight, scheduleEvent, scheduleRefusal, SCHEDULE_TOOLS } from './clock.js';
 import { askTool, askUsage } from './ask.js';
 import { pathRefusal, version, FILE_TOOLS } from './files.js';
-import { createMemory } from '../memory-box/index.js';
+import { createMemory, MEMORY_FILE } from '../memory-box/index.js';
+import { MEMORY_DIR } from '../memory-main/index.js';
 
 /** Her conversation's agent preset (cordis.patch.yml: preset-dot-chat). */
 export const TRUNK_PRESET = 'dot-chat';
@@ -128,9 +129,23 @@ export function apply(ctx, config = {}) {
   runPendingReset({ logger }); // a reset scheduled on the dot page: before any state is read (src/reset.js)
   const cfg = { ...defaults, ...setValues(config), ...sectionOf('dot', (m) => logger.warn(m)) };
   if (cfg.enabled === false) { logger.info('off (dsh-dot.json: dot.enabled = false)'); return; }
-  // Another memory box (dot.memory.box) is loaded first; without one the trunk starts at once.
-  if (!cfg.memory?.box) applyTrunk(ctx, cfg, { logger });
-  else loadMemoryBox(cfg, logger).then((createMemory) => applyTrunk(ctx, cfg, { logger, deps: createMemory ? { createMemory } : {} }));
+  // Her memory box is loaded first (→ the trunk, once it has started).
+  const box = cfg.memory?.box || unnamedBox(cfg.home || join(homedir(), 'dot'), logger);
+  return loadMemoryBox({ ...cfg, memory: { ...cfg.memory, box } }, logger).then((createMemory) => applyTrunk(ctx, cfg, { logger, deps: createMemory ? { createMemory } : {} }));
+}
+
+/**
+ * The box when dot.memory.box names none: main's (the default). 1.1.0 ran the simple box in that case by mistake, so
+ * one who has only the simple box's file (and nothing of main's) keeps the simple box: what she wrote is not hidden.
+ * With both, main's, and he is told the file is not read and how to have it. Nothing is moved, merged or deleted.
+ */
+function unnamedBox(home, logger) {
+  const simple = join(home, 'her', MEMORY_FILE), main = existsSync(join(home, MEMORY_DIR, 'memory.json'));
+  let has = false;
+  try { has = statSync(simple).size > 0; } catch { /* none */ }
+  if (has && !main) { logger.warn(`dot.memory.box is not set and only ${simple} holds her memory: the simple box goes on with it (set dot.memory.box to "main" for main's)`); return 'simple'; }
+  if (has) logger.warn(`dot.memory.box is not set: main's memory box (${join(home, MEMORY_DIR)}); ${simple} is not read (set dot.memory.box to "simple" for that one)`);
+  return 'main';
 }
 
 /**
