@@ -52,12 +52,6 @@ export const defaults = {
   // (ms per character, capped at 2.5 s) — the way a person types. 0 = all at once.
   typingMsPerChar: 60,
   selfSettleMs: 1500,       // a report of her own message is looked at this long after it came (the send call may not have returned its id yet)
-  // qq_send approval: 'reply' (default) lets her write to the owner, and answer with text or web
-  // images whoever wrote to her within replyWindowMinutes (a conversation, group or private); anything
-  // else asks — a new contact, a group nobody spoke in, or files from her phone or computer (those
-  // could carry anything). 'always' asks for everything but the owner; 'off' never asks.
-  sendPolicy: 'reply',
-  replyWindowMinutes: 30,
   // Pictures and stickers people send her (the owner and anyone whose message wakes her) go into the
   // message as images she sees: at most this many per message, each within the attachment store's
   // imageLimits (else 4 MB). 0 = text only ("[图片 <url>]", "[表情包 sticker:<id>]").
@@ -227,24 +221,6 @@ export function assertSafeShellUrl(u, what = 'URL') {
 }
 
 /**
- * Approval decision for a qq_send call (null = allow, otherwise the reason to ask). `recent` says
- * when a conversation ("user:<n>" / "group:<n>") last wrote to her (ms epoch).
- */
-export function sendGate({ to, text = '', images = [] }, { owner, policy = 'reply', windowMs = 30 * 60_000, recent = () => 0, now = Date.now() }) {
-  if (policy === 'off') return null;
-  const target = parseTarget(to, owner);
-  if (!target) return null; // qq.send rejects it with a clear error
-  if (owner && target.user_id === Number(owner)) return null;
-  // `[图 /sdcard/…]` typed as a bubble is sent as that image (qq.send), so it is judged as one here.
-  const local = [...[].concat(images ?? []), ...typedImages(text)].filter((r) => r && !/^(https?:\/\/|sticker:|face:)/i.test(String(r)));
-  const who = target.group_id ? `group:${target.group_id}` : `user:${target.user_id}`;
-  if (local.length) return `dsh-dot/qq: sending ${local.length} file(s) from her devices to ${who} (${local.map((r) => String(r).slice(0, 40)).join(', ')})`;
-  if (policy === 'always') return `dsh-dot/qq: message to ${who}: ${String(text).slice(0, 80)}`;
-  if (now - (recent(who) || 0) <= windowMs) return null;
-  return `dsh-dot/qq: message to ${who}, who has not written to her recently: ${String(text).slice(0, 80)}`;
-}
-
-/**
  * A whole bubble that is transcript notation: `[图片]`, `[图片×3]`, `[表情包 sticker:<id>]`, `[表情 …]`,
  * or what her transcript records for an image she sent — `[图 <ref>]` (phone:screen, phone:latest, a
  * URL, face:<n>, a path) — and `[图片 <url>]`, a picture someone sent her. `image` is the ref it stands for ('' = a bare picture marker, nothing to send).
@@ -256,8 +232,6 @@ export function markerOf(line) {
   const m = /^\[(图片|表情包?|image)(?:\s*[×x]\s*\d+)?(?:\s+sticker:([a-f0-9]{6,12}))?\]$/i.exec(s);
   return m ? { image: m[2] ? `sticker:${m[2]}` : '' } : null;
 }
-/** Image refs typed as whole-bubble markers in a qq_send text (see markerOf), in order. */
-export const typedImages = (text) => String(text ?? '').split(/<sep\s*\/>|\n/i).map(markerOf).filter((m) => m?.image).map((m) => m.image);
 /** The ref of an image that went out, as she wrote it, normalised: `sticker:<id>`, `face:<n>`, a URL, phone:…, a path. */
 export function sentRef(ref) {
   const src = imageSource(ref);
@@ -857,8 +831,6 @@ export function apply(ctx, config = {}, deps = {}) {
     socket.on('close', () => { if (ws !== socket) return; ws = null; qq.connected = false; if (!opened) failedConnects++; if (qq.state === 'connected') setState('reconnecting'); if (!closed) reconnectTimer = setTimeout(connect, cfg.reconnectMs); });
     socket.on('error', (err) => { logger.debug(`OneBot socket: ${err.message}`); });
   }
-  /** Conversations that wrote to her lately: "user:<n>" / "group:<n>" → last message time (sendGate). */
-  const recent = new Map();
   // Per private chat: what they last said (an echo is measured against it) and whether her last reply closed on a question.
   function onEvent(ev) {
     // NapCat refusing the token while the key sits in Authorization: send the key in its own header only.
@@ -921,8 +893,6 @@ export function apply(ctx, config = {}, deps = {}) {
       ...(replyTo !== undefined && replyTo !== null && replyTo !== '' ? { replyTo: String(replyTo) } : {}),
       ...(isGroup ? { mentioned: mentionedSelf(ev, selfId), ...(ev.group_name ? { groupName: String(ev.group_name) } : {}) } : {}) };
     if (fromOwner) lastOwnerAt = Date.now();
-    recent.set(isGroup ? `group:${msg.groupId}` : `user:${msg.userId}`, Date.now());
-    if (recent.size > 500) recent.delete(recent.keys().next().value);
     deliver(msg, seen);
   }
   /** A sticker someone sent: into her collection (downloaded once, in the background) and named in the text she reads. */
@@ -1208,9 +1178,6 @@ export function apply(ctx, config = {}, deps = {}) {
     audit({ kind: 'login-action-refused', tool: exec.name, session: exec.agent?.session?.id, action });
     return { kind: 'deny', reason: prompt('qq.action.login', { action }).trim() };
   });
-
-  /** Would a message to `to` (with these pictures) need his yes? → null, or the reason (sendGate). */
-  qq.gateFor = ({ to, text = '', images = [] }) => sendGate({ to, text, images }, { owner: qq.owner, policy: cfg.sendPolicy, windowMs: cfg.replyWindowMinutes * 60_000, recent: (k) => recent.get(k) });
 
   // Her stickers: keeping one.
   ctx.effect(() => { const offs = [registerLands('qq_sticker_keep', async () => null), registerHers('qq_sticker_keep')]; return () => { for (const f of offs) f(); }; }, 'dsh-dot/qq: keeping a sticker is hers');

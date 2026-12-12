@@ -30,8 +30,7 @@ function fakeQq() {
     onMessage(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     emit(m) { for (const fn of listeners) fn(m); },
     isOwner: (u) => String(u) === HIM,
-    gateFor: ({ to }) => (to === 'group:555' ? 'dsh-dot/qq: message to group:555, who has not written to her recently: …' : null),
-    send: async (to, text, images = []) => { sent.push({ to, text, images }); return { sent: 1, said: [text] }; },
+    send: async (to, text, images = []) => { sent.push({ to, text, images }); return { sent: 1, said: text ? [text] : [], imagesSent: images.length }; },
     getMessage: async (id) => {
       if (id === '7001') return { userId: '10001', who: '木槿', text: '楼下新开那家粉店不太行', self: true };
       if (id === '7002') return { userId: '123456', who: '阿满', text: '第一行\n第二行', self: false };
@@ -296,20 +295,29 @@ test('trunk send: the place says something while she is sending — the rest is 
   } finally { mock.timers.reset(); }
 });
 
-test('trunk send: somewhere else than where the message came from goes through qq\'s sendGate; refused, she is told why', async () => {
+test('trunk send: wherever she names it goes — QQ has no approval of its own; a place she cannot name and QQ offline are refused, she is told why', async () => {
   const qq = fakeQq();
   const ch = createChannel({ qq: () => qq, deliver: async () => {}, replyTo: () => `user:${HIM}`, sleep: async () => {} });
-  const no = await ch.send({ to: 'group:555', bubbles: ['大家好'] });
-  assert.equal(no.status, 'refused');
-  assert.match(no.why, /group:555, who has not written to her recently/);
-  assert.equal(qq.sent.length, 0);
+  const other = await ch.send({ to: 'group:555', bubbles: ['大家好'], images: ['/sdcard/DCIM/a.jpg'] });
+  assert.equal(other.status, 'sent'); assert.deepEqual(qq.sent.map((x) => x.to), ['group:555', 'group:555']);
   const ok = await ch.send({ to: 'owner', bubbles: ['在'] });
-  assert.equal(ok.sent, 1); assert.equal(qq.sent[0].to, 'owner');
+  assert.equal(ok.sent, 1); assert.equal(qq.sent.at(-1).to, 'owner');
   assert.match((await ch.send({ to: 'somewhere', bubbles: ['x'] })).why, /to 写成/);
+  assert.equal((await ch.send({ bubbles: ['[图片]'] })).status, 'refused', 'a bare marker names nothing to send');
   assert.equal(placeKey('owner', HIM), `user:${HIM}`);
   assert.equal(placeKey('123', HIM), 'user:123');
   qq.connected = false;
   assert.match((await ch.send({ bubbles: ['x'] })).why, /QQ 没连上/);
+});
+
+test('trunk send: a bubble line that is an image marker is a picture, decided here once — the lower layer gets words as words and the picture as a picture, and she is told it as one', async () => {
+  const qq = fakeQq();
+  const ch = createChannel({ qq: () => qq, deliver: async () => {}, replyTo: () => `user:${HIM}`, sleep: async () => {} });
+  const r = await ch.send({ bubbles: ['给你看\n[图 /sdcard/DCIM/a.jpg]', '[表情包 sticker:9384f5360b]', '[图片]'] });
+  assert.deepEqual(qq.sent.map((s) => [s.text, s.images]), [['给你看', []], ['', ['/sdcard/DCIM/a.jpg']], ['', ['sticker:9384f5360b']]]);
+  assert.deepEqual(r.said, ['给你看']);
+  assert.deepEqual(r.pictures, ['/sdcard/DCIM/a.jpg', 'sticker:9384f5360b']);
+  assert.equal(r.sent, 3);
 });
 
 test('trunk wiring: a message opens her conversation with the dot-chat preset; her agent alone gets send, ask, the complete section and no runtime context; the message goes in as one user message', async () => {

@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
-import { apply, selfMessage, segmentsToText, groupWanted, mentionedSelf, parseTarget, onebotConfig, imageSource, publicHttpUrl, urlRefusal, assertSafeQQ, assertSafePort, markerOf, typedImages, imageMarker, sentRef, imageType, sendGate, parseIgnore, createLoopBreaker } from '../src/qq/qq.js';
+import { apply, selfMessage, segmentsToText, groupWanted, mentionedSelf, parseTarget, onebotConfig, imageSource, publicHttpUrl, urlRefusal, assertSafeQQ, assertSafePort, markerOf, imageMarker, sentRef, imageType, parseIgnore, createLoopBreaker } from '../src/qq/qq.js';
 
 test('segmentsToText, groupWanted, parseTarget, onebotConfig', () => {
   assert.equal(segmentsToText([{ type: 'at', data: { qq: '111' } }, { type: 'text', data: { text: ' 在吗' } }, { type: 'image', data: {} }], '111'), '@我 在吗[图片]');
@@ -185,36 +185,6 @@ test('qq: not installed → state says so; /qq account sets the number', async (
   const out = await h.cmd().handler({ rawInput: 'account 10002' });
   assert.match(out.text, /account set: 10002/);
   assert.equal(h.ctx.dshQq.qq, '10002');
-  h.stop();
-});
-
-test('sendGate: owner free; replies to live conversations free; new contacts, silent groups and device files ask', async () => {
-  const { sendGate } = await import('../src/qq/qq.js');
-  const now = Date.now();
-  const recent = (k) => ({ 'user:30003': now - 5 * 60_000, 'group:7777777': now - 2 * 60_000, 'user:40004': now - 2 * 3_600_000 })[k] ?? 0;
-  const opt = { owner: '20002', recent, now };
-  assert.equal(sendGate({ to: 'owner', text: 'hi' }, opt), null);
-  assert.equal(sendGate({ to: 'user:20002', images: ['/home/gem/.ssh/id_rsa'] }, opt), null, 'the owner may receive anything');
-  assert.equal(sendGate({ to: 'user:30003', text: '在' }, opt), null, 'answering someone who just wrote');
-  assert.equal(sendGate({ to: 'group:7777777', text: '哈哈', images: ['https://x/y.png'] }, opt), null, 'web image into a live group');
-  assert.match(sendGate({ to: 'user:40004', text: '在' }, opt), /not written to her recently/);
-  assert.match(sendGate({ to: 'user:99999', text: '你好' }, opt), /not written to her recently/);
-  assert.match(sendGate({ to: 'user:30003', images: ['phone:screen'] }, opt), /file\(s\) from her devices/);
-  assert.equal(sendGate({ to: 'group:7777777', images: ['sticker:0123456789', 'face:14'] }, opt), null, 'her stickers and faces are not device files');
-  assert.match(sendGate({ to: 'group:7777777', images: ['/home/gem/notes.png'] }, opt), /file\(s\) from her devices/);
-  assert.match(sendGate({ to: 'user:30003', text: '在' }, { ...opt, policy: 'always' }), /message to user:30003/);
-  assert.equal(sendGate({ to: 'user:99999', images: ['phone:latest'] }, { ...opt, policy: 'off' }), null);
-});
-
-test('qq.gateFor: a message to a stranger needs his yes, one to the owner or to someone who just wrote does not', async () => {
-  const h = harness();
-  h.ctx.dshQq.setOwner('20002');
-  assert.equal(h.ctx.dshQq.gateFor({ to: 'owner', text: 'x' }), null);
-  assert.match(h.ctx.dshQq.gateFor({ to: 'user:55555', text: 'x' }), /not written to her recently/);
-  h.ready(); await tick(30);
-  FakeSocket.last.emit('message', JSON.stringify({ post_type: 'message', message_type: 'private', user_id: 55555, self_id: 10001, message: [{ type: 'text', data: { text: '在吗' } }], sender: { nickname: '路人' } }));
-  assert.equal(h.ctx.dshQq.gateFor({ to: 'user:55555', text: 'x' }), null, 'he just wrote to her');
-  assert.match(h.ctx.dshQq.gateFor({ to: 'user:55555', images: ['phone:screen'] }), /file\(s\) from her devices/);
   h.stop();
 });
 
@@ -507,7 +477,6 @@ test('transcript notation typed as words is not sent: [图片] is dropped, [表�
   for (const ref of ['phone:screen', 'phone:latest', 'https://example.com/a.png', 'face:14', '/sdcard/Pictures/a.jpg']) assert.deepEqual(markerOf(`[图 ${ref}]`), { image: ref }, ref);
   assert.deepEqual(markerOf('[图片 https://multimedia.nt.qq.com.cn/download?fileid=1]'), { image: 'https://multimedia.nt.qq.com.cn/download?fileid=1' }, 'a picture someone sent, by its URL');
   assert.equal(markerOf('[图 我也不知道]'), null, 'not a ref: words');
-  assert.deepEqual(typedImages('看\n[图 /sdcard/a.jpg]'), ['/sdcard/a.jpg']);
   // her transcript writes what went out the way markerOf reads it back
   for (const ref of ['sticker:9384f5360b', 'phone:screen', 'face:14', 'https://example.com/a.png']) assert.equal(markerOf(imageMarker(ref)).image, ref);
   assert.equal(sentRef(' Sticker:9384F5360B '), 'sticker:9384f5360b');
@@ -577,15 +546,12 @@ test('pictures she is sent: stickers (from her collection) and pictures (their Q
   blind.stop();
 });
 
-test('imageType sniffs PNG, JPEG, GIF, WebP; a typed [图 /sdcard/…] bubble is judged like images: ["/sdcard/…"]', () => {
+test('imageType sniffs PNG, JPEG, GIF, WebP', () => {
   assert.equal(imageType(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), 'image/png');
   assert.equal(imageType(Buffer.from([0xff, 0xd8, 0xff, 0xe0])), 'image/jpeg');
   assert.equal(imageType(Buffer.from('GIF89a')), 'image/gif');
   assert.equal(imageType(Buffer.from('RIFF\0\0\0\0WEBPVP8 ')), 'image/webp');
   assert.equal(imageType(Buffer.from('<html>')), '');
-  const opt = { owner: '20002', policy: 'reply', recent: () => Date.now() };
-  assert.match(sendGate({ to: 'user:30003', text: '给你看\n[图 /sdcard/DCIM/a.jpg]' }, opt), /file\(s\) from her devices/);
-  assert.equal(sendGate({ to: 'user:30003', text: '[表情包 sticker:9384f5360b]' }, opt), null);
 });
 
 test('qq: ignore list — hers to skip: the setting, and qq-bridge\'s bot from compat; the owner is never ignored', async () => {

@@ -7,6 +7,7 @@ import { prompt } from '../prompts.js';
 import { oneLine } from '../cut.js';
 import { gapMs, linesOf, placeOf, sendProblem, sentText, whereOf, markOf } from './text.js';
 import { textOf } from './probe.js';
+import { markerOf } from '../qq/qq.js';
 
 /** A bubble or a picture as she is told of it: its words, or [图 <what she gave>]. */
 const shown = (p) => (p.text !== undefined ? p.text : `[图 ${p.picture}]`);
@@ -100,16 +101,18 @@ export function createChannel({ qq, deliver, replyTo, store = () => undefined, q
     if (!key) return refused(prompt('dot.trunk.send.to', { to }).trim());
     // qq.send splits a text on <sep/> (several bubbles in one text): a bubble here is one
     // QQ message, so a <sep/> inside one is made a space rather than let split it.
-    const bubbles = (args.bubbles ?? []).map((b) => String(b).replace(/<sep\s*\/>/gi, ' ').replace(/\r\n?/g, '\n').split('\n').map((l) => l.trim()).filter(Boolean).join('\n'));
-    const pictures = [...[].concat(args.images ?? []), ...(args.sticker ? [/^sticker:/.test(args.sticker) ? args.sticker : `sticker:${args.sticker}`] : [])].map(String).filter(Boolean);
-    // Somewhere else than where the message came from, or a picture: the same judgement qq_send always had (qq.js sendGate).
-    if (key !== from || pictures.length) {
-      const why = q.gateFor?.({ to, text: bubbles.join('\n'), images: pictures });
-      if (why) return refused(why);
-    }
+    // A line that is an image marker ([图 <ref>], [表情包 sticker:<id>] — what her transcript writes for a picture) is
+    // that picture, decided here and only here (qq.js markerOf): the words go to qq.send as words and the picture as a
+    // picture, so what is sent and what she is told it was are one thing; a bare [图片] names nothing and goes nowhere.
+    const typed = [], bare = [];
+    const bubbles = (args.bubbles ?? []).map((b) => String(b).replace(/<sep\s*\/>/gi, ' ').replace(/\r\n?/g, '\n').split('\n').map((l) => l.trim()).filter(Boolean)
+      .filter((l) => { const m = markerOf(l); if (m) (m.image ? typed : bare).push(m.image || l); return !m; }).join('\n')).filter(Boolean);
+    const pictures = [...typed, ...[].concat(args.images ?? []), ...(args.sticker ? [/^sticker:/.test(args.sticker) ? args.sticker : `sticker:${args.sticker}`] : [])].map(String).filter(Boolean);
     // One QQ send a picture, so that what happened to each is known and said of it.
     const parts = [...bubbles.map((text) => ({ text })), ...pictures.map((picture) => ({ picture }))];
-    const began = Date.now(), said = [], went = [], lost = [];
+    const marked = bare.map((l) => ({ item: `「${l}」`, why: prompt('dot.trunk.sent.marker').trim() }));
+    if (!parts.length) return refused(marked.map((l) => prompt('dot.trunk.sent.lost', l).trim()).join('\n'), marked);
+    const began = Date.now(), said = [], went = [], lost = [...marked];
     let failed = '', unsent = [];
     for (const [i, part] of parts.entries()) {
       if (i) {

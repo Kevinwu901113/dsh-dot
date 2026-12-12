@@ -44,7 +44,7 @@ QQ 的电脑登录码**不接受相册导入，只认摄像头**。她手机的�
 | | |
 |---|---|
 | 消息进来 | 同一个地方（私聊或群）连着来的，那边安静 2 秒（最多 8 秒）合成一条送进她的会话，她空闲时开一轮，正在一轮里时插进下一步。第一行是时间和地方，下面一行一条，行首方括号是代码核对的身份：**只按 QQ 号认你**（`qq.owner`），是 `[他]`；别人是 `[号码] 名字`，名字是对方自己填的，里面的方括号换成全角、正文换行换成 ` / `，谁也冒充不了。引用了哪条，下一行带上原文。群消息叫不叫醒照 `groupPolicy`。见 [INTERFACES.md](INTERFACES.md) §1 |
-| 她回 | 只有 `send`：一次一到三条，一条一条按长度隔开发；不写 `to` 就发回刚才消息来的地方。发的途中那边又来了消息，没发的不发，结果里照实告诉她。**要不要先问你**（`sendPolicy: reply`）：发给你、回最近 30 分钟内找过她的人或群不问；发到别处或带图，`qq.js` 的 `sendGate` 判，要问就不发，理由给她。见 INTERFACES.md §2 |
+| 她回 | 只有 `send`：一次一到三条，一条一条按长度隔开发；不写 `to` 就发回刚才消息来的地方。发的途中那边又来了消息，没发的不发，结果里照实告诉她。发给谁是她自己的判断，QQ 这边没有另一道审批（1.1.1 起，`sendPolicy` 去掉了）；一行写成 `[图 <ref>]` / `[表情包 sticker:<id>]` 的就是那张图，在 `send` 里认一次。见 INTERFACES.md §2 |
 | 图片网址规则 | 只接受公网 `http`/`https`、端口 80/443、不带账号密码；回环、私网、链路本地（含 169.254.169.254）、组播、`localhost`/`*.local`/`*.internal`/单段主机名一律拒绝并报错（NapCat 在 VM 里下载，防止它访问 VM 内部服务）。公网域名解析到内网（DNS rebinding）这里拦不住 |
 | 别人发图给她 | **她直接看得到**：进她会话的消息里的图和表情包，dot/qq 取到字节（图片走 QQ 给的网址，经同一套公网 URL 检查；表情包用 `stickers.js` 里已下载的那份），存进 dsh 的附件仓库，跟在消息里那张图的文字后面。文字不变：`[表情包 sticker:<id>]`、`[图片 <网址>]`。每条消息最多 `imageSeeMax`（4）张，只收 PNG / JPEG / GIF / WebP。没有附件仓库、取不到、存不进：就是纯文字，日志 warn 一次 |
 | 表情包 | 别人发的表情包（QQ 标 `sub_type: 1`；QQ 自带的大表情 mface 的 summary 是 `[？]`、`[doge]` 这种短方括号，也算）进文本是 `[表情包 sticker:<id>]`，同时下载到 `~/.dsh/stickers/`，列表在 `~/.dsh/dsh-qq-stickers.json`（最多 300 张，先进先出）。她 `send` 的 `sticker` 写它的编号就发出去；她和她的手可以用 `qq_sticker_keep` 自己存一张（手机里刚存的图、手机上的路径、网址）。存下的每一张都同步到手机相册的 `dot-stickers`；`/qq stickers` 看 `stickers: N saved · phone: N/M synced`，`/qq stickers sync` 立刻推一次 |
@@ -64,8 +64,6 @@ QQ 的电脑登录码**不接受相册导入，只认摄像头**。她手机的�
 | `wsPort` | `3001` | VM 内的 OneBot WS 端口（只听回环）。dsh 经网关的**认证**路径连它：插件在 VM 的 `/opt/gem/nginx/dsh-dot-napcat.conf` 放一个 `location /dsh-dot/napcat/`，网关先验密钥再转进来 |
 | 校验 | 账号和 `owner` 必须是 5–12 位数字，`wsPort` 必须是 1–65535 的整数（它们会拼进 VM 里的 root shell 命令）；`/qq account`、`/qq owner` 输错直接报错，`dsh-qq.json` 里的非法值按未设置处理并警告 |
 | `groupPolicy` | `mention` | 群消息：`mention`（@她的，或者引用了她发的消息、引用了一条 @ 过她的消息的——回她的话、回别人交代她的那条，也算对她说；只认最近 400 条，重启后重新记）/ `all` / `none`。`/qq group <值>` 可改。旧设置文件里的 `score` 按 `mention` 算 |
-| `sendPolicy` | `reply` | 发消息要不要先问你（`sendGate`，她的 `send` 发到别处或带图时用）：`reply`（见上表）/ `always`（除了你，发谁都问）/ `off`（不问） |
-| `replyWindowMinutes` | `30` | `reply` 策略里"最近给她发过消息"的时间窗 |
 | `imageSeeMax` | `4` | 叫醒她的消息里，每条最多让她看几张图 / 表情包；0 = 只给文字 |
 | `githubProxy` / `DSH_DOT_GITHUB_PROXY` | 无 | 安装脚本下载 GitHub 资源的镜像前缀 |
 | `autoStart` | `true` | 电脑就绪后自动启动 |

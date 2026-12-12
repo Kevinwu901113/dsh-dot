@@ -63,7 +63,6 @@ dsh-dot 的所有个人设置都写在**一个文件**里：
 | 让她的手读你的邮件、日程 | 装对应的插件，再把工具名写进 `compat.handTools` | 见下「借别的插件的工具给手」 |
 | 群聊里插话的规则 | `qq.groupPolicy`：`mention`（被 @，或有人引用她的消息、引用一条 @ 过她的消息时才进来，默认）/ `all` / `none` | |
 | 回复不拆条、不模拟打字 | `qq.typingMsPerChar: 0` | |
-| 发 QQ 的审批松紧 | `qq.sendPolicy`：`reply`（默认）/ `always` / `off` | |
 | 电脑审批多 / 少 | `gate.mode`：`risky`（默认）/ `browser`（每个浏览器动作都问）/ `off` | |
 | 换她的家目录 | `dot.home` | 默认 `~/dot` |
 | **没有硬件虚拟化 / 不要手机** | `phone.enabled: false` | |
@@ -146,8 +145,6 @@ setx DSH_DOT_COMPUTER off
 | `qq` / `owner` | `""` | 她的号 / 你的号（建议用 `/qq account`、`/qq owner`） |
 | `githubProxy` | `""` | GitHub 下载镜像前缀，如 `https://ghfast.top/` |
 | `groupPolicy` | `"mention"` | `mention` / `all` / `none`（旧文件里的 `score` 按 `mention` 算） |
-| `sendPolicy` | `"reply"` | `reply` / `always` / `off` |
-| `replyWindowMinutes` | `30` | `reply` 模式下多久内算"对方找过她" |
 | `imageSeeMax` | `4` | 别人发来的图和表情包，每条消息最多给她看几张；0 只给文字 |
 | `typingMsPerChar` | `60` | 分条发送的打字停顿，0 一次发完 |
 | `ignore` | `""` | 不回复的 QQ 号（别的机器人），逗号或空格分开；qq-bridge 的机器人号自动认出，不用填 |

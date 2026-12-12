@@ -1381,3 +1381,11 @@ Kevin："感觉现在很难给他长任务。他很容易直接结束然后就�
 - 模型请求闸门 `src/llm-gate.js` 和 `llm` 设置组（`workEffort`、`backgroundRpm`、`foregroundQuietSeconds`、`maxBackgroundWaitSeconds`、`holdRetries`）。只留思考强度那一半，挪到 `src/effort.js`（`effortFor`，不写强度就跟随选择器）。
 - 手机：`phone:device` 系统提示段。通知改成进她的会话：几秒内的合成一条 `notice`（INTERFACES.md §1.3）。
 - `account`、`qq_sticker_keep` 是她和她的手的：工具包用 `src/lands.js` 的 `registerHers` 说是她的（她的会话里不藏不拒），也登记了「落在哪」（手拿得到）。
+
+## 12-12：1.1.1（复核修订版建议里的修复）
+
+依据《给 Claude 的修复建议 · dsh-dot 1.1.0 复核修订版》，编号沿用《全项目功能深查》。
+
+- **D3：QQ 自己的发送审批去掉。** `sendGate`、`qq.gateFor`、`qq.sendPolicy`、`qq.replyWindowMinutes` 删了；她发给谁、带不带图是她自己的判断，代码里只剩行为阀「不花钱」。旧设置文件里这两个键还在也没关系，不再读。
+- **Q1：一行图片标记在 `send` 里认一次。** `[图 <ref>]` / `[表情包 sticker:<id>]` 单独一行就是那张图（`qq.js` 的 `markerOf`），字按字交给 `qq.send`，图按图交，她拿到的结果按实际类型写；以前多行气泡里那一行会被当成字原样发出去，整条是标记时下层再解释一遍、结果却记成「说了」。只有 `[图片]` 这种不指向任何图的标记不发，结果里告诉她（`dot.trunk.sent.marker`）。
+

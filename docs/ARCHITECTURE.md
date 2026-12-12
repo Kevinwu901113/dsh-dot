@@ -50,7 +50,7 @@ dot 是一个角色：她是一条 dsh 会话，人设卡是她的系统提示�
 | `src/computer/subprocess.js` | 换掉的 subprocess provider：命令进虚拟机或本机（`routeFor`） |
 | `src/computer/audit.js`、`key.js`、`live-view.js`、`docker.js` | 审计文件、网关密钥、实时桌面、Docker 命令行 |
 | `src/web/web.js` | 宿主的 `web_search` / `web_fetch` 落在哪（不落在任何地方） |
-| `src/qq/qq.js` | QQ 组件：NapCat / SnowLuma、收发、`sendPolicy`（`sendGate` / `qq.gateFor`）、`/qq`、`dshQq` 服务 |
+| `src/qq/qq.js` | QQ 组件：NapCat / SnowLuma、收发、`/qq`、`dshQq` 服务 |
 | `src/qq/stickers.js`、`sticker-sync.js` | 表情包库、同步到手机相册 |
 | `src/compat/qq-bridge.js` | compat 组件：会话归属、工具可见性、`dshDotCompat` 服务 |
 | `src/page/` | dot 设置页（`/dsh-dot/page/`）、它的接口（`/dsh-dot/api`）、诊断包 |
