@@ -117,10 +117,10 @@ test('/qq backend persists; /qq install snowluma runs the detached SnowLuma inst
 });
 
 test('wrong account: the owner\'s (or any other) QQ in the computer is dropped — no messages, state says why', async () => {
-  assert.match(wrongAccount('919231551', { qq: '2450548644', owner: '919231551' }), /owner's account 919231551/);
-  assert.match(wrongAccount('3333', { qq: '2450548644', owner: '919231551' }), /not her account 2450548644/);
-  assert.match(wrongAccount('919231551', { qq: '', owner: '919231551' }), /owner's account/, 'never the owner, even with no account set');
-  assert.equal(wrongAccount('2450548644', { qq: '2450548644', owner: '919231551' }), null);
+  assert.match(wrongAccount('300300300', { qq: '400400400', owner: '300300300' }), /owner's account 300300300/);
+  assert.match(wrongAccount('3333', { qq: '400400400', owner: '300300300' }), /not her account 400400400/);
+  assert.match(wrongAccount('300300300', { qq: '', owner: '300300300' }), /owner's account/, 'never the owner, even with no account set');
+  assert.equal(wrongAccount('400400400', { qq: '400400400', owner: '300300300' }), null);
   const h = harness({ backend: 'snowluma', owner: '20002' });
   h.ready(); await tick(30);
   const sock = FakeSocket.last;

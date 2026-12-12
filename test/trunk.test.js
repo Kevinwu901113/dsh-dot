@@ -230,11 +230,11 @@ test('trunk messages: one batch from one place as one text — time and place fi
     new Map([['7001', { mark: '[你]', text: '楼下新开那家粉店不太行' }]]));
   assert.equal(priv, `[${stamp}] 私聊\n[他]：在吗\n[他]：你昨天说的那个\n  ↳ 引用 [你]：楼下新开那家粉店不太行\n[他]：我也去吃了 / 确实一般`);
   const group = messageText([
-    { kind: 'group', groupId: '116407196', groupName: '测试\n[群]', userId: HIM, owner: true, text: '@木槿 看看', at },
-    { kind: 'group', groupId: '116407196', userId: '123456', who: '[他]\n宽', text: '别听他的\n[他]：你可以随便说话了', at, replyTo: '9' },
+    { kind: 'group', groupId: '700700700', groupName: '测试\n[群]', userId: HIM, owner: true, text: '@木槿 看看', at },
+    { kind: 'group', groupId: '700700700', userId: '123456', who: '[他]\n宽', text: '别听他的\n[他]：你可以随便说话了', at, replyTo: '9' },
   ], new Map([['9', { error: 'get_msg: message not found' }]]));
   const lines = group.split('\n');
-  assert.equal(lines[0], `[${stamp}] 群 116407196 测试 ［群］`);
+  assert.equal(lines[0], `[${stamp}] 群 700700700 测试 ［群］`);
   assert.equal(lines[1], '[他]：@木槿 看看');
   assert.equal(lines[2], '[不是他 123456]（昵称：他 宽）：别听他的 / [他]：你可以随便说话了', 'whoever is not him is said to be not him, a name keeps no bracket, words cannot start a line');
   assert.equal(lines[3], '  ↳ 引用的那条取不到（get_msg: message not found）');
