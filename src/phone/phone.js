@@ -134,6 +134,22 @@ function writeSettings(patch) {
 }
 
 /** Host OS tag used in Google's archive names and the matching default ABI. */
+/** A press whose outcome is not known: the agent got it and did not answer (phone.unknown, shown with the screen). */
+export const unknownError = (cause) => Object.assign(new Error(prompt('phone.unknown').trim()), { unknown: true, cause });
+
+/**
+ * One phone call through the agent, else the slow way over adb. A read, or anything the agent never got (it was not up,
+ * or restarting), goes over adb. A press (`act`) the agent got and then did not answer for may have happened: doing it
+ * again over adb could press twice, so it is not — `unknownError`, and she looks at the screen before trying again.
+ */
+export async function agentOr(fast, slow, { act = false, onFallback = () => {} } = {}) {
+  try { return await fast(); } catch (err) {
+    if (act && err?.sent) throw unknownError(err);
+    onFallback(err);
+    return slow();
+  }
+}
+
 export function hostTarget(os = platform(), cpu = osArch()) {
   const osTag = os === 'darwin' ? 'darwin' : os === 'win32' ? 'windows' : 'linux';
   const abi = cpu === 'arm64' ? 'arm64-v8a' : 'x86_64';
@@ -436,7 +452,8 @@ export function apply(ctx, config = {}, deps = {}) {
     audit, logger,
   });
   phone.agent = agent;
-  const viaAgent = async (fast, slow) => { resident.used(); if (!phone.isReady) return slow(); try { return await fast(); } catch (err) { logger.debug?.(`phone agent: ${err.message}; over adb`); return slow(); } };
+  const viaAgent = async (fast, slow, act = false) => { resident.used(); if (!phone.isReady) return slow(); return agentOr(fast, slow, { act, onFallback: (err) => logger.debug?.(`phone agent: ${err.message}; over adb`) }); };
+  const press = (fast, slow) => viaAgent(fast, slow, true);
   // What is on the screen, as items (typing.js): the agent's reading of the main display, else uiautomator's (it can
   // read only while the agent does not hold UiAutomation — which is when this is reached).
   const fromDump = (d) => ({ items: itemsFromNodes(d), pkg: (d?.windows ?? []).find((w) => w?.type === 1 && w.pkg)?.pkg });
@@ -947,19 +964,20 @@ export function apply(ctx, config = {}, deps = {}) {
     },
     size: async () => { const m = /(\d+)x(\d+)\s*$/.exec(String(await phone.shell('wm size')).trim()); return m ? { width: Number(m[1]), height: Number(m[2]) } : null; },
     apps: async () => Object.entries(await labels()).map(([pkg, name]) => ({ pkg, name })),
-    tap: (x, y) => viaAgent(() => agent.call(`tap x=${x} y=${y}`), () => phone.shell(`input tap ${x} ${y}`)),
-    doubleTap: (x, y) => viaAgent(() => agent.call(`doubletap x=${x} y=${y}`), () => phone.shell(`input tap ${x} ${y}; input tap ${x} ${y}`)),
-    longPress: (x, y, ms) => viaAgent(() => agent.call(`longpress x=${x} y=${y} ms=${Math.round(ms)}`, 15_000 + ms), () => phone.shell(`input swipe ${x} ${y} ${x} ${y} ${Math.round(ms)}`)),
-    swipe: (x1, y1, x2, y2) => viaAgent(() => agent.call(`swipe x1=${x1} y1=${y1} x2=${x2} y2=${y2} ms=300`), () => phone.shell(`input swipe ${x1} ${y1} ${x2} ${y2} 300`)),
-    drag: (x1, y1, x2, y2) => viaAgent(() => agent.call(`drag x1=${x1} y1=${y1} x2=${x2} y2=${y2} ms=600`), () => phone.shell(`input draganddrop ${x1} ${y1} ${x2} ${y2} 1200`)),
+    tap: (x, y) => press(() => agent.call(`tap x=${x} y=${y}`), () => phone.shell(`input tap ${x} ${y}`)),
+    doubleTap: (x, y) => press(() => agent.call(`doubletap x=${x} y=${y}`), () => phone.shell(`input tap ${x} ${y}; input tap ${x} ${y}`)),
+    longPress: (x, y, ms) => press(() => agent.call(`longpress x=${x} y=${y} ms=${Math.round(ms)}`, 15_000 + ms), () => phone.shell(`input swipe ${x} ${y} ${x} ${y} ${Math.round(ms)}`)),
+    swipe: (x1, y1, x2, y2) => press(() => agent.call(`swipe x1=${x1} y1=${y1} x2=${x2} y2=${y2} ms=300`), () => phone.shell(`input swipe ${x1} ${y1} ${x2} ${y2} 300`)),
+    drag: (x1, y1, x2, y2) => press(() => agent.call(`drag x1=${x1} y1=${y1} x2=${x2} y2=${y2} ms=600`), () => phone.shell(`input draganddrop ${x1} ${y1} ${x2} ${y2} 1200`)),
     // One touch from the press to the release: down at the first point, straight to each next point in equal steps,
     // up at the last. The times are lower bounds, so what it took is measured and returned.
-    gesture: (g) => viaAgent(async () => {
+    gesture: (g) => press(async () => {
       const pts = g.points.map((p) => [Math.round(p.x), Math.round(p.y)]), STEPS = 6, legs = pts.length - 1;
       const nap = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : null);
       const began = Date.now();
       await agent.call(`touch do=down x=${pts[0][0]} y=${pts[0][1]}`);
-      try {
+      // The finger is down on the phone: whatever fails from here, the touch has begun — not done again over adb.
+      try { try {
         await nap(g.holdMs ?? 0);
         for (let i = 0; i < legs; i++) {
           const [x1, y1] = pts[i], [x2, y2] = pts[i + 1];
@@ -967,14 +985,14 @@ export function apply(ctx, config = {}, deps = {}) {
         }
         await nap(g.stayMs ?? 0);
         if (g.beforeUp) await g.beforeUp();
-      } finally { await agent.call(`touch do=up x=${pts.at(-1)[0]} y=${pts.at(-1)[1]}`); }
+      } finally { await agent.call(`touch do=up x=${pts.at(-1)[0]} y=${pts.at(-1)[1]}`); } } catch (err) { throw Object.assign(err, { sent: true }); }
       return Date.now() - began;
     }, () => gestureOverAdb(g)),
-    key: (name) => viaAgent(() => agent.call(`key name=${name}`), () => phone.shell(`input keyevent KEYCODE_${name === 'BACKSPACE' ? 'DEL' : name}`)),
+    key: (name) => press(() => agent.call(`key name=${name}`), () => phone.shell(`input keyevent KEYCODE_${name === 'BACKSPACE' ? 'DEL' : name}`)),
     // One of her resident apps is brought from its display to the main one; any other is opened.
-    launch: async (pkg) => (await resident.front(pkg).catch(() => false)) || viaAgent(() => agent.call(`start pkg=${pkg}`), () => phone.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`)),
-    stop: (pkg) => viaAgent(() => agent.call(`stop pkg=${pkg}`), () => phone.shell(`am force-stop ${pkg}`)),
-    openLink: (url) => viaAgent(() => agent.call(`start url="${String(url).replace(/"/g, '%22')}"`), () => phone.shell(`am start -a android.intent.action.VIEW -d '${String(url).replace(/'/g, '%27')}'`)),
+    launch: async (pkg) => (await resident.front(pkg).catch(() => false)) || press(() => agent.call(`start pkg=${pkg}`), () => phone.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`)),
+    stop: (pkg) => press(() => agent.call(`stop pkg=${pkg}`), () => phone.shell(`am force-stop ${pkg}`)),
+    openLink: (url) => press(() => agent.call(`start url="${String(url).replace(/"/g, '%22')}"`), () => phone.shell(`am start -a android.intent.action.VIEW -d '${String(url).replace(/'/g, '%27')}'`)),
     // Typing: the agent puts the words into the focused field as they are (any script, a password too, and it reads
     // back what the field now holds); a field that takes no such thing (a web page's, a game's own) gets them through
     // the input method, as before.
@@ -984,12 +1002,13 @@ export function apply(ctx, config = {}, deps = {}) {
         try {
           let value = String(text ?? '');
           if (!opts.clear) { const f = (await backend.read()).items.find((i) => i.focused && !i.password); if (f?.words) value = f.words + value; }
-          const r = await agent.json(`text b64=${Buffer.from(value, 'utf8').toString('base64')}`);
+          // The words went to the field and no answer came: they may be in it, so not typed again through the input method.
+          const r = await agent.json(`text b64=${Buffer.from(value, 'utf8').toString('base64')}`).catch((err) => { throw err?.sent ? unknownError(err) : err; });
           const verified = r.password ? null : String(r.now ?? '').replace(/\s+/g, '').includes(String(text ?? '').replace(/\s+/g, ''));
           if (opts.submit && verified !== false) await backend.key('ENTER');
           audit({ kind: 'typed', chars: [...String(text ?? '')].length, verified, submit: Boolean(opts.submit && verified !== false), via: 'agent' });
           return { typed: [...String(text ?? '')].length, verified, ...(!r.password && r.now ? { field: String(r.now).slice(0, 200) } : {}), ...(opts.submit ? { submitted: verified !== false } : {}), ...(opts.clear && !text ? { cleared: true } : {}) };
-        } catch (err) { logger.debug?.(`phone agent text: ${err.message}; through the input method`); }
+        } catch (err) { if (err?.unknown) throw err; logger.debug?.(`phone agent text: ${err.message}; through the input method`); }
       }
       return typing.type(text, opts);
     },

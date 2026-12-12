@@ -47,7 +47,7 @@ async function herSystem({ memory = '', ask = false }) {
 
 export const entries = [
   { id: 'phone-tools', group: 'system', name: '手机的工具（手拿到的）', note: '手机就是这七个工具：说明（.look-tool 等）和工具的返回就是手知道的全部。每个动作回同一个样子：第一行前台 App 和这一步做了什么，屏幕上读得出的字和上一次一样时照实说只是字一样（图片、网页里的字读不出来），下面一行一个东西 [号] 类型「字」(x,y)（类型词在 phone.kinds）。号、字在动手前对着新读的屏幕再认一次；认不准就不做，带着现在的屏幕说一句为什么。所有返回的句子在 phone.said（每行 键=句子；lands.* 是给闸看的「这一步落在哪」）',
-    files: ['phone.look-tool', 'phone.tap-tool', 'phone.type-tool', 'phone.swipe-tool', 'phone.key-tool', 'phone.open-tool', 'phone.wait-tool', 'phone.said', 'phone.kinds'],
+    files: ['phone.look-tool', 'phone.tap-tool', 'phone.type-tool', 'phone.swipe-tool', 'phone.key-tool', 'phone.open-tool', 'phone.wait-tool', 'phone.said', 'phone.unknown', 'phone.kinds'],
     render: async () => {
       const T = await import('../src/phone/tools.js');
       const screens = [

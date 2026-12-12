@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AGENT_INFO, AGENT_JAR, createAgent, frame, frameReader } from '../src/phone/agent.js';
 import { agentSource } from '../scripts/phone-agent-source.mjs';
+import { agentOr } from '../src/phone/phone.js';
 
 test('phone agent: vendor/dsh-dot-phone.jar is the build of android/phone-agent as it is (else: scripts/build-phone-agent.sh)', () => {
   const info = JSON.parse(readFileSync(AGENT_INFO, 'utf8'));
@@ -106,3 +107,23 @@ test('phone agent: a watched display\'s lines that only changed their time are n
   const out = execFileSync('java', ['-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-cp', dir, 'dev.dshdot.phone.LinesCheck'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('\n');
   assert.deepEqual(out, ['[]', '[阿青,QX7052刚刚朋友在线,, 周末羽毛球（？,未读39条消息,小周: 昨天那份表刚刚有群友在线,, 39]', '||false|false']);
 });
+
+test('phone agent P1: a press the agent got and did not answer for is not pressed again over adb — said as not known; a read, or a press the agent never got, still goes over adb', async () => {
+  const p = phone();
+  await p.agent.call('ping');
+  p.alive = false;
+  const lost = await p.agent.call('tap x=1 y=2').catch((e) => e);
+  assert.equal(lost.sent, true, 'written, then the connection broke: it may have run');
+  const early = await p.agent.call('tap x=1 y=2').catch((e) => e);
+  assert.match(early.message, /restarting/); assert.ok(!early.sent, 'never written');
+  const overAdb = [];
+  const slow = (what) => async () => { overAdb.push(what); return 'adb'; };
+  const sent = () => Promise.reject(Object.assign(new Error('no answer to tap in 15000 ms'), { sent: true }));
+  await assert.rejects(agentOr(sent, slow('tap'), { act: true }), (e) => e.unknown === true && /可能已经做了/.test(e.message));
+  assert.deepEqual(overAdb, [], 'not pressed twice');
+  assert.equal(await agentOr(() => Promise.reject(early), slow('tap'), { act: true }), 'adb', 'the agent never got it: over adb');
+  assert.equal(await agentOr(sent, slow('dump')), 'adb', 'a read is asked again over adb');
+  assert.equal(await agentOr(() => Promise.reject(new Error('bad target')), slow('key'), { act: true }), 'adb', 'an error answer: the agent said it did not do it');
+  assert.deepEqual(overAdb, ['tap', 'dump', 'key']);
+});
+

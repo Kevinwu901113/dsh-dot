@@ -124,12 +124,14 @@ export function createAgent({ adb, spawn, connect = (port) => createConnection({
     return sock;
   }
 
-  /** A command; its answer as a Buffer. An "ERR:" answer throws with the agent's words, a broken connection too. */
+  /** A command; its answer as a Buffer. An "ERR:" answer throws with the agent's words, a broken connection too —
+   *  that one, and no answer in time, with `sent: true`: the command went and may have run. */
   function call(cmd, ms) {
     const run = queue.then(async () => {
       const s = await ready();
       let b;
-      try { b = await ask(s, cmd, ms); } catch (err) { down(err.message); throw err; }
+      // Past this point the command was written: no answer or a broken connection does not say whether it ran (`sent`).
+      try { b = await ask(s, cmd, ms); } catch (err) { down(err.message); throw Object.assign(err, { sent: true }); }
       if (isErr(b)) throw new Error(b.toString('utf8').slice(4));
       return b;
     });

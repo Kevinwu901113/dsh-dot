@@ -25,7 +25,7 @@
 | | 被拒 | 不是她的工具 `dot.trunk.refused.tool`；不在她文件夹里 `dot.trunk.refused.path`；提醒定到了别的会话 `dot.trunk.refused.schedule` |
 | 阀门 | 碰到钱 / 她的 `send` 给阀门看的那一行 | `dot.trunk.gate.money` / `dot.trunk.send.lands` |
 | 她的手 | 手一开始拿到的那段 | `dot.trunk.hand.note` |
-| | 手机的工具 | `phone.look-tool` `phone.tap-tool` `phone.type-tool` `phone.swipe-tool` `phone.key-tool` `phone.open-tool` `phone.wait-tool`；结果里的话 `phone.said` `phone.kinds` |
+| | 手机的工具 | `phone.look-tool` `phone.tap-tool` `phone.type-tool` `phone.swipe-tool` `phone.key-tool` `phone.open-tool` `phone.wait-tool`；结果里的话 `phone.said`（一下按了没回话、不知道做没做：`phone.unknown`） `phone.kinds` |
 | | 电脑浏览器的工具 | `computer.open-tool` `computer.look-tool` `computer.act-tool`；结果里的话 `computer.said` `computer.roles` |
 | 表情包 | 她存的表情包清单（`src/qq/stickers.js` 的 `prompt()`；现在没有部件把它放进她的提示词） | `qq.stickers` |
 
