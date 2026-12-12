@@ -417,46 +417,66 @@ export function createMemory(options = {}) {
       if (!today.length && !earlier.length) { memory.lastDiary = day.slice(0, 10); memory.lastDiaryAt = Date.now(); save(); return { skipped: 'nothing happened today' }; }
       const notes = {};
       const note = (bank, n) => { if (n) notes[bank] = notes[bank] ? `${notes[bank]}; ${n}` : n; };
-      let left = today, out = null, first = true;
+      // The day is settled only once every call's reply was read and the diary is on disk: until then the banks' changes
+      // are on a copy (a later call reads the banks as the earlier ones left them), and a reply that is not the day's
+      // JSON, or a diary that could not be written, leaves the day as it was — the notes, the date, the banks — for the
+      // next try, which does the whole day again (each op goes in once).
+      const work = Object.fromEntries(BANKS.map((b) => [b, memory[b]])), changes = [];
+      let left = today, out = null, first = true, n = 0;
       do {
         const part = left.length ? takeChunk(left, cfg.inputChars) : [];
         left = left.slice(part.length);
         const text = [...(first ? earlier : []), ...part.map((l) => transcriptLine(l))].join('\n');
-        first = false;
-        const r = await complete(dailyPrompt({ day, text, banks: { owner: memory.owner, self: memory.self }, limits: cfg.limits }), 'daily');
+        first = false; n++;
+        const r = await complete(dailyPrompt({ day, text, banks: { owner: work.owner, self: work.self }, limits: cfg.limits }), 'daily');
         if (r.raw === undefined) return r;
         try { appendFileSync(files.calls, `${JSON.stringify({ at: new Date().toISOString(), reason, lines: part.length, usage: r.spent, reply: clip(r.raw, 4000) })}\n`); } catch { /* a line less */ }
         out = parseLooseJson(r.raw);
-        for (const bank of BANKS) note(bank, applyOps(bank, out));
+        if (!out) {
+          logger.warn(`daily (${reason}): reply ${n} was not JSON; the day is left for the next try`);
+          audit('daily-unparsed', { reason, call: n, chars: r.raw.length });
+          return { error: 'reply was not JSON' };
+        }
+        for (const bank of BANKS) note(bank, applyOps(bank, out, work, changes));
       } while (left.length);
+      const entry = typeof out.diary === 'string' ? out.diary.trim().replace(/^["“「]|["”」]$/g, '') : '';
+      const rejected = entry ? rejectReason(entry) : '';
+      if (entry && !rejected) {
+        try { appendFileSync(files.diary, `## ${day}\n${entry}\n\n`); } catch (err) {
+          logger.warn(`diary write failed: ${err.message}; the day is left for the next try`);
+          audit('diary-write-failed', { reason, error: clip(err.message, 200) });
+          return { error: `diary write failed: ${err.message}` };
+        }
+      }
+      for (const [bank, before, after] of changes) noteChange(memory, bank, before, after, { by: 'daily' });
+      for (const bank of BANKS) memory[bank] = work[bank];
       memory.lastDiary = day.slice(0, 10); memory.lastDiaryAt = Date.now();
       memory.dayNotes = [];
-      const entry = typeof out?.diary === 'string' ? out.diary.trim().replace(/^["“「]|["”」]$/g, '') : '';
-      if (entry && !rejectReason(entry)) { try { appendFileSync(files.diary, `## ${day}\n${entry}\n\n`); } catch (err) { logger.warn(`diary write failed: ${err.message}`); } }
       save();
-      audit('diary', { reason, lines: today.length, notes: earlier.length, written: Boolean(entry), banks: Object.keys(notes) });
-      logger.info(`daily (${reason}): diary ${entry ? 'written' : 'not written'}${Object.entries(notes).map(([b, n]) => `; ${b} ${n}`).join('')}`);
+      audit('diary', { reason, lines: today.length, notes: earlier.length, written: Boolean(entry && !rejected), ...(rejected ? { rejected } : {}), banks: Object.keys(notes) });
+      logger.info(`daily (${reason}): diary ${entry && !rejected ? 'written' : 'not written'}${Object.entries(notes).map(([b, n]) => `; ${b} ${n}`).join('')}`);
       return { ok: true, diary: entry, banks: notes };
     })();
     try { return await writingDiary; } finally { writingDiary = null; }
   }
-  /** The day's ops on one bank, applied in order with bankOp: one that does not apply is skipped with a warning, the rest go in. */
-  function applyOps(bank, out) {
+  /** The day's ops on one bank of `into`, applied in order with bankOp: one that does not apply is skipped with a warning,
+   *  the rest go in, each change kept in `changes` ([bank, before, after]) to be noted when the day is settled. */
+  function applyOps(bank, out, into, changes) {
     if (out?.[bank] == null) return '';
     let added = 0, replaced = 0;
     const skipped = [];
     for (const op of [].concat(out[bank])) {
-      const r = op && typeof op === 'object' && ['add', 'replace'].includes(op.action) ? bankOp(memory[bank], op, cfg.limits[bank]) : { ok: false, error: `not an add or replace: ${clip(JSON.stringify(op) ?? '', 60)}` };
+      const r = op && typeof op === 'object' && ['add', 'replace'].includes(op.action) ? bankOp(into[bank], op, cfg.limits[bank]) : { ok: false, error: `not an add or replace: ${clip(JSON.stringify(op) ?? '', 60)}` };
       if (!r.ok) { skipped.push(r.error); continue; }
       if (r.note) continue;
-      noteChange(memory, bank, memory[bank], r.entries, { by: 'daily' });
-      memory[bank] = r.entries;
+      changes.push([bank, into[bank], r.entries]);
+      into[bank] = r.entries;
       if (op.action === 'add') added++; else replaced++;
     }
     for (const e of skipped) logger.warn(`daily: ${bank} op skipped (${e})`);
     if (skipped.length) audit('daily-op-skipped', { bank, errors: skipped.map((e) => clip(e, 200)) });
     if (!added && !replaced && !skipped.length) return '';
-    return `+${added} added, ${replaced} replaced${skipped.length ? `, ${skipped.length} skipped` : ''} → ${bankUsage(memory[bank], cfg.limits[bank])}`;
+    return `+${added} added, ${replaced} replaced${skipped.length ? `, ${skipped.length} skipped` : ''} → ${bankUsage(into[bank], cfg.limits[bank])}`;
   }
   // The day's end, at her first event after midnight: the unread lines consolidated first, then the daily call.
   let endingDay = null;

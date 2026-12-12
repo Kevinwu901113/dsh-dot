@@ -5,7 +5,7 @@ process.env.DSH_DOT_FACTS = 'off'; // facts have their own tests; here every mod
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createMemory, dayLabel, transcriptLine, LLM_DEFAULTS } from '../src/memory-main/index.js';
@@ -391,6 +391,44 @@ test('daily run: ops applied in order; one that does not apply is skipped with a
   const q = box();
   assert.deepEqual(await q.mem.diary(), { skipped: 'nothing happened today' });
   assert.equal(q.calls.length, 0);
+});
+
+test('daily M1: a reply that is not the day\'s JSON, first or last of the day\'s calls, leaves the day as it was — the notes kept, the date not moved, nothing applied; tried again, each op goes in once', async () => {
+  const calls = async () => { const h = box({ config: { inputChars: 40 } }); h.say('明早九点半我去洗牙，记一下'); h.say('还有周五交报告，也记一下'); await h.mem.diary(); return h.calls.filter((c) => c.reason === 'daily').length; };
+  const all = await calls();
+  assert.ok(all >= 2, 'the day is read in several calls');
+  for (const bad of [1, all]) {
+    let n = 0, broken = true;
+    const good = (i) => JSON.stringify({ diary: '他说他要去洗牙。', owner: [{ action: 'add', content: `第 ${i} 段记下的` }] });
+    const h = box({ reply: (text, reason) => (reason !== 'daily' ? '{}' : (++n, broken && n === bad ? '我来想想……' : good(n))), config: { inputChars: 40 } });
+    h.say('明早九点半我去洗牙，记一下'); h.say('还有周五交报告，也记一下');
+    const m = h.mem.memory(), was = m.lastDiary;
+    m.dayNotes = [{ from: Date.now() - 1000, at: Date.now(), text: '他说要洗牙' }];
+    const r = await h.mem.diary();
+    assert.ok(r.error, `bad reply ${bad}: an error`);
+    assert.equal(n, bad, 'nothing more asked after the bad reply');
+    assert.equal(m.lastDiary, was); assert.equal(m.dayNotes.length, 1); assert.deepEqual(m.owner, []);
+    assert.ok(!existsSync(join(h.data, 'diary.md')));
+    broken = false; n = 0;
+    assert.equal((await h.mem.diary()).ok, true);
+    assert.deepEqual(m.owner, Array.from({ length: all }, (_, i) => `第 ${i + 1} 段记下的`), 'each call\'s op once');
+    assert.equal(m.dayNotes.length, 0); assert.notEqual(m.lastDiary, was);
+    assert.equal(readFileSync(join(h.data, 'diary.md'), 'utf8').match(/他说他要去洗牙/g).length, 1);
+  }
+});
+
+test('daily M2: the diary that could not be written is not called written — the day is left for the next try, nothing applied; once it can be, it is written once', async () => {
+  const h = box({ reply: (text, reason) => (reason === 'daily' ? JSON.stringify({ diary: '他说他要去洗牙。', owner: [{ action: 'add', content: '他半年洗一次牙' }] }) : '{}') });
+  h.say('明早九点半我去洗牙');
+  const m = h.mem.memory(), was = m.lastDiary;
+  mkdirSync(join(h.data, 'diary.md'), { recursive: true }); // the diary's place cannot take a line
+  const r = await h.mem.diary();
+  assert.ok(r.error); assert.equal(m.lastDiary, was); assert.deepEqual(m.owner, []);
+  assert.ok(!h.warns.some((w) => /diary written/.test(w)));
+  rmSync(join(h.data, 'diary.md'), { recursive: true });
+  assert.equal((await h.mem.diary()).ok, true);
+  assert.deepEqual(m.owner, ['他半年洗一次牙']);
+  assert.equal(readFileSync(join(h.data, 'diary.md'), 'utf8').match(/他说他要去洗牙/g).length, 1);
 });
 
 test('her memory tool: a full bank refuses an add and says what to do; group:<n> and user:<n> find cards; his words only from his turn, as he said them, a group\'s on that group; recall finds them', async () => {
