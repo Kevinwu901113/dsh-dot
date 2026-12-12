@@ -978,7 +978,8 @@ export function apply(ctx, config = {}, deps = {}) {
     return new Promise((resolve, reject) => {
       if (!ws || ws.readyState !== 1) return reject(new Error('QQ is not connected'));
       const id = `dot-${++echo}`;
-      const timer = setTimeout(() => { pending.delete(id); reject(new Error(`${action}: no reply in ${cfg.requestTimeoutMs} ms`)); }, cfg.requestTimeoutMs);
+      // Written and not answered in time (the connection gone after it included): it may have been done — `sent`.
+      const timer = setTimeout(() => { pending.delete(id); reject(Object.assign(new Error(`${action}: no reply in ${cfg.requestTimeoutMs} ms`), { sent: true })); }, cfg.requestTimeoutMs);
       pending.set(id, { resolve, reject, timer });
       ws.send(JSON.stringify({ action, params, echo: id }));
     });
@@ -1066,7 +1067,7 @@ export function apply(ctx, config = {}, deps = {}) {
     const done = () => { const t = setTimeout(() => { const n = (sendingTo.get(key) ?? 1) - 1; if (n > 0) sendingTo.set(key, n); else sendingTo.delete(key); }, 3000); t.unref?.(); };
     // A send that delivered nothing is on record too, with why: the audit never has only the sends that went.
     const mine = (lanes.get(key) ?? Promise.resolve()).then(() => sendNow(target, to, text, images)).catch((err) => {
-      audit({ kind: 'send-failed', to: target, text: String(text ?? '').slice(0, 200), images: [].concat(images ?? []).map((r) => String(r).slice(0, 80)), error: String(err.message).slice(0, 300) });
+      audit({ kind: err?.sent ? 'send-unknown' : 'send-failed', to: target, text: String(text ?? '').slice(0, 200), images: [].concat(images ?? []).map((r) => String(r).slice(0, 80)), error: String(err.message).slice(0, 300) });
       throw err;
     }).then((r) => {
       for (const id of r?.messageIds ?? []) own(id);
@@ -1115,7 +1116,7 @@ export function apply(ctx, config = {}, deps = {}) {
       // (her computer, where the backend runs: it reads file://<path> itself).
       try { ids.push(own((await call(action, { ...target, message: [seg] }))?.message_id)); went.push(sentRef(refs[i])); } catch (err) {
         const where = imageSource(refs[i])?.kind === 'computer' ? prompt('qq.image.where').trim() : '';
-        const e = new Error(prompt('qq.image.refused', { why: err.message, where }).trim());
+        const e = Object.assign(new Error(prompt('qq.image.refused', { why: err.message, where }).trim()), err?.sent ? { sent: true } : {});
         if (!ids.length) throw e; // nothing delivered yet: an ordinary failure
         failed.push({ image: String(refs[i]).slice(0, 80), error: e.message });
       }

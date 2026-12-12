@@ -718,3 +718,35 @@ test('her QQ\'s actions: hers and her hands\' by the server\'s prefix; a call la
   h.stop();
   assert.ok(!isHers(tool) && !hasLands(tool), 'gone with the component');
 });
+
+test('qq send results: a request written and not answered (no reply in time, the connection gone after it) is not known to have failed — sent: true, a picture\'s too; one that never went (not connected) or that QQ answered with an error has failed', async () => {
+  const h = harness({}, { requestTimeoutMs: 40 });
+  h.ready(); await tick(30);
+  const sock = FakeSocket.last, q = h.ctx.dshQq;
+  const answer = (o) => { const r = sock.sent.at(-1); sock.emit('message', JSON.stringify({ echo: r.echo, ...o })); };
+  // no reply: written, not known
+  let e = await q.send('user:30003', '好嘞').catch((x) => x);
+  assert.match(e.message, /no reply in 40 ms/); assert.equal(e.sent, true);
+  // a picture the same
+  e = await q.send('user:30003', '', ['https://example.com/a.png']).catch((x) => x);
+  assert.equal(e.sent, true, 'a picture written and not answered');
+  // the connection drops after the request went: still not known
+  const p = q.send('user:30003', '在吗').catch((x) => x);
+  await tick(5); sock.close();
+  e = await p; assert.equal(e.sent, true);
+  // QQ answered with an error: failed
+  const ws2 = await (async () => { await tick(60); return FakeSocket.last; })();
+  void ws2;
+  h.stop();
+  const k = harness({}, { requestTimeoutMs: 40 });
+  k.ready(); await tick(30);
+  const s2 = FakeSocket.last;
+  const pe = k.ctx.dshQq.send('user:30003', 'x').catch((x) => x);
+  await tick(5); s2.emit('message', JSON.stringify({ echo: s2.sent.at(-1).echo, status: 'failed', retcode: 1200, message: 'friend not found' }));
+  e = await pe; assert.match(e.message, /friend not found/); assert.ok(!e.sent, 'answered: known');
+  s2.readyState = 3;
+  e = await k.ctx.dshQq.send('user:30003', 'x').catch((x) => x);
+  assert.ok(!e.sent, 'never written');
+  k.stop();
+});
+

@@ -365,6 +365,30 @@ test('trunk send: a bubble line that is an image marker is a picture, decided he
   assert.equal(r.sent, 3);
 });
 
+test('trunk send: QQ took it and did not answer — not "not sent": the result says it may have gone and not to send it again; a text, a picture, the bubble after one that went; one QQ refused or never got is still not sent', async () => {
+  const qq = fakeQq(), timeout = () => Object.assign(new Error('send_private_msg: no reply in 15000 ms'), { sent: true });
+  const ch = createChannel({ qq: () => qq, deliver: async () => {}, replyTo: () => `user:${HIM}`, sleep: async () => {} });
+  const real = qq.send;
+  // one text: not known
+  qq.send = async () => { throw timeout(); };
+  let r = await ch.send({ bubbles: ['好嘞'] });
+  assert.equal(r.status, 'unknown'); assert.deepEqual(r.unknown, ['好嘞']);
+  assert.doesNotMatch(sentText(r), /没发出去/); assert.match(sentText(r), /可能已经/);
+  // a picture: not known, not lost
+  r = await ch.send({ images: ['https://example.com/a.png'] });
+  assert.equal(r.status, 'unknown'); assert.deepEqual(r.unknown, ['[图 https://example.com/a.png]']); assert.deepEqual(r.lost ?? [], []);
+  // three bubbles, the second not answered: the first went, the second not known, the third not sent
+  let n = 0;
+  qq.send = async (...a) => { if (++n === 2) throw timeout(); return real(...a); };
+  r = await ch.send({ bubbles: ['开新局了', '还没死', '这局一直压在底下'] });
+  assert.equal(r.status, 'sent'); assert.deepEqual(r.said, ['开新局了']); assert.deepEqual(r.unknown, ['还没死']); assert.deepEqual(r.unsent, ['这局一直压在底下']);
+  assert.match(sentText(r), /「开新局了」/); assert.match(sentText(r), /还没死/); assert.match(sentText(r), /可能已经/);
+  // QQ answered no, or never got it: not sent, as before
+  qq.send = async () => { throw new Error('friend not found'); };
+  r = await ch.send({ bubbles: ['x'] });
+  assert.equal(r.status, 'refused'); assert.match(sentText(r), /没发出去：friend not found/);
+});
+
 test('trunk wiring: a message opens her conversation with the dot-chat preset; her agent alone gets send, ask, the complete section and no runtime context; the message goes in as one user message', async () => {
   const h = host();
   const t = applyTrunk(h.ctx, { home: h.home, herEffort: '', ask: { command: ['echo'], name: 'Gemini' } }, { logger: h.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {} } });

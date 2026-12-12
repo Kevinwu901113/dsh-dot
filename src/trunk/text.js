@@ -108,7 +108,12 @@ export function sentText(v) {
   if (v?.status === 'refused') return lost.length ? lost.join('\n') : prompt('dot.trunk.send.refused', { why: v.why ?? '' });
   const quote = (xs) => xs.map((s) => `「${s}」`).join('\n');
   const said = [quote(v?.said ?? []), ...(v?.pictures ?? []).map((p) => `[图 ${p}]`)].filter(Boolean).join('\n');
-  const out = [prompt('dot.trunk.sent', { n: v?.sent ?? 0, to: v?.to ?? '', said }), ...lost];
+  const unknown = v?.unknown?.length ? prompt('dot.trunk.sent.unknown', {
+    items: v.unknown.map((x) => (x.startsWith('[图 ') ? x : `「${x}」`)).join('\n'), why: v.unknownWhy ?? '',
+    after: v.unsent?.length ? prompt('dot.trunk.sent.unknown.after', { n: v.unsent.length, unsent: quote(v.unsent) }) : '',
+  }) : '';
+  if (v?.status === 'unknown') return [unknown, ...lost].join('\n');
+  const out = [prompt('dot.trunk.sent', { n: v?.sent ?? 0, to: v?.to ?? '', said }), ...(unknown ? [unknown] : []), ...lost];
   if (v?.cancelled) out.push(prompt('dot.trunk.sent.cancelled', { n: v.cancelled, unsent: quote(v.unsent ?? []) }));
   if (v?.failed) out.push(prompt('dot.trunk.sent.failed', { why: v.failed }));
   return out.join('\n');

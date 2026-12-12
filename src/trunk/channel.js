@@ -112,8 +112,10 @@ export function createChannel({ qq, deliver, replyTo, store = () => undefined, q
     const parts = [...bubbles.map((text) => ({ text })), ...pictures.map((picture) => ({ picture }))];
     const marked = bare.map((l) => ({ item: `「${l}」`, why: prompt('dot.trunk.sent.marker').trim() }));
     if (!parts.length) return refused(marked.map((l) => prompt('dot.trunk.sent.lost', l).trim()).join('\n'), marked);
-    const began = Date.now(), said = [], went = [], lost = [...marked];
-    let failed = '', unsent = [];
+    const began = Date.now(), said = [], went = [], lost = [...marked], unknown = [];
+    let failed = '', unsent = [], unknownWhy = '';
+    // QQ took it and did not answer (`sent`): not known whether it went — said so, never as "not sent".
+    const notKnown = (part, err) => { unknown.push(shown(part)); unknownWhy ||= err.message; };
     for (const [i, part] of parts.entries()) {
       if (i) {
         await sleep(gapMs(parts[i - 1].text ?? ''));
@@ -132,14 +134,16 @@ export function createChannel({ qq, deliver, replyTo, store = () => undefined, q
           else lost.push({ item: shown(part), why: r?.failed?.[0]?.error || r?.note || prompt('dot.trunk.sent.nothing').trim() });
         }
       } catch (err) {
-        if (part.picture) { lost.push({ item: shown(part), why: err.message }); continue; }
+        if (part.picture) { if (err?.sent) notKnown(part, err); else lost.push({ item: shown(part), why: err.message }); continue; }
+        // A bubble not known to have gone: the rest wait for her, as after a bubble that failed.
+        if (err?.sent) { notKnown(part, err); unsent = parts.slice(i + 1); break; }
         if (!i) return refused(err.message);
         failed = err.message; unsent = parts.slice(i); break;
       }
     }
-    if (!said.length && !went.length && !unsent.length && lost.length) return refused(lost.map((l) => prompt('dot.trunk.sent.lost', l).trim()).join('\n'), lost);
-    const out = { status: 'sent', to, sent: said.length + went.length, said, pictures: went, lost, cancelled: failed ? 0 : unsent.length, unsent: unsent.map(shown), ...(failed ? { failed } : {}) };
-    audit('trunk-sent', { to: key, sent: said.length, pictures: went.length, cancelled: out.cancelled, ...(lost.length ? { lost: lost.map(clip) } : {}), ...(failed ? { failed: failed.slice(0, 160) } : {}) });
+    if (!said.length && !went.length && !unknown.length && !unsent.length && lost.length) return refused(lost.map((l) => prompt('dot.trunk.sent.lost', l).trim()).join('\n'), lost);
+    const out = { status: said.length || went.length || !unknown.length ? 'sent' : 'unknown', to, sent: said.length + went.length, said, pictures: went, lost, cancelled: failed || unknown.length ? 0 : unsent.length, unsent: unsent.map(shown), ...(failed ? { failed } : {}), ...(unknown.length ? { unknown, unknownWhy } : {}) };
+    audit('trunk-sent', { to: key, sent: said.length, pictures: went.length, cancelled: out.cancelled, ...(unknown.length ? { unknown: unknown.length } : {}), ...(lost.length ? { lost: lost.map(clip) } : {}), ...(failed ? { failed: failed.slice(0, 160) } : {}) });
     return out;
   }
 
