@@ -37,9 +37,7 @@ export const defaults = {
   user: 'gem',
   memory: '4G',
   cpus: 2,
-  // Her disk (the writable root layer), fixed when the computer is created: msb's default is ~4 GB, of
-  // which the image itself takes ~3 — NapCat or SnowLuma with a Linux QQ filled the rest ("no space
-  // left on device" in /qq log). Only a new computer gets it; an existing one keeps its size.
+  // Managed msb root disks grow to this size on startup. Smaller settings never shrink them.
   rootDisk: '16G',
   // microsandbox only: the folder msb keeps the image and her disk in (MSB_HOME of every msb it runs); '' = msb's own
   // default (MSB_HOME from the environment, else ~/.microsandbox). A computer made elsewhere is not moved: a new one is made here.

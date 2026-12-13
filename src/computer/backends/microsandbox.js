@@ -90,7 +90,7 @@ export function createMicrosandboxBackend(config, logger, deps = {}) {
     const quiet = args[0] === 'list' || (args[0] === 'exec' && !args.includes('-d'));
     if (!quiet) logger.info(`msb ${args.join(' ')}`);
     try {
-      const { stdout } = await execFileAsync(bin, args, {
+      const { stdout } = await (deps.execFile ?? execFileAsync)(bin, args, {
         stdio: ['ignore', 'pipe', 'pipe'],
         maxBuffer: 16 * 1024 * 1024,
         timeout: opts.timeout ?? 120_000,
@@ -103,6 +103,22 @@ export function createMicrosandboxBackend(config, logger, deps = {}) {
       const detail = `${err.stdout || ''}\n${err.stderr || ''}`.trim() || err.message;
       logger.warn(`msb ${args[0]} failed after ${Date.now() - started} ms: ${detail.slice(0, 500)}`);
       throw new Error(`msb ${args[0]} failed: ${detail}`, { cause: err });
+    }
+  }
+
+  // Compare msb's provisioned size, never df (filesystem overhead makes even a new disk look smaller).
+  async function growRoot() {
+    const size = /^(\d+)\s*([GM])$/i.exec(String(config.rootDisk ?? '').trim());
+    if (!size) return;
+    const target = Number(size[1]) * (size[2].toUpperCase() === 'G' ? 1024 : 1);
+    try {
+      const info = JSON.parse(await msb(['inspect', name, '--format', 'json'], { timeout: 5000 }));
+      const disk = info.config?.image?.Oci?.root_disk;
+      if (disk?.kind === 'managed' && disk.size_mib > 0 && disk.size_mib < target) {
+        await msb(['modify', name, '--root-disk', String(config.rootDisk)]);
+      }
+    } catch (err) {
+      logger.warn(`computer: could not check or grow the root disk, continuing: ${err.message}`);
     }
   }
 
@@ -189,8 +205,8 @@ export function createMicrosandboxBackend(config, logger, deps = {}) {
       return ['/bin/sh', '-c', 'i=0; until [ ! -e "$4" ] && "$1" exec -u "$2" --no-tty --no-stdin "$3" -- true </dev/null >/dev/null 2>&1; do i=$((i+1)); [ $i -gt 900 ] && { echo "dsh-computer: VM not ready" >&2; exit 125; }; sleep 1; done; shift 4; exec "$@"', 'dsh-computer-wait', bin, user, name, lockFile];
     },
 
-    async rootShell(script) {
-      return msb(['exec', '-u', 'root', '--no-tty', '--no-stdin', name, '--', '/bin/bash', '-c', script]);
+    async rootShell(script, opts) {
+      return msb(['exec', '-u', 'root', '--no-tty', '--no-stdin', name, '--', '/bin/bash', '-c', script], opts);
     },
 
     restartServices,
@@ -245,6 +261,8 @@ export function createMicrosandboxBackend(config, logger, deps = {}) {
         await msb(['start', '-q', name], { timeout: 5 * 60_000 });
       }
 
+      if (all.includes(name) || savedRef) await growRoot();
+
       // 2. Start the image's services unless they are already up (or already starting).
       await startServices(waitHealthy);
       // A freshly created/restored VM is bound to exactly `mounts`.
@@ -280,7 +298,7 @@ export function createMicrosandboxBackend(config, logger, deps = {}) {
       }
       await startServices(waitHealthy);
       // Snapshots form a chain (each restore layers on the previous one, the first shares the base
-      // disk), so older ones cannot be removed without breaking the VM. Each remount adds ~15–20 MB.
+      // disk), so older ones cannot be removed without breaking the VM. The space added depends on what changed since the previous snapshot.
     },
   };
 }

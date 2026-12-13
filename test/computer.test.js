@@ -313,3 +313,27 @@ test('computer.home: msb keeps the image and her disk there — MSB_HOME for eve
     } finally { parent.spawn = was; }
   } finally { rmSync(dirname(dirname(dir)), { recursive: true, force: true }); }
 });
+
+test('msb: grow an existing managed root only when smaller, never recreate or restart', async () => {
+  const { createMicrosandboxBackend } = await import('../src/computer/backends/microsandbox.js');
+  async function boot(size_mib, { kind = 'managed', rootDisk = '16G', running = true, fail = false } = {}) {
+    const calls = [], warnings = [];
+    const b = createMicrosandboxBackend({ name: 'dot-test', rootDisk }, { info() {}, warn(m) { warnings.push(m); } }, {
+      execFile: async (_, args) => {
+        calls.push(args);
+        if (args[0] === 'list') return { stdout: !running && args.includes('--running') ? '' : 'dot-test' };
+        if (args[0] === 'inspect') return { stdout: JSON.stringify({ config: { image: { Oci: { root_disk: { kind, size_mib } } } } }) };
+        if (args[0] === 'modify' && fail) throw Error('not supported');
+        return { stdout: '' };
+      },
+    });
+    await b.ensure({ mounts: [], port: 0, waitHealthy: async () => true });
+    assert.ok(!calls.some(([verb]) => ['remove', 'create', 'stop', 'restart'].includes(verb)));
+    return { changes: calls.filter(([v]) => v === 'modify'), warnings };
+  }
+  assert.deepEqual((await boot(4096)).changes, [['modify', 'dot-test', '--root-disk', '16G']]);
+  assert.equal((await boot(4096, { running: false, rootDisk: '8192M' })).changes.length, 1);
+  for (const s of [16384, 32768, undefined]) assert.deepEqual((await boot(s)).changes, []);
+  assert.deepEqual((await boot(4096, { kind: 'tmpfs' })).changes, []);
+  assert.ok((await boot(4096, { fail: true })).warnings.length);
+});

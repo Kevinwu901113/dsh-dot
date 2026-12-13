@@ -78,7 +78,7 @@ QQ 的电脑登录码**不接受相册导入，只认摄像头**。她手机的�
 
 ## 磁盘
 
-虚拟机的盘很小（0.11.3 之前建的约 4 GB，镜像占 3 GB）。NapCat + 它的 QQ 约 1 GB，SnowLuma + 干净 QQ + Node 24 又 0.5 GB，两个都装过就满了，症状是 SnowLuma 日志 `ENOSPC`、连接正常但收不到消息。`/qq log` 末尾有一行磁盘用量；安装前剩余不足 1.5 GB 会拒绝；`/qq clean` 清安装包残留、QQ 热更新下载、apt 缓存并截短日志，`/qq clean napcat` 再把 NapCat 整个删掉。新建的虚拟机默认 16 GB（computer 的 `rootDisk`）。
+虚拟机的盘很小（0.11.3 之前建的约 4 GB，镜像占 3 GB）。NapCat + 它的 QQ 约 1 GB，SnowLuma + 干净 QQ + Node 24 又 0.5 GB，两个都装过就满了，症状是 SnowLuma 日志 `ENOSPC`、连接正常但收不到消息。`/qq log` 末尾有一行磁盘用量；安装前剩余不足 1.5 GB 会拒绝；`/qq clean` 清安装包残留、QQ 热更新下载、apt 缓存并截短日志，`/qq clean napcat` 再把 NapCat 整个删掉。microsandbox 默认目标容量为 16G，启动时会尝试扩大小于 `computer.rootDisk` 的托管根盘。
 
 ## 已知限制
 

@@ -51,9 +51,9 @@ dsh-dot 的所有个人设置都写在**一个文件**里：
 | 手机内存 / 机型 / 语言 / 时区 | `phone.ramMb`、`phone.device`、`phone.locale`、`phone.timezone` | `ramMb`、`device` 🔒 建立时（同上，删 AVD 重建） |
 | 也弹出模拟器自己的窗口 | `phone.window: true` | 默认不弹，画面在 dsh 的手机标签页和 dot 页面看 |
 | 关掉手机 / 电脑 | dot 页面顶部的开关，或 `/phone off`、`/computer off` | 立刻关机，重启 dsh 也保持关着；`on` 再开。组件仍然加载着，只是机器不开 |
-| **电脑磁盘大一点** | `computer.rootDisk`，如 `"32G"` | 🔒 建立时。已有虚拟机扩不了，要重建：`msb rm -f dsh-computer` 并删 `~/.microsandbox/snapshots/dsh-computer/`（见 [computer.md](computer.md#六维护)），装过的东西和 QQ 登录会丢。0.11.3 之前建的虚拟机只有约 4 GB |
+| **电脑磁盘大一点** | `computer.rootDisk`，如 `"32G"` | 重启 dsh 后，microsandbox 会尝试把已有的托管根盘扩到目标大小。只扩不缩，保留软件和登录。用 `/dot status` 检查实际剩余空间 |
 | 电脑内存 / CPU | `computer.memory`（如 `"6G"`）、`computer.cpus` | 重启 dsh 生效 |
-| 电脑里 QQ 报 `no space left` / `ENOSPC` | 先 `/qq clean`（清缓存和残留），还不够 `/qq clean napcat`（用 SnowLuma 时删掉 NapCat） | 根治是加大 `computer.rootDisk` 重建 |
+| 电脑里 QQ 报 `no space left` / `ENOSPC` | 先用 `/dot doctor` 看电脑根盘，另看宿主机空间 | 根盘太小可调大 `computer.rootDisk` 再重启 dsh。无需删除虚拟机或快照 |
 | 共享文件夹给电脑 | `computer.mounts: ["/Users/你/Projects/a"]` | |
 | **C 盘不够：手机、电脑装到别的盘** | `phone.home`、`computer.home`（dot 页面：「手机·资源 → 安装位置」「电脑 → 数据位置」），如 `"D:\\dsh-phone"`、`"D:\\dsh-computer"` | 重启 dsh 生效。已经装好的**不会搬过去**：新位置重新下载、新建，装过的 App、登录要重来，旧文件夹手动删。`computer.home` 只管 microsandbox；共享文件夹 `~/dsh-computer/workspace` 用 `computer.mounts` 换 |
 | 国内网络下载慢 | QQ 安装：`qq.githubProxy`；虚拟机镜像：`computer.image` 换镜像源 | |
@@ -116,7 +116,7 @@ setx DSH_DOT_COMPUTER off
 
 | 键 | 默认 | 作用 |
 |---|---|---|
-| `rootDisk` | `"16G"` | 磁盘 🔒 建立时 |
+| `rootDisk` | `"16G"` | microsandbox 托管根盘的目标大小（如 `16G` 或 `16384M`），重启生效，只扩不缩 |
 | `home` | `""`（= `MSB_HOME`，没有就是 `~/.microsandbox`） | 数据位置，只管 microsandbox 后端：镜像和她电脑的磁盘放在哪（如 `"D:\\dsh-computer"`）。插件起的每个 `msb` 都带 `MSB_HOME=<这里>`。重启 dsh 生效；已有的电脑不搬，新位置重新下载镜像、新建一台，旧文件夹手动删。Docker 后端的数据在 Docker Desktop 设置的位置 |
 | `memory` / `cpus` | `"4G"` / `2` | 资源上限 |
 | `mounts` | `[]` | 共享文件夹（空 = dsh 启动所在的文件夹，能共享时；否则 `~/dsh-computer/workspace`。桌面版是后者） |

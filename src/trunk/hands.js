@@ -49,12 +49,16 @@ export const tokensOf = (u) => Math.max(0, Number(u?.totalTokens ?? (Number(u?.i
  */
 export function createSpend({ limit, store, now, audit }) {
   const max = Number(limit) > 0 ? Number(limit) : 0, f = (n) => n.toLocaleString('en-US');
-  const kept = () => { const s = store.get('hands'), day = dayOf(now()); return s?.day === day ? s : { day, tokens: 0 }; };
-  let fresh = 0, told = '';
-  const today = () => kept().tokens + fresh, over = () => max > 0 && today() >= max;
+  let usage = store.get('hands'), told = '';
+  const today = (day = dayOf(now())) => usage?.day === day ? usage.tokens : 0;
+  const over = () => max > 0 && today() >= max;
   return {
-    spent(usage) { fresh += tokensOf(usage); if (over() && told !== kept().day) { told = kept().day; audit('trunk-hands-over', { tokens: today(), limit: max }); } },
-    keep() { if (fresh) { const s = kept(); store.set('hands', { day: s.day, tokens: s.tokens + fresh }); fresh = 0; } },
+    spent(u) {
+      const day = dayOf(now());
+      usage = { day, tokens: today(day) + tokensOf(u) };
+      if (max && usage.tokens >= max && told !== day) { told = day; audit('trunk-hands-over', { tokens: usage.tokens, limit: max }); }
+    },
+    keep() { if (usage && usage !== store.get('hands')) store.set('hands', usage); },
     over,
     refusal: () => (over() ? prompt('dot.trunk.hands.over', { used: f(today()), limit: f(max) }) : ''),
     status: () => `手的用量：今天 ${f(today())} token${max ? ` / ${f(max)}（dot.handDayTokens；到了就不再交新的事给手、不再送主动机会，第二天重新算）` : '（dot.handDayTokens 是 0：不设上限）'}`,

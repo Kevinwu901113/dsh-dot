@@ -139,7 +139,7 @@ tailscale serve --bg --https=443 http://127.0.0.1:<dsh 端口>   # 只在你的 
 | `mounts` / `DSH_COMPUTER_MOUNTS` | `[]`（见第三节） | 固定共享的文件夹；环境变量用 `:` 分隔（Windows 用 `;`） |
 | `autoShare` | `false` | `true`：命令在哪个工作区跑就把它共享进虚拟机（以前的默认）；`false`：只共享 `mounts` |
 | `memory` / `cpus` | `4G` / `2` | 虚拟机资源上限 |
-| `rootDisk` | `16G` | 她的磁盘（可写根层）。msb 默认约 4 GB，镜像自己占 3 GB，装了 QQ 就满（`/qq log` 里 `no space left on device`）。**只在新建虚拟机时生效**：已有的虚拟机不能扩，要换大盘得删掉重建（装过的东西和 QQ 登录会丢；0.11.3 之前建的都是 4 GB） |
+| `rootDisk` | `16G` | microsandbox 托管根盘的目标大小。启动已有电脑或从快照恢复后，按 msb 配置容量检查，较小才尝试原地扩大。扩容失败记入电脑日志，继续启动。Docker 不适用 |
 | `publicUrl` / `DSH_COMPUTER_PUBLIC_URL` | 空 | 你暴露出去的 **dsh 本身**的地址（见第四节），实时画面链接用它，用于审批消息和状态接口；不是虚拟机端口 |
 | `apiKey` | 自动生成 | 虚拟机网关密钥（`SANDBOX_API_KEY`）；空则用 `~/.dsh/dsh-computer.key` 里自动生成的那把 |
 | `DSH_COMPUTER_PORT` | `18080` | 虚拟机网关在本机的端口（仅监听 127.0.0.1，需要密钥）；只能用环境变量设置 |
@@ -172,7 +172,7 @@ $MSB rm -f dsh-computer           # 删除虚拟机；若有快照，下次启�
 $MSB snapshot list --group dsh-computer
 ```
 
-每次共享新文件夹都会留下一个磁盘快照（`~/.microsandbox/snapshots/dsh-computer/`；设了 `home` 就在 `<home>/snapshots/dsh-computer/`）。自己在终端里跑 `$MSB` 时，设了 `home` 要先 `export MSB_HOME=<home>`（Windows：`$env:MSB_HOME="D:\dsh-computer"`），不然看到的是默认位置里的那套。快照是链式的，后一个依赖前一个，不能单独删除；每次增加约 15–20MB。虚拟机被误删时，插件下次启动会从最新快照恢复。要回收空间只能整体重置：`$MSB rm -f dsh-computer` 后删除整个快照目录，虚拟机里的状态会一起清空。
+每次共享新文件夹都会留下一个磁盘快照（`~/.microsandbox/snapshots/dsh-computer/`；设了 `home` 就在 `<home>/snapshots/dsh-computer/`）。自己在终端里跑 `$MSB` 时，设了 `home` 要先 `export MSB_HOME=<home>`（Windows：`$env:MSB_HOME="D:\dsh-computer"`），不然看到的是默认位置里的那套。快照按链引用，增量大小取决于期间的写入。保留仍被引用的父快照。虚拟机缺失时，插件下次启动会尝试从最新快照恢复。msb 0.7.8 的 `modify --compact` 合并磁盘层，原有快照仍会占用空间。
 
 ## 七、出问题时
 

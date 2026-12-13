@@ -24,6 +24,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { createJsonStore } from '../fsstore.js';
+import { guestDisks, doctorFor, report as doctorReport } from '../doctor.js';
 import { dshHome, sectionOf, setValues } from '../settings.js';
 import { runPendingReset, NO_BACKFILL } from '../reset.js';
 import { configure as configurePrompts, prompt } from '../prompts.js';
@@ -200,7 +201,10 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   // id, which the host says again when it is due (dsh-dot-trunk.json "set": it does outlive this process).
   const asked = new WeakMap(), named = new Map(), waiting = new Map(), origins = new Map();
   const KEPT = 200;
-  const origin = (id) => { if (!origins.has(id)) { origins.set(id, { to: '', task: '', tokens: 0 }); for (const k of origins.keys()) { if (origins.size <= KEPT) break; origins.delete(k); } } return origins.get(id); };
+  function origin(id) {
+    if (!origins.has(id)) origins.set(id, { to: '', task: '', tokens: 0 });
+    return origins.get(id);
+  }
   const bind = (name) => {
     const id = named.get(name), from = waiting.get(name);
     if (!id || !from) return;
@@ -214,7 +218,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const valve = createValve({ audit, note: probe.note });
 
   // ── her conversation ──
-  let making = 0;
+  let making = 0, opening;
   const hers = (agent) => { const s = agent?.session; return Boolean(s?.id) && (s.id === sessionId || (making > 0 && s.header?.cwd === herDir)); };
   async function open(controller) {
     let made;
@@ -279,7 +283,11 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     const controller = ctx.get('sessionController');
     if (!controller) throw new Error('no sessionController');
     let agent = sessionId ? await live(sessionId) : null;
-    if (!agent) { await open(controller); agent = await live(sessionId); }
+    if (!agent) {
+      opening ??= open(controller).finally(() => { opening = undefined; });
+      const id = await opening;
+      agent = await live(id);
+    }
     if (!agent) throw new Error(`her conversation ${sessionId} could not be reached`);
     setup(agent); // agent/created may have come before this plugin listened (a reload)
     await thinkAt(agent);
@@ -313,8 +321,12 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     if (!noticeTimer) { noticeTimer = setTimeout(flushNotices, deps.noticeMs ?? 1500); noticeTimer.unref?.(); }
   }) ?? (() => {}), 'dsh-dot/trunk: phone notifications'));
   ctx.effect(() => () => { clearTimeout(noticeTimer); }, 'dsh-dot/trunk: notifications waiting');
+  const devices = () => ({ phone: ctx.get('dshPhone'), computer: ctx.get('dshComputer') });
+  const diskText = async () => (await guestDisks(devices())).map(d => `${d.level === 'warn' ? '⚠️ ' : ''}${d.name}：${d.detail}`).join('\n');
+  // Only her existing idle messages carry device readings. No polling or delay on a user's message.
+  const withDisks = async e => deliver({ ...e, text: [e.text, await diskText()].filter(Boolean).join('\n') });
   const busyHands = () => [...hands].filter((id) => ctx.get('agents')?.get?.(id)?.status === 'running').length;
-  const chance = createChance({ settings: cfg.chance, store, now, qq, busy: busyHands, inTurn: () => current?.agent?.status === 'running', over: spend.over, deliver, audit });
+  const chance = createChance({ settings: cfg.chance, store, now, qq, busy: busyHands, inTurn: () => current?.agent?.status === 'running', over: spend.over, deliver: withDisks, audit });
   // The tidy-up (clock.js): her folder versioned, one message of it, and after her turn the host's own compaction,
   // asked for now instead of at its threshold — when that turn was the tidy-up alone and there is enough to fold.
   const born = now();
@@ -330,9 +342,10 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   }
   const night = createNight({
     settings: cfg.night, store, now, since: born, has: () => Boolean(sessionId), busy: busyHands, inTurn: () => current?.agent?.status === 'running',
-    context: () => context, moment: (name) => (name === 'beforeCompact' ? Promise.resolve().then(() => memory.moment?.(name)) : box('moment', name)), deliver, fold, version: versioned, audit,
+    context: () => context, moment: (name) => (name === 'beforeCompact' ? Promise.resolve().then(() => memory.moment?.(name)) : box('moment', name)), deliver: withDisks, fold, version: versioned, audit,
   });
-  const tick = setInterval(() => chance.chance().then(() => night.start()).catch((err) => logger.warn(`trunk: clock: ${err.message}`)), deps.tickMs ?? 60_000);
+  const clockError = err => logger.warn(`trunk: clock: ${err.message}`);
+  const tick = setInterval(() => chance.chance().catch(clockError).then(() => night.start()).catch(clockError), deps.tickMs ?? 60_000);
   tick.unref?.();
   ctx.effect(() => () => clearInterval(tick), 'dsh-dot/trunk: chances and the tidy-up');
 
@@ -475,7 +488,15 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   });
   ctx.on('agent/disposed', ({ agent } = {}) => {
     if (current?.agent === agent) current = null;
-    if (hands.delete(agent?.id)) { box('moment', 'hand', { id: agent.id, live: false }); spend.keep(); } // her memory: a hand went
+    if (hands.delete(agent?.id)) {
+      box('moment', 'hand', { id: agent.id, live: false }); spend.keep();
+      // A result can arrive after disposal. Keep the last KEPT by finish order.
+      const finished = origins.get(agent.id);
+      if (origins.delete(agent.id)) origins.set(agent.id, finished);
+      if (origins.size > hands.size + KEPT) {
+        for (const id of origins.keys()) if (!hands.has(id)) { origins.delete(id); break; }
+      }
+    }
   });
   // Every call of hers and of her hands, first of the hooks: the valve; for a hand's, then her memory's check (who = hand).
   ctx.on('tools/pre-execute', async (exec, next) => {
@@ -622,11 +643,12 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   ctx.inject(['commands'], (c) => c.effect(() => c.commands.register({
     name: 'dot',
     description: 'dot: status; "trunk probe" writes and shows what the host really did with her conversation',
-    input: { hint: '[status | memory [...] | trunk probe | trunk chance | trunk night]' },
+    input: { hint: '[status | doctor | memory [...] | trunk probe | trunk chance | trunk night]' },
     handler: async ({ rawInput }) => {
       const arg = String(rawInput ?? '').trim();
       if (arg === 'trunk probe') { const s = probe.write(); return { kind: 'success', text: `${join(dshHome(), PROBE_FILE)}\n${JSON.stringify(s, null, 2).slice(0, 8000)}` }; }
-      if (!arg || arg === 'status') return { kind: 'success', text: status() };
+      if (!arg || arg === 'status') return { kind: 'success', text: [status(), await diskText()].filter(Boolean).join('\n') };
+      if (arg === 'doctor') return { kind: 'success', text: doctorReport(await doctorFor({ ...devices(), compat: ctx.get('dshDotCompat'), home: dshHome() })) };
       if (arg === 'memory' || arg.startsWith('memory ')) {
         if (typeof memory.command !== 'function') return { kind: 'success', text: '这个记忆盒子没有命令' };
         try { return { kind: 'success', text: String(await memory.command(arg.slice(6).trim()) ?? '').slice(0, 8000) || '（盒子没有回话）' }; } catch (err) { return { kind: 'success', text: `记忆盒子的命令出错：${err?.message ?? err}` }; }

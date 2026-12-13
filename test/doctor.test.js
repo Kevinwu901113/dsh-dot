@@ -135,3 +135,26 @@ test('doctor: a phone or computer kept on another drive is checked for room ther
   assert.equal(bad.level, 'bad');
   assert.match(bad.fix, /phone\.home \/ computer\.home/);
 });
+
+test('guest disks: df available blocks inside the two devices, no wake-up or invented zero', async () => {
+  const { doctorFor, guestDisks } = await import('../src/doctor.js');
+  const pc = { isReady: true, backend: { rootShell: async (cmd) => {
+    assert.equal(cmd, 'df -k /');
+    return 'Filesystem 1K-blocks Used Available Use% Mounted on\noverlay 4038336 4028344 9992 100% /';
+  } } };
+  const mobile = { isReady: true, adbExec: async (args) => {
+    assert.deepEqual(args, ['shell', 'df', '-k', '/data']);
+    return { stdout: '/dev/block/dm-44 32847728 7982128 24718144 25% /data/user/0\r\n' };
+  } };
+  const items = await doctorFor({ phone: mobile, computer: pc, home: 'C:/x' }, windows());
+  const root = items.find(i => i.name === '电脑根盘');
+  assert.equal(root.level, 'warn'); assert.match(root.detail, /9.8 MiB/);
+  assert.match(items.find(i => i.name === '手机数据盘').detail, /23.6 GiB/);
+  let calls = 0;
+  mobile.adbExec = async () => { calls++; throw Error('offline'); };
+  pc.backend.rootShell = async () => 'not df';
+  assert.deepEqual(await guestDisks({ computer: pc, phone: mobile }), []);
+  mobile.isReady = false;
+  assert.deepEqual(await guestDisks({ phone: mobile }), []);
+  assert.equal(calls, 1);
+});

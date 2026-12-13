@@ -50,8 +50,8 @@ export function createDockerBackend(config, logger) {
     // Docker cannot add a bind mount to an existing container without recreating it; not supported yet.
     remount: undefined,
 
-    async rootShell(script) {
-      return docker(bin, ['exec', '-u', 'root', name, '/bin/bash', '-c', script]);
+    async rootShell(script, opts) {
+      return docker(bin, ['exec', '-u', 'root', name, '/bin/bash', '-c', script], opts);
     },
 
     /** Shut the container down (the power switch). Its home volume stays; `ensure` starts it again. */

@@ -251,6 +251,25 @@ export function report(items, { onlyProblems = false } = {}) {
   return [head, ...shown.map((i) => `${MARK[i.level]} ${i.name}：${i.detail}${i.fix ? `\n   → ${i.fix.replace(/\n/g, '\n     ')}` : ''}`)].join('\n');
 }
 
+// Read the filesystem in each guest only when it is up. df reports available 1 KiB blocks
+// separately from used blocks (reserved space). A failed probe says nothing about capacity.
+export async function guestDisks({ phone, computer }) {
+  const amount = k => k >= 1048576 ? `${(k / 1048576).toFixed(1)} GiB` : `${(k / 1024).toFixed(1)} MiB`;
+  async function read(name, query) {
+    try {
+      const row = (await query()).trim().split('\n').at(-1).trim().split(/\s+/);
+      const total = Number(row[1]), free = Number(row[3]), used = Number(row[4]?.replace('%', ''));
+      if (!(total > 0 && free >= 0 && free <= total && used >= 0 && used <= 100)) return;
+      return item(name, used >= 90 ? 'warn' : 'ok', `剩余 ${amount(free)} / ${amount(total)}，已用 ${used}%`);
+    } catch { /* device went away or df is unavailable */ }
+  }
+  const opts = { timeout: 3000 };
+  return (await Promise.all([
+    phone?.isReady && read('手机数据盘', async () => (await phone.adbExec(['shell', 'df', '-k', '/data'], opts)).stdout),
+    computer?.isReady && !computer.remounting && read('电脑根盘', () => computer.backend.rootShell('df -k /', opts)),
+  ])).filter(Boolean);
+}
+
 /**
  * Run the doctor against whatever services exist right now (any subset of components):
  * phone/computer are the dshPhone / dshComputer services or undefined.
@@ -259,7 +278,8 @@ export async function doctorFor({ phone, computer, compat, home }, deps) {
   const p = phone?.doctorInfo?.() ?? null;
   if (p && phone.network && p.running) p.network = await phone.network().catch(() => null);
   const c = computer?.doctorInfo?.() ?? null;
-  const items = await diagnose({ phone: p, computer: c, home }, deps);
+  const [items, disks] = await Promise.all([diagnose({ phone: p, computer: c, home }, deps), guestDisks({ phone, computer })]);
+  items.push(...disks);
   // Living next to qq-bridge (dshDotCompat): its own findings, when it is here.
   try { items.push(...((await compat?.doctor?.()) ?? [])); } catch (err) { items.push({ name: 'qq-bridge', level: 'warn', detail: `检查没跑完：${err.message}`, fix: '' }); }
   return items;

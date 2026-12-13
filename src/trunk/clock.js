@@ -86,9 +86,9 @@ export function createChance({ settings, store, now, qq, busy, inTurn, over = ()
     if (!q?.owner) return 'QQ 里没设他的号码（/qq owner），不知道他是谁';
     if (s.off) return 'dot.chance.off 是 true：关着';
     if (!forced && (t < nextChance(s, c, t) || hands || inTurn() || !q.connected || over())) return '';
-    const n = (c.day === dayOf(t) ? c.n ?? 0 : 0) + 1;
-    note({ at: t, day: dayOf(t), n, jit: Math.random() });
     await deliver({ at: t, kind: 'system', text: chanceText({ now: t, him: c.him, her: c.her, hands }), replyTo: 'owner' });
+    const current = st(), n = (current.day === dayOf(t) ? current.n ?? 0 : 0) + 1;
+    note({ at: t, day: dayOf(t), n, jit: Math.random() });
     audit('trunk-chance', { forced, n, him: c.him ?? null, her: c.her ?? null, hands });
     return `送了（今天第 ${n} 次）`;
   }

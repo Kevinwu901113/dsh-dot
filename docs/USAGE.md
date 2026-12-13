@@ -30,11 +30,15 @@ README 讲她是谁、怎么装；这里是装好以后查的东西：组件、�
 ## 命令
 
 ```text
-/dot [status|trunk probe|trunk chance|trunk night]
+/dot [status|doctor|trunk probe|trunk chance|trunk night]
 /phone [on|off|doctor [fix <id>]|accept [GB]|size <GB>|number <号码>|restart|retry|screenshot|notifications|notify [mute|wake <包名>]]
 /computer [on|off]
 /qq [install [snowluma]|backend|account|owner|start|stop|qr|log|clean [napcat]|stickers [sync]|group <mention|all|none>]
 ```
+
+`/dot status` 显示已就绪设备内的空间，电脑看根盘 `/`，手机看 `/data`。使用率达到 90% 时标出提醒。完整体检可用 `/dot doctor`、`/phone doctor` 或 dot 页面的体检。宿主机可用空间另算，设备关机或读取失败时省略对应读数。
+
+她在已有的主动机会和夜间整理消息中看到同样的读数。没有额外定时检查，没有自动清理。
 
 ## 页面
 

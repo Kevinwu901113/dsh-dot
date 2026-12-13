@@ -43,7 +43,7 @@ export const SCHEMA = [
   e('computer', 'image', '电脑', { type: 'enum-or-text', values: ['enterprise-public-cn-beijing.cr.volces.com/vefaas-public/all-in-one-sandbox:latest', 'ghcr.io/agent-infra/sandbox:latest'] }, 'create', '镜像源（国内镜像 / 官方 ghcr）'),
   e('computer', 'memory', '电脑', 'text', 'restart-dsh', '内存上限（如 4G）'),
   e('computer', 'cpus', '电脑', 'int', 'restart-dsh', 'CPU 核数', { min: 1, max: 32 }),
-  e('computer', 'rootDisk', '电脑', 'text', 'create', '磁盘（如 16G）'),
+  e('computer', 'rootDisk', '电脑', 'text', 'restart-dsh', '磁盘（如 16G，microsandbox 已有根盘只扩不缩）'),
   e('computer', 'home', '电脑', 'text', 'restart-dsh', '数据位置：microsandbox 放镜像和她电脑磁盘的文件夹（空 = microsandbox 的默认：环境变量 MSB_HOME，没有就是 ~/.microsandbox；C 盘不够时填别的盘，如 D:\\dsh-computer）。只管 microsandbox 后端，Docker 的数据在 Docker Desktop 设置的位置。改了不会搬走已有的电脑：重启 dsh 后在新位置重新下载镜像、新建电脑（装过的东西和 QQ 登录要重来），旧文件夹留在原处，不要了可以手动删掉'),
   e('computer', 'autoShare', '电脑', 'bool', 'restart-dsh', '命令在哪个文件夹跑，就把那个文件夹共享进电脑（默认关：只共享 mounts 里列的，没列就只有 ~/dsh-computer/workspace；关掉后，以前自动共享的会在下次开机时撤掉）'),
   e('computer', 'backend', '电脑', choice('auto', 'microsandbox', 'docker'), 'restart-dsh', '虚拟机后端'),

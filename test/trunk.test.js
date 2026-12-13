@@ -1474,3 +1474,66 @@ test('trunk bench (development): a plan of hands with a fixed input, one after a
   assert.deepEqual(shells.filter((l) => l.startsWith('input')), ['input keyevent KEYCODE_HOME', 'input keyevent KEYCODE_HOME']);
   assert.equal(watchers.size, 0);
 });
+
+test('disk status on /dot status and her existing chance, no extra check on a user message', async () => {
+  const h = host(), get = h.ctx.get;
+  let reads = 0;
+  const phone = { isReady: true, adbExec: async () => { reads++; return { stdout: 'dev 4194304 1048576 3145728 25% /data' }; } };
+  h.ctx.get = k => k === 'dshPhone' ? phone : get(k);
+  const t = bootNew(h);
+  await t.deliver({ kind: 'message', text: 'hello', place: 'owner' });
+  assert.equal(reads, 0);
+  assert.match((await h.cmd().handler({ rawInput: 'status' })).text, /手机数据盘.*3.0 GiB/);
+  await t.chance(true);
+  assert.match(JSON.stringify(her(h).followed.at(-1)), /手机数据盘.*3.0 GiB/);
+  assert.equal(reads, 2);
+  h.stop();
+});
+
+test('patch 111 C1: cold concurrent deliveries share one conversation, not their messages', async () => {
+  const h = host(), t = bootNew(h);
+  try {
+    await Promise.all(['a', 'b'].map(text => t.deliver({ kind: 'message', text, place: 'owner' })));
+    assert.equal(h.created.length, 1);
+    assert.equal(her(h).followed.length, 2);
+  } finally { h.stop(); }
+});
+
+test('patch 111 H1: finished hands never evict a still running hand and its token limit', async () => {
+  const h = host(), t = applyTrunk(h.ctx, { home: h.home, handTaskTokens: 100 }, { logger: h.ctx.logger() });
+  try {
+    await t.deliver({ kind: 'message', text: 'hello', place: 'group:123', replyTo: 'group:123' });
+    const long = await startHand(h, 'long', 'long', { prompt: 'long' });
+    await h.emit('session/event', { id: long.id }, used(110));
+    for (let i = 0; i < 200; i++) {
+      const agent = asChild(child('short' + i));
+      await h.emit('agent/created', { agent });
+      await h.emit('agent/disposed', { agent });
+    }
+    const run = h.handlers['tools/pre-execute'][0];
+    assert.equal((await run({ name: 'bash', input: {}, agent: long }, async () => 'ran')).kind, 'deny');
+    await h.emit('agent/disposed', { agent: long });
+    await stepOf(h)([settledMsg(long.id, 'completed', ['Its closing message:', 'done'])]);
+    assert.equal(t.replyTo(), 'group:123');
+  } finally { h.stop(); }
+});
+
+test('patch 111 H2: usage pending at midnight stays with the day it was spent', async () => {
+  const { createSpend } = await import('../src/trunk/hands.js');
+  let time = +new Date(2026, 11, 12, 23, 59);
+  const store = new Map(), spend = createSpend({ limit: 100, store, now: () => time, audit() {} });
+  spend.spent({ totalTokens: 110 });
+  time += 120000;
+  assert.equal(spend.over(), false);
+  spend.spent({ totalTokens: 5 }); spend.keep();
+  assert.equal(store.get('hands').tokens, 5);
+});
+
+test('patch 111 T3: a failed chance does not consume quota or restart the clock', async () => {
+  const { createChance } = await import('../src/trunk/clock.js');
+  const store = new Map();
+  const chance = createChance({ store, now: Date.now, qq: fakeQq, busy: () => 0, audit() {}, deliver: async () => { throw Error('offline'); } });
+  const before = store.get('chance');
+  await assert.rejects(chance.chance(true), /offline/);
+  assert.deepEqual(store.get('chance'), before);
+});
