@@ -963,7 +963,7 @@ export function apply(ctx, config = {}, deps = {}) {
       } catch { return null; }
     },
     size: async () => { const m = /(\d+)x(\d+)\s*$/.exec(String(await phone.shell('wm size')).trim()); return m ? { width: Number(m[1]), height: Number(m[2]) } : null; },
-    apps: async () => Object.entries(await labels()).map(([pkg, name]) => ({ pkg, name })),
+    apps: async () => Object.entries(await labels(true)).map(([pkg, name]) => ({ pkg, name })),
     tap: (x, y) => press(() => agent.call(`tap x=${x} y=${y}`), () => phone.shell(`input tap ${x} ${y}`)),
     doubleTap: (x, y) => press(() => agent.call(`doubletap x=${x} y=${y}`), () => phone.shell(`input tap ${x} ${y}; input tap ${x} ${y}`)),
     longPress: (x, y, ms) => press(() => agent.call(`longpress x=${x} y=${y} ms=${Math.round(ms)}`, 15_000 + ms), () => phone.shell(`input swipe ${x} ${y} ${x} ${y} ${Math.round(ms)}`)),
@@ -998,12 +998,12 @@ export function apply(ctx, config = {}, deps = {}) {
     // the input method, as before.
     type: async (text, opts = {}) => {
       resident.wrote(text);
+      // setText replaces the field. Append through the IME, never reconstruct it from display text.
+      if (!opts.clear) return typing.type(text, opts);
       if (phone.isReady) {
         try {
-          let value = String(text ?? '');
-          if (!opts.clear) { const f = (await backend.read()).items.find((i) => i.focused && !i.password); if (f?.words) value = f.words + value; }
           // The words went to the field and no answer came: they may be in it, so not typed again through the input method.
-          const r = await agent.json(`text b64=${Buffer.from(value, 'utf8').toString('base64')}`).catch((err) => { throw err?.sent ? unknownError(err) : err; });
+          const r = await agent.json(`text b64=${Buffer.from(String(text ?? ''), 'utf8').toString('base64')}`).catch((err) => { throw err?.sent ? unknownError(err) : err; });
           const verified = r.password ? null : String(r.now ?? '').replace(/\s+/g, '').includes(String(text ?? '').replace(/\s+/g, ''));
           if (opts.submit && verified !== false) await backend.key('ENTER');
           audit({ kind: 'typed', chars: [...String(text ?? '')].length, verified, submit: Boolean(opts.submit && verified !== false), via: 'agent' });
@@ -1017,8 +1017,8 @@ export function apply(ctx, config = {}, deps = {}) {
   };
   // The apps one can open, by package with the name a person sees (cached a minute).
   let labelCache = { at: 0, map: {} };
-  async function labels() {
-    if (Date.now() - labelCache.at < 60_000) return labelCache.map;
+  async function labels(refresh = false) {
+    if (!refresh && Date.now() - labelCache.at < 60_000) return labelCache.map;
     const map = await viaAgent(async () => Object.fromEntries((await agent.json('apps')).map((a) => [a.pkg, a.label])), async () => Object.fromEntries((await phone.apps()).map((p) => [p, p])));
     labelCache = { at: Date.now(), map };
     return map;

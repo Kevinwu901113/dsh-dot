@@ -101,6 +101,7 @@ function harness({ installed = true, license = true, bootAfter = 1, running = fa
   let cmd, child;
   let polls = 0;
   const run = async (file, args) => {
+    if (args.at(-1) === 'pm list packages com.android.adbkeyboard') return { stdout: 'package:com.android.adbkeyboard' };
     execs.push([file.split('/').slice(-1)[0], ...args]);
     // without the agent: uiautomator's XML, the app in front, the apps
     if (args.at(-1)?.startsWith?.('uiautomator dump')) return { stdout: state.xml ?? '' };
@@ -137,7 +138,8 @@ function harness({ installed = true, license = true, bootAfter = 1, running = fa
     agentCalls.push(cmd);
     if (state.agentDown) throw new Error('agent not up');
     if (/^(dump|settle) /.test(cmd)) return JSON.stringify(state.dump ?? { windows: [] });
-    if (cmd === 'apps') return JSON.stringify([{ pkg: 'com.tencent.mm', label: '微信' }]);
+    if (state.noReply && cmd.startsWith(state.noReply)) throw Object.assign(Error('timeout'), { sent: true });
+    if (cmd === 'apps') return JSON.stringify(state.apps ?? [{ pkg: 'com.tencent.mm', label: '微信' }]);
     if (cmd.startsWith('screenshot')) return 'jpeg';
     return '{"ok":true}';
   };
@@ -677,3 +679,37 @@ test('phone power: switched off in dsh-dot.json → not booted at start; /phone 
   h.stop();
 });
 
+
+test('patch 111 P1: a lost tap acknowledgement through the registered tool does not trigger an adb tap', async () => {
+  const h = harness();
+  try {
+    assert.ok(await until(() => h.ctx.dshPhone.isReady));
+    h.state.noReply = 'tap ';
+    const tool = h.tools.find(t => t.name === 'phone_tap');
+    const r = await tool.execute({ target: [120, 300] });
+    assert.match(JSON.stringify(r), /可能已经做了/);
+    assert.equal(h.agentCalls.filter(c => c.startsWith('tap ')).length, 1);
+    assert.ok(!h.execs.some(a => String(a.at(-1)).startsWith('input tap')));
+  } finally { h.stop(); }
+});
+
+test('patch 111 P2: append inserts text without rewriting a whole field from display labels', async () => {
+  const h = harness();
+  try {
+    assert.ok(await until(() => h.ctx.dshPhone.isReady));
+    await h.tools.find(t => t.name === 'phone_type').execute({ text: 'abc', append: true });
+    assert.ok(!h.agentCalls.some(c => c.startsWith('text ')));
+    assert.ok(h.execs.some(a => String(a.at(-1)).includes('ADB_INPUT_B64 --es msg YWJj')));
+  } finally { h.stop(); }
+});
+
+test('patch 111 P3: open sees an app installed after the last screen read', async () => {
+  const h = harness();
+  try {
+    assert.ok(await until(() => h.ctx.dshPhone.isReady));
+    await h.tools.find(t => t.name === 'phone_look').execute({});
+    h.state.apps = [{ pkg: 'test.newapp', label: 'New' }];
+    await h.tools.find(t => t.name === 'phone_open').execute({ app: 'test.newapp' });
+    assert.ok(h.agentCalls.includes('start pkg=test.newapp'));
+  } finally { h.stop(); }
+});

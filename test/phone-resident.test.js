@@ -101,3 +101,29 @@ test('resident: an app that is not installed is not started; no apps, nothing ma
   await none.putBack(); none.start();
   assert.deepEqual(cmds, []);
 });
+
+test('patch 111 P4: a failed explicit return is visible, the next inspection can still run', async () => {
+  const p = phone();
+  const r = createResident({ pkgs: () => ['my.maya.android'], agent: p.agent, shell: async cmd => {
+    if (cmd.startsWith('am display move-stack') && !p.retry) throw Error('move failed');
+    return p.shell(cmd);
+  } });
+  await assert.rejects(r.putBack(), /move failed/);
+  p.retry = true;
+  await r.putBack();
+  assert.equal(p.where.maya, 2);
+  r.stop();
+});
+
+test('patch 111 P5: stop during display creation leaves no listener or migration', async () => {
+  const p = phone();
+  let finish;
+  p.agent.json = () => new Promise(resolve => { finish = resolve; });
+  const pending = p.r.check();
+  await new Promise(resolve => setImmediate(resolve));
+  p.r.stop();
+  finish({ id: 2 });
+  await pending;
+  assert.equal(p.listened.length, 0);
+  assert.equal(p.where.maya, 0);
+});

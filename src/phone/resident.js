@@ -29,6 +29,7 @@ export function tasksOf(text) {
  */
 export function createResident({ pkgs, shell, agent, notice, audit = () => {}, logger = {}, now = Date.now, size = { w: 720, h: 1600, dpi: 280 }, mergeMs = 10_000, idleMs = 60_000, checkMs = 15_000 }) {
   let display = null, watching = null, lastUsed = 0, timer = null, running = null;
+  let generation = 0; // stop invalidates even a check already waiting for the phone
   const pending = new Map(); let flushAt = null;
 
   // What she typed, the last ten minutes: a chat list shows her own last message as the conversation's newest line,
@@ -48,31 +49,39 @@ export function createResident({ pkgs, shell, agent, notice, audit = () => {}, l
     if (!flushAt) { flushAt = setTimeout(flush, mergeMs); flushAt.unref?.(); }
   };
 
-  async function ensureDisplay() {
+  async function ensureDisplay(run) {
     if (display !== null && (await agent.json('displays')).some((d) => d.id === display && d.owned)) return;
+    if (run !== generation) return;
     watching?.(); watching = null;
-    display = (await agent.json(`display_create name=dsh-dot-resident w=${size.w} h=${size.h} dpi=${size.dpi}`)).id;
+    const created = (await agent.json(`display_create name=dsh-dot-resident w=${size.w} h=${size.h} dpi=${size.dpi}`)).id;
+    if (run !== generation) return;
+    display = created;
     audit({ kind: 'resident-display', display });
   }
   async function ensureWatch() {
     if (watching) return;
     const mine = display;
-    watching = await agent.listen(`watch display=${mine} quiet_ms=1500`, heard, () => { if (display === mine) watching = null; }, { quietMs: 150_000 });
+    let close;
+    close = await agent.listen(`watch display=${mine} quiet_ms=1500`, heard, () => { if (watching === close) watching = null; }, { quietMs: 150_000 });
+    if (display === mine) watching = close; else close();
   }
   const resolve = async (pkg) => String(await shell(`cmd package resolve-activity --brief -c android.intent.category.LAUNCHER ${pkg}`)).trim().split('\n').pop().trim();
 
   /** Make the display if it is not there, start the apps that are not running on it, and move back those on the
    * main display — unless the phone was used within the last minute (`force`: whatever). */
-  async function check({ force = false } = {}) {
+  async function check(run, { force = false } = {}) {
     const want = pkgs();
-    if (!want.length) return;
-    await ensureDisplay();
+    if (!want.length || run !== generation) return;
+    await ensureDisplay(run);
+    if (run !== generation) return;
     await ensureWatch();
     const tasks = tasksOf(await shell('dumpsys activity activities'));
     for (const pkg of want) {
+      if (run !== generation) return;
       const t = tasks.find((x) => x.pkg === pkg);
       if (!t) {
         const comp = await resolve(pkg);
+        if (run !== generation) return;
         if (!comp.includes('/')) continue; // not installed
         await shell(`am start --display ${display} -n ${comp}`);
         audit({ kind: 'resident-start', pkg, display });
@@ -84,8 +93,10 @@ export function createResident({ pkgs, shell, agent, notice, audit = () => {}, l
   }
   const safely = (o) => {
     // one at a time; a check asked for while one runs waits for it
-    running = (running ?? Promise.resolve()).then(() => check(o)).catch((err) => { logger.debug?.(`resident apps: ${err.message}`); });
-    return running;
+    const run = generation;
+    const checkNow = (running ?? Promise.resolve()).then(() => check(run, o));
+    running = checkNow.catch((err) => { logger.debug?.(`resident apps: ${err.message}`); });
+    return o?.report ? checkNow : running;
   };
 
   return {
@@ -110,7 +121,7 @@ export function createResident({ pkgs, shell, agent, notice, audit = () => {}, l
     /** What the check every `checkMs` does: moved back only if the phone was left alone a minute. */
     check: () => safely(),
     /** The hand that used the phone is done: back to their display now. */
-    putBack: () => safely({ force: true }),
+    putBack: () => safely({ force: true, report: true }),
     /** The phone is up: make it all, and check every `checkMs`. */
     start() {
       if (timer || !pkgs().length) return;
@@ -119,7 +130,7 @@ export function createResident({ pkgs, shell, agent, notice, audit = () => {}, l
     },
     /** The phone is going down (or the plugin): what was heard is told, the rest let go. */
     stop() {
-      clearInterval(timer); timer = null;
+      generation++; clearInterval(timer); timer = null;
       watching?.(); watching = null; display = null;
       if (flushAt) { clearTimeout(flushAt); flush(); }
     },
