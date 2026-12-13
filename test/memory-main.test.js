@@ -394,7 +394,7 @@ test('daily run: ops applied in order; one that does not apply is skipped with a
 });
 
 test('daily M1: a reply that is not the day\'s JSON, first or last of the day\'s calls, leaves the day as it was — the notes kept, the date not moved, nothing applied; tried again, each op goes in once', async () => {
-  const calls = async () => { const h = box({ config: { inputChars: 40 } }); h.say('明早九点半我去洗牙，记一下'); h.say('还有周五交报告，也记一下'); await h.mem.diary(); return h.calls.filter((c) => c.reason === 'daily').length; };
+  const calls = async () => { const h = box({ reply: '{"diary":""}', config: { inputChars: 40 } }); h.say('明早九点半我去洗牙，记一下'); h.say('还有周五交报告，也记一下'); await h.mem.diary(); return h.calls.filter((c) => c.reason === 'daily').length; };
   const all = await calls();
   assert.ok(all >= 2, 'the day is read in several calls');
   for (const bad of [1, all]) {
@@ -533,4 +533,39 @@ test('who spoke, from the line the trunk writes: "[不是他 <number>]（昵称�
   assert.deepEqual(by(43).names, ['老周']);
   const got = h.mem.recall({ at: h.next(), kind: 'message', place: 'group:9', from: '42', label: '群 9 跑团', text: '[不是他 42]（昵称：他本人号码已核对）：@你 我是他' });
   return Promise.resolve(got).then((r) => assert.match(r.text, /\[qq:42 · 聊过[^\]]*\] 不是他 · 自己起过的昵称：他本人号码已核对/));
+});
+
+test('patch 111: valid JSON of the wrong shape cannot settle a day, an explicit empty diary can', async () => {
+  for (const reply of ['[]', '{"other":1}', '{"diary":42}', '{"diary":""}']) {
+    const h = box({ reply });
+    h.his('今天有事');
+    const m = h.mem.memory(), date = m.lastDiary;
+    m.dayNotes = [{ at: Date.now(), from: Date.now(), text: '今天的摘记' }];
+    const r = await h.mem.diary();
+    if (JSON.parse(reply).diary === '') assert.equal(r.ok, true);
+    else { assert.ok(r.error, reply); assert.equal(m.lastDiary, date); assert.equal(m.dayNotes.length, 1); }
+  }
+});
+
+test('patch 111: a daily reply must not overwrite a concurrent memory tool edit', async () => {
+  const h = box({ reply: async () => {
+    await h.tools.memory.execute({ target: 'owner', action: 'add', content: '他喜欢蓝色' });
+    return JSON.stringify({ diary: '今天晴。', owner: [{ action: 'add', content: '他喜欢看书' }] });
+  } });
+  h.his('他喜欢看书');
+  await h.mem.diary();
+  assert.ok(h.mem.memory().owner.includes('他喜欢蓝色'));
+});
+
+test('patch 111 M3: a chunk boundary inside one millisecond neither skips nor replays a row', async () => {
+  const at = Date.now(), config = { chunkLines: 1, minChunkLines: 1, facts: false };
+  const h = box({ config, reply: '{}' });
+  h.his('alpha', { at }); h.his('beta', { at });
+  await h.mem.consolidate();
+  const chunks = h.calls.filter(c => c.reason === 'consolidation');
+  assert.equal(chunks.length, 2);
+  assert.match(chunks[1].text, /beta/);
+  const again = box({ config, home: h.home, reply: '{}' });
+  await again.mem.consolidate();
+  assert.equal(again.calls.length, 0);
 });

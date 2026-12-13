@@ -288,7 +288,11 @@ export function createMemory(options = {}) {
     try { appendFileSync(files.transcript, `${JSON.stringify(line)}\n`); } catch (err) { logger.warn(`transcript write failed: ${err.message}`); }
     return line;
   };
-  const sinceCursor = () => lines.filter((l) => l.at > memory.cursor);
+  // Stable transcript order breaks ties. Old cursors consumed the entire millisecond.
+  const sinceCursor = () => {
+    let skip = memory.cursorRows ?? Infinity;
+    return lines.filter(l => l.at > memory.cursor || (l.at === memory.cursor && skip-- <= 0));
+  };
 
   // Her conversation as recall sees it: main left out her current session (in her window already). Here she has one
   // conversation the host compacts, so the box names a stretch of it (memory.window): a new one when it is started or
@@ -397,7 +401,9 @@ export function createMemory(options = {}) {
     const note = typeof out.day === 'string' ? clip(out.day.trim(), 400) : '';
     memory.dayNotes = (memory.dayNotes ?? []).filter((n) => n.at >= startOfToday() - 86400000);
     if (note && !rejectReason(note) && fresh.length) memory.dayNotes.push({ from: fresh[0].at, at: fresh.at(-1).at, text: note });
-    memory.cursor = fresh.at(-1)?.at ?? memory.cursor;
+    const last = fresh.at(-1).at;
+    memory.cursorRows = (last === memory.cursor ? memory.cursorRows : 0) + fresh.filter(l => l.at === last).length;
+    memory.cursor = last;
     memory.consolidations++;
     save();
     { const f = await facts.write(fresh); if (f?.error) logger.warn(`facts not written for ${fresh.length} line(s): ${f.error}`); }
@@ -414,7 +420,7 @@ export function createMemory(options = {}) {
     if (writingDiary) return writingDiary;
     writingDiary = (async () => {
       const from = sinceDayEnd();
-      const today = lines.filter((l) => l.at >= from && l.at > memory.cursor && rejectReason(l.text) !== 'secret');
+      const today = sinceCursor().filter((l) => l.at >= from && rejectReason(l.text) !== 'secret');
       const earlier = (memory.dayNotes ?? []).filter((n) => n.at >= from).map((n) => `[${stamp(n.from)} 到 ${stamp(n.at)} 的摘记] ${n.text}`);
       if (!today.length && !earlier.length) { memory.lastDiary = day.slice(0, 10); memory.lastDiaryAt = Date.now(); save(); return { skipped: 'nothing happened today' }; }
       const notes = {};
@@ -423,7 +429,8 @@ export function createMemory(options = {}) {
       // are on a copy (a later call reads the banks as the earlier ones left them), and a reply that is not the day's
       // JSON, or a diary that could not be written, leaves the day as it was — the notes, the date, the banks — for the
       // next try, which does the whole day again (each op goes in once).
-      const work = Object.fromEntries(BANKS.map((b) => [b, memory[b]])), changes = [];
+      const initial = { owner: memory.owner, self: memory.self }, work = { ...initial }, changes = [];
+      const dayNotes = memory.dayNotes;
       let left = today, out = null, first = true, n = 0;
       do {
         const part = left.length ? takeChunk(left, cfg.inputChars) : [];
@@ -434,14 +441,19 @@ export function createMemory(options = {}) {
         if (r.raw === undefined) return r;
         try { appendFileSync(files.calls, `${JSON.stringify({ at: new Date().toISOString(), reason, lines: part.length, usage: r.spent, reply: clip(r.raw, 4000) })}\n`); } catch { /* a line less */ }
         out = parseLooseJson(r.raw);
-        if (!out) {
-          logger.warn(`daily (${reason}): reply ${n} was not JSON; the day is left for the next try`);
+        if (r.truncated || typeof out?.diary !== 'string') {
+          logger.warn(`daily (${reason}): incomplete reply ${n}; the day is left for the next try`);
           audit('daily-unparsed', { reason, call: n, chars: r.raw.length });
-          return { error: 'reply was not JSON' };
+          return { error: 'incomplete diary reply' };
         }
         for (const bank of BANKS) note(bank, applyOps(bank, out, work, changes));
       } while (left.length);
-      const entry = typeof out.diary === 'string' ? out.diary.trim().replace(/^["“「]|["”」]$/g, '') : '';
+      // The model call yielded. Never commit its stale snapshot over a tool edit or newer notes.
+      if (dayNotes !== memory.dayNotes || BANKS.some(b => memory[b] !== initial[b])) {
+        logger.warn('daily: memory changed while writing, leaving the day open');
+        return { error: 'memory changed while writing' };
+      }
+      const entry = out.diary.trim().replace(/^["“「]|["”」]$/g, '');
       const rejected = entry ? rejectReason(entry) : '';
       if (entry && !rejected) {
         try { appendFileSync(files.diary, `## ${day}\n${entry}\n\n`); } catch (err) {
