@@ -39,22 +39,26 @@ export function itemsFromXml(xml) {
 /**
  * From the phone agent's `dump` (src/phone/agent.js): the windows of a display, topmost first, each with a tree of
  * nodes ({ cls, text, desc, bounds:[l,t,r,b], flags, children }; flags: F focused, p password, S selected, K checked,
- * e enabled, v visible). The keyboard's window is left out (its keys are not on the screen she looks at); the app's
+ * e enabled, v visible, c clickable, s scrollable). The keyboard's window is left out (its keys are not on the screen she looks at); the app's
  * and the system's (status bar, the pulled-down shade, a permission dialog) are kept.
  */
 const IME_WINDOW = 2;
 export function itemsFromNodes(dump) {
   const out = [];
-  const walk = (n) => {
+  let nextGroup = 0;
+  const walk = (n, group) => {
     if (!n || typeof n !== 'object') return;
     const f = String(n.flags ?? '');
+    // Only a shared tap target relates these labels. A nested target or scrolling region ends that relationship.
+    if (f.includes('s')) group = undefined;
+    else if (f.includes('c')) group = f.includes('v') && n.children?.length ? ++nextGroup : undefined;
     if (f.includes('v')) {
       const words = String(n.text || n.desc || '').replace(/\s+/g, ' ').trim();
       const focused = f.includes('F'), type = String(n.cls ?? '');
       const [l, t, r, b] = Array.isArray(n.bounds) ? n.bounds.map(Number) : [0, 0, 0, 0];
-      if (words || focused || FIELD.test(type)) out.push({ words, x: Math.round((l + r) / 2), y: Math.round((t + b) / 2), w: r - l, h: b - t, focused, password: f.includes('p'), ...states(type, { selected: f.includes('S'), checked: f.includes('K'), enabled: f.includes('e') }) });
+      if (words || focused || FIELD.test(type)) out.push({ words, ...(group && { group }), x: Math.round((l + r) / 2), y: Math.round((t + b) / 2), w: r - l, h: b - t, focused, password: f.includes('p'), ...states(type, { selected: f.includes('S'), checked: f.includes('K'), enabled: f.includes('e') }) });
     }
-    for (const c of Array.isArray(n.children) ? n.children : []) walk(c);
+    for (const c of Array.isArray(n.children) ? n.children : []) walk(c, group);
   };
   for (const w of Array.isArray(dump?.windows) ? dump.windows : []) if (w?.type !== IME_WINDOW) walk(w.root);
   return out;

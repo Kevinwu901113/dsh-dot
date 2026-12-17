@@ -32,10 +32,10 @@ She remembers you, and has her own QQ, phone and computer.
 ## ✨ What makes her different
 
 - 🎭 **She is one conversation.** The persona card you write is her system prompt as it is; dsh's own agent preamble and runtime context are not given to her. She speaks only through `send` (one to three messages at a time); anything else she writes in her conversation is read by no one.
-- 📝 **She keeps her own memory.** Her memory is one file, `~/dot/her/记忆.md`, which she writes herself with `write` and `edit`; it has a length limit, and when it is full she tidies it before writing more.
-- 🤲 **Her hands.** What needs doing she hands to her hands (dsh's own subagents): her phone, her computer (shell and browser), looking things up. Several can work at once; each comes back with one message, and whether and how to tell you is hers.
+- 📝 **She keeps her own memory.** The default memory module, `main`, can keep the reasons she gives for a choice in her daily notes. Lasting habits and views can become long-term memories. The simpler module still uses `~/dot/her/记忆.md`.
+- 🤲 **Her hands.** She uses dsh subagents to operate her phone and computer and look things up. She follows your instructions on a task. When exploring on her own, she can change direction as she goes. With the default memory system, each hand starts with her personal notes (`self`). Several activities can run at once, and their results return to the same conversation.
 - 🔒 **One valve: no money.** Before every call of hers and of her hands there is one check: payment links, money apps and sites, the words on pay buttons. A call that touches money is not made, and she is told why.
-- ⏰ **Reminders, and a chance.** She can set herself reminders; after a quiet spell on both sides, a system message now and then tells her the time and when you last talked. Whether to write to you is hers.
+- ⏰ **Time of her own.** She can set reminders. When QQ is connected and you have both been quiet for a while, she occasionally gets a moment to herself. She sees when each of you last spoke and can reach out, do something on her own, or stay quiet.
 
 ## 🧰 What she has
 
@@ -173,7 +173,7 @@ dsh runs the conversation and calls the tools; dsh-dot decides **who is in that 
 ```mermaid
 flowchart LR
     you(["👤 You<br/>QQ"])
-    her["Her conversation<br/>persona card · memory file"]
+    her["Her conversation<br/>persona card · memory"]
     hands["Her hands<br/>dsh subagents"]
     phone["📱 Phone"]
     computer["🖥️ Computer"]

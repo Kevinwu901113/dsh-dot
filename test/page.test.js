@@ -78,15 +78,17 @@ test('diagnostics zip: logs redacted, private files only when asked', () => {
   writeFileSync(join(home, 'dsh-phone.log'), 'boot ok\nkey=abc https://x/?token=zzz\n');
   mkdirSync(join(home, 'phone'), { recursive: true });
   writeFileSync(join(home, 'phone', 'emulator.log'), Array.from({ length: 5000 }, (_, i) => `line ${i}`).join('\n'));
-  writeFileSync(join(home, 'dsh-qq-audit.jsonl'), '{"text":"hi"}\n');
+  const privateFiles = ['dsh-qq-audit.jsonl', 'dsh-phone-audit.jsonl', 'dsh-computer-audit.jsonl', 'dsh-phone-shade.json'];
+  for (const file of privateFiles) writeFileSync(join(home, file), '{"text":"private fixture"}\n');
   const files = unzip(bundle({ home, status: { phone: { state: 'ready' } }, doctor: [{ name: '磁盘空间', level: 'ok', detail: '够' }], info: { plugin: '0.21.0' } }));
   assert.ok(files['logs/dsh-phone.log'].includes('boot ok'));
   assert.ok(!files['logs/dsh-phone.log'].includes('zzz'));
   assert.equal(files['logs/emulator.log'].split('\n').length, 3000);
   assert.match(files['settings.json'], /"token": "\*\*\*"/);
   assert.ok(!Object.keys(files).some((n) => n.startsWith('private/')));
+  assert.ok(!Object.values(files).some((s) => s.includes('private fixture')));
   const priv = unzip(bundle({ home, withPrivate: true }));
-  assert.ok(priv['private/dsh-qq-audit.jsonl']);
+  for (const file of privateFiles) assert.match(priv[`private/${file}`], /private fixture/);
   assert.ok(zip([{ name: 'a.txt', data: 'x' }]).length > 0);
 });
 

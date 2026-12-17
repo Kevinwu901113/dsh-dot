@@ -11,7 +11,7 @@
 import { defaults as phoneDefaults } from './phone/phone.js';
 import { defaults as computerDefaults } from './computer/vm.js';
 import { defaults as gateDefaults } from './computer/gate.js';
-import { defaults as qqDefaults } from './qq/qq.js';
+import { assertOwnerQQ, defaults as qqDefaults } from './qq/qq.js';
 import { defaults as dotDefaults } from './trunk/index.js';
 import { defaults as compatDefaults } from './compat/qq-bridge.js';
 
@@ -64,7 +64,7 @@ export const SCHEMA = [
   e('qq', 'loopCooldownMinutes', 'QQ', 'int', 'live', '防互刷：停多少分钟', { min: 1, max: 1440 }),
   e('qq', 'token', 'QQ', 'text', 'restart-dsh', 'OneBot 令牌', { secret: true, hidden: true }),
   // dot
-  e('dot', 'chance', 'dot', 'object', 'restart-dsh', '安静一阵后偶尔告诉她现在可以找你（{ off, quietMin, everyMin, perDay, hours }；对象，手改文件）', { hidden: true }),
+  e('dot', 'chance', 'dot', 'object', 'restart-dsh', '安静一阵后偶尔给她一段自己的时间（{ off, quietMin, everyMin, perDay, hours }，对象，手改文件）', { hidden: true }),
   e('dot', 'night', 'dot', 'object', 'restart-dsh', '每天一次的收拾：这个点之后第一次安静时给她一轮收拾自己的东西，那一轮干净结束且对话够长时把对话收起来（{ off, after, quietMin, foldOver }；对象，手改文件）', { hidden: true }),
   e('dot', 'handDayTokens', 'dot', 'int', 'restart-dsh', '她的手一天一共能用多少 token（到了就不再交新的事给手、不再送主动机会，第二天重新算；0 = 不设）', { min: 0, max: 2000000000 }),
   e('dot', 'handTaskTokens', 'dot', 'int', 'restart-dsh', '一只手办一件事最多用多少 token（到了它的工具全部不能再用，只能把办到哪说清楚收尾；0 = 不设）', { min: 0, max: 2000000000 }),
@@ -104,7 +104,12 @@ function validate(entry, value) {
       const v = value === 'true' && entry.values.includes(true) ? true : value === 'false' && entry.values.includes(false) ? false : value;
       if (!entry.values.includes(v)) fail(`只能是 ${entry.values.map((x) => (x === '' ? '（空）' : String(x))).join(' / ')}`); return v;
     }
-    case 'enum-or-text': case 'text': if (typeof value !== 'string') fail('要文字'); return value.trim();
+    case 'enum-or-text': case 'text': {
+      if (typeof value !== 'string') fail('要文字');
+      const text = value.trim();
+      if (entry.section === 'qq' && entry.key === 'owner' && text) return assertOwnerQQ(text);
+      return text;
+    }
     default: return value;
   }
 }

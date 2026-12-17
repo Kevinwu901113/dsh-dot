@@ -304,10 +304,14 @@ export function createMemory(options = {}) {
   const hasModel = () => Boolean(injected) || Boolean(key());
   async function chat(text, foreground = false) {
     const effort = String((foreground ? cfg.llm.effort : cfg.llm.workEffort) ?? '').trim();
+    // DeepSeek Chat Completions has a separate switch for disabling thinking.
+    const thinking = (effort === 'none' || effort === 'off') && new URL(cfg.llm.url).hostname === 'api.deepseek.com'
+      ? { thinking: { type: 'disabled' } }
+      : effort ? { reasoning_effort: effort } : {};
     const res = await fetch(cfg.llm.url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${key()}` },
-      body: JSON.stringify({ model: cfg.llm.model, messages: [{ role: 'user', content: text }], max_tokens: Number(cfg.maxTokens) || undefined, ...(effort ? { reasoning_effort: effort } : {}), stream: false }),
+      body: JSON.stringify({ model: cfg.llm.model, messages: [{ role: 'user', content: text }], max_tokens: Number(cfg.maxTokens) || undefined, ...thinking, stream: false }),
       signal: AbortSignal.timeout(Number(cfg.llm.timeoutMs) || LLM_DEFAULTS.timeoutMs),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status} from ${new URL(cfg.llm.url).host}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
@@ -503,33 +507,45 @@ export function createMemory(options = {}) {
   }
 
   // ── her block (C4: as it was when her conversation was opened) and what changed since ──
+  const noteSection = (title, items) => (items.length ? `${title}\n${items.map((e) => `- ${e}`).join('\n')}` : '');
   const sectionsNow = (now = Date.now()) => {
     const t = table('standing');
     const { today, list } = openView(memory, { limits: cfg.limits, now, ...keep });
     const open = [...today, ...list];
-    const of = (head, items) => (items.length ? `${head}\n${items.map((e) => `- ${e}`).join('\n')}` : '');
     return {
-      owner: of(t.owner, memory.owner), self: of(t.self, memory.self), words: of(t.words, memory.words ?? []),
-      open: of(t.open, open.map((x) => renderItem(x, now))), today: of(t.today, today.map((x) => renderItem(x, now))),
+      owner: noteSection(t.owner, memory.owner), self: noteSection(t.self, memory.self), words: noteSection(t.words, memory.words ?? []),
+      open: noteSection(t.open, open.map((x) => renderItem(x, now))), today: noteSection(t.today, today.map((x) => renderItem(x, now))),
     };
   };
   const SHOWN = ['owner', 'self', 'words', 'open'];
-  let block = null; // { text, shown: { owner, self, words, open } }
+  let block = null; // frozen text and, per section, the version shown and any undelivered tail
+  // A compacted conversation has lost the original day. Reuse the dated entry once in its opening block.
+  function previousDay() {
+    const day = endedDay();
+    if (memory.window?.how !== 'compact' || memory.lastDiary !== day.slice(0, 10) || !existsSync(files.diary)) return '';
+    try {
+      const last = readFileSync(files.diary, 'utf8').trimEnd().split(/^## /m).at(-1);
+      if (!last.startsWith(day + '\n')) return '';
+      const entry = last.slice(day.length + 1).trim();
+      if (!rejectReason(entry)) return `${table('standing').diary} · ${day}\n${clip(oneLine(entry), 150)}`;
+    } catch (err) { logger.warn(`diary read failed: ${err.message}`); }
+    return '';
+  }
   function freeze() {
-    const s = sectionsNow(), parts = SHOWN.map((k) => s[k]).filter(Boolean);
-    block = { text: parts.length ? ['<memory>', table('standing').intro, ...parts, '</memory>'].join('\n') : '', shown: Object.fromEntries(SHOWN.map((k) => [k, s[k]])) };
+    const s = sectionsNow(), parts = [...SHOWN.map((k) => s[k]), previousDay()].filter(Boolean);
+    block = { text: parts.length ? ['<memory>', table('standing').intro, ...parts, '</memory>'].join('\n') : '', shown: Object.fromEntries(SHOWN.map((k) => [k, { value: s[k] }])) };
   }
   /** She changed this note herself: her tool's result told her, it is not told again. */
-  const seen = (k) => { if (block) block.shown[k] = sectionsNow()[k]; };
+  const seen = (k) => { if (block) block.shown[k] = { value: sectionsNow()[k] }; };
 
   // ── what the trunk tells, as it happened ──
-  const touched = new WeakSet();
+  const touched = new WeakMap(); // message → changed sections in its proposed recall, in order
   let hisWords = [], hisAt = 0, lastSaidAt = 0;
   const ownerNumber = () => /^qq:(\d+)$/.exec(ownerOf(memory.people)?.handles.find((h) => /^qq:\d+$/.test(h)) ?? '')?.[1] ?? '';
   /** The cards of a message: his (his number in a private chat makes his card his), its senders', its group's. */
   function touchFrom(e) {
     if (e?.kind !== 'message' || touched.has(e)) return;
-    touched.add(e);
+    touched.set(e, []);
     const g = groupOf(e), u = /^user:(\d+)$/.exec(String(e.place ?? ''))?.[1] ?? '';
     if (fromHim(e) && u && ownerNumber() !== u) setOwner(memory, `qq:${u}`);
     if (e.place === 'dsh') return; // typed in dsh: no app, nothing to count
@@ -564,7 +580,7 @@ export function createMemory(options = {}) {
       const place = String(e.place ?? ''), o = ownerNumber();
       return { ...at, session, who: 'her', ...(place ? { to: o && place === `user:${o}` ? 'owner' : place } : {}), text };
     }
-    if (e.kind === 'result') return { ...at, session, who: 'note', text: factLines(e.text).slice(0, 600) };
+    if (e.kind === 'result') return { ...at, session, who: 'note', text: clip(factLines(e.text), 600) };
     if (e.kind === 'reminder') return { ...at, session, who: 'schedule', text: String(e.text ?? '') };
     return null; // task (the result tells what came of it), system (the trunk's own words)
   }
@@ -575,9 +591,14 @@ export function createMemory(options = {}) {
     return m[1] === 'user' ? touchPerson(memory, { handles: [`qq:${m[2]}`], platform: 'qq', tier: 'talked', kind: 'sent' })
       : touchPerson(memory, { handles: [`qq:group:${m[2]}`], platform: 'qq', kind: 'sent', times });
   }
-  function observe(e) {
+  function observe(e, recalledChars = 0) {
     if (!e || typeof e !== 'object') return;
     touchFrom(e);
+    // Only count what entered the conversation. A new block or her own edit supersedes an outstanding read.
+    for (const { key, before, value, body, start } of touched.get(e) ?? []) {
+      if (block.shown[key] !== before || recalledChars <= start) continue;
+      block.shown[key] = { value, rest: body.slice(recalledChars - start) };
+    }
     if (e.kind === 'message') heardHim(e);
     const l = lineOf(e);
     if (l) record(l);
@@ -612,9 +633,13 @@ export function createMemory(options = {}) {
     if (s.today) parts.push(s.today);
     if (block) {
       for (const k of SHOWN) {
-        if (s[k] === block.shown[k]) continue;
-        parts.push(`${prompt('changed')}\n${s[k] || `${table('standing')[k]}\n（空）`}`);
-        block.shown[k] = s[k];
+        const before = block.shown[k], value = s[k];
+        const rest = before.value === value && before.rest;
+        if (before.value === value && !rest) continue;
+        const body = rest || value || `${table('standing')[k]}\n（空）`;
+        const title = rest ? `${table('standing')[k]}（续）` : prompt('changed');
+        parts.push(`${title}\n${body}`);
+        touched.get(e).push({ key: k, before, value, body, start: parts.join('\n\n').length - body.length });
       }
     }
     const q = queryOf(e);
@@ -707,8 +732,13 @@ export function createMemory(options = {}) {
   const ago = (ms) => { const m = Math.round((Date.now() - ms) / 60000); return m < 60 ? `${m} 分钟前` : m < 1440 ? `${Math.round(m / 60)} 小时前` : `${Math.round(m / 1440)} 天前`; };
   return {
     name: 'memory', dir: data,
-    // 1 standing: her notes as one block, as they were when her conversation was opened; nothing for a hand.
-    blocks: safe('blocks', (who = 'her') => (who !== 'her' ? [] : [{ name: 'memory', owner: 'her', title: '', limit: null, used: [...block.text].length, text: block.text }]), [{ name: 'memory', owner: 'her', title: '', limit: null, text: '（记忆暂时读不到）' }]),
+    // 1 standing: each new hand sees only her own notes. Reading them never acknowledges a main-session change.
+    blocks: safe('blocks', (who = 'her') => {
+      const asBlock = (name, text) => [{ name, owner: 'her', title: '', limit: null, used: [...text].length, text }];
+      if (who === 'her') return asBlock('memory', block.text);
+      if (who === 'hand' && memory.self.length) return asBlock('self', noteSection(table('standing').self, memory.self));
+      return [];
+    }, [{ name: 'memory', owner: 'her', title: '', limit: null, text: '（记忆暂时读不到）' }]),
     // 2 tools: her memory and recall tools.
     tools: () => ({ tools: [memoryTool, recallTool] }),
     // 3 check: nothing to refuse — a secret is refused inside her tool, with the reason.
@@ -721,6 +751,8 @@ export function createMemory(options = {}) {
     // night: the things not yet done, as they are now (her block is from when her conversation was opened), for her
     // to go over before her conversation is folded.
     moment: safe('moment', (name, info = {}) => {
+      // The night message itself can be the first event after midnight. Join only the work it already started.
+      if (name === 'beforeCompact') return endingDay?.then(() => undefined);
       if (name === 'quiet') return memory.open.length ? { text: prompt('quiet', { open: memory.open.map((x) => `- ${renderItem(x)}`).join('\n') }) } : undefined;
       if (name !== 'opened') return;
       if (info.how === 'start' || info.how === 'compact' || !memory.window) newWindow(info.how ?? 'start');

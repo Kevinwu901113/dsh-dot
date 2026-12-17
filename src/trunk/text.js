@@ -45,7 +45,11 @@ function labelOf(e) {
   return p.startsWith('group:') ? `群 ${p.slice(6)}` : '私聊';
 }
 /** One thing as she reads it: `[time] where`, then its text. */
-export const envelope = (e) => `[${stampOf(Number.isFinite(e.at) ? e.at : Date.now())}] ${labelOf(e)}\n${e.text ?? ''}`;
+export function envelope(e) {
+  // The task was already observed at dispatch. Show its short label beside the result without recording it twice.
+  const task = e.kind === 'result' && e.task ? `委派摘要「${nameText(e.task)}」\n` : '';
+  return `[${stampOf(Number.isFinite(e.at) ? e.at : Date.now())}] ${labelOf(e)}\n${task}${e.text ?? ''}`;
+}
 
 /** What her memory recalled, put under the message it was for (MEMORY-PROTOCOL.md C7). */
 export const withRecall = (text, found) => (found ? `${text}\n（记忆里翻到的，旧的，不一定准）\n${found}` : text);

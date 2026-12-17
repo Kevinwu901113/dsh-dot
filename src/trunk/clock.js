@@ -1,7 +1,6 @@
 // dsh-dot/trunk/clock: time — her reminders (the host's schedule tools, kept to her one conversation) and a chance:
-// after a quiet while, now and then, one message into her conversation that says this is a time she could find him —
-// the facts only: the time, how long since he and she last spoke, whether a hand is busy. Whether she does, and what
-// she says, is hers. Settings: dot.chance; what is kept: dsh-dot-trunk.json "chance". And the tidy-up: once a day, in
+// after a quiet while, a message giving her time of her own and the last time each of them spoke.
+// Settings: dot.chance; what is kept: dsh-dot-trunk.json "chance". And the tidy-up: once a day, in
 // a quiet hour, she gets a turn to put her things in order, and then her conversation may be folded (dot.night; "night").
 import { prompt, table } from '../prompts.js';
 import { head, oneLine } from '../cut.js';
@@ -122,7 +121,7 @@ export const NIGHT_DEFAULTS = Object.freeze({ off: false, after: 3, quietMin: 60
 export function createNight({ settings, store, now, since, has, busy, inTurn, context, moment, deliver, fold, version, audit }) {
   const s = { ...NIGHT_DEFAULTS, ...(settings && typeof settings === 'object' ? settings : {}) };
   const why = (err) => head(String(err?.message ?? err), 200);
-  let pending = null; // { day, at, forced, in, mixed }: her tidy-up message is in and its turn has not ended
+  let pending = null; // in: her turn is open. Keep tracking incoming messages until compaction is decided.
   async function start(forced = false) {
     const t = now(), c = store.get('chance') ?? {}, n = store.get('night') ?? {};
     if (s.off) return 'dot.night.off 是 true：关着';
@@ -139,8 +138,8 @@ export function createNight({ settings, store, now, since, has, busy, inTurn, co
     return '收拾的那条送进去了';
   }
   async function ended(p) {
-    if (!p || p !== pending) return;
-    pending = null;
+    if (!p || p !== pending || !p.in) return;
+    p.in = false;
     let folded = false, skipped = '';
     try {
       if (p.mixed) skipped = 'a message came in during the turn';
@@ -148,10 +147,13 @@ export function createNight({ settings, store, now, since, has, busy, inTurn, co
       else if (context() < s.foldOver) skipped = 'her conversation is short';
       else {
         const before = String((await moment('beforeCompact'))?.text ?? '').trim();
-        if (before) { skipped = 'her memory had more to say'; await deliver({ kind: 'system', text: before, replyTo: 'owner' }); } else folded = Boolean(await fold());
+        if (p.mixed || inTurn() || busy()) skipped = 'interrupted before compaction';
+        else if (before) { skipped = 'her memory had more to say'; await deliver({ kind: 'system', text: before, replyTo: 'owner' }); }
+        else folded = Boolean(await fold());
       }
       await version('night');
     } catch (err) { skipped = why(err); audit('trunk-night-error', { step: 'end', why: skipped }); }
+    pending = null;
     store.set('night', { day: p.day, at: p.at, folded });
     audit('trunk-night', { forced: Boolean(p.forced), folded, skipped });
   }

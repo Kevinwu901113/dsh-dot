@@ -31,8 +31,8 @@
 | `llm.key` | `''` | 不写就读 `llm.keyEnv` 指的环境变量；都没有就用 dsh 当前选的模型，下面的 `url`、`model` 不起作用 |
 | `llm.keyEnv` | `DEEPSEEK_API_KEY` | |
 | `llm.timeoutMs` | 180000 | 一次调用最多等多久 |
-| `llm.effort` | `none` | 她等着的那次调用（挑事实条）带的 `reasoning_effort`；不思考约 0.6 秒，`low` 实测 5 秒以上会超过等待上限 |
-| `llm.workEffort` | `high` | 后台的调用（整理、每天那次、写事实条）带的 `reasoning_effort`，同 main 的 `llm.workEffort`；两项写 `''` 就不带，按接口自己的默认（DeepSeek 是开着思考、high） |
+| `llm.effort` | `none` | 前台挑选事实条时默认关闭推理。通过 dsh 调用时用 `off`，直连 api.deepseek.com 时发送 `thinking.type=disabled`。自定义地址沿用原有的 `reasoning_effort` 参数。 |
+| `llm.workEffort` | `high` | 后台整理、日记和写事实条的推理档位。两项都可填空字符串，使用 dsh 的模型选择或直连接口的默认值。 |
 | `data` | `''` | 数据文件夹；空 = 她的文件夹旁边的 `memory/`（`~/dot/memory`，main 用的那个） |
 | `maxTokens` | 16384 | 一次回复的输出上限，同 main；思考的 token 也算在里面（DeepSeek 的接口最多收 393216），设成 8192 时每天那次还没写出字就被截断了 |
 | 其余 | 同 main | `consolidateEveryLines` 120 · `chunkLines` 160 · `minChunkLines` 10 · `inputChars` 40000 · `limits` { owner 1375, self 2200, open 800, impression 80, words 600 } · `openKeepDaysAfterDue` 3 · `openKeepDaysIdle` 14 · `recall*`（同 main，`recallWaitMs` 3000）· `facts` true · `factsShown` 60 · `factsPicked` 6 · `factsWaitMs` 8000 |
@@ -45,12 +45,12 @@ key 只用在请求头里：不写进日志、审计、状态和任何文件；�
 
 | 调用 | 做什么 |
 |---|---|
-| `blocks('her')` | 一块（owner her，无标题、无总上限）：main 的 `<memory>`——说明、关于他、你自己记下的、你知道的说法、还没了的事（今天到期的排在最前，带日子）。在她的会话打开时（`opened`：开、续、压缩之后）定下，中间不变（C4）。`blocks('hand')`：没有 |
+| `blocks('her')` | 一块（owner her，无标题、无总上限）：main 的 `<memory>`——说明、关于他、你自己记下的、你知道的说法、还没了的事（今天到期的排在最前，带日子）。在她的会话打开时（`opened`：开、续、压缩之后）定下，中间不变（C4）。普通手在创建时通过 `blocks('hand')` 读取当时的 `self`，空栏返回 `[]` |
 | `tools()` | `memory`（main 的：owner / self / open / person / said）和 `recall`（main 的：人和群、还没了的事、原话） |
 | `check()` | 不拦：密码、key 在工具里拒，结果说原因 |
 | `observe(e)` | 记进 `transcript.jsonl`（见下）；按 QQ 号碰人和群的卡；她的话发出去（`said`）时把这一轮建进召回索引；攒满 `consolidateEveryLines` 行整理一次；午夜后第一件事时跑每天那次。不等，模型调用在后台 |
 | `recall(e)` | 只对 `message`：这条消息的群和发话人的卡（不含他）、今天到期的、她系统提示里那份笔记之后变了的栏（每次变化说一次；她自己用工具改的不说）、事实条（一次模型调用挑，最多等 `factsWaitMs`）、翻出来的原话（最多等 `recallWaitMs`）。主干在 `dot.recall.timeoutMs` 后不再等、截到 `dot.recall.maxChars` |
-| `moment('opened', { how })` | 重新定下她那一块；`start`、`compact` 时开一个新的「段」（`memory.window`，召回不翻这一段里的话，它们在她的上下文里），`resume` 沿用。别的时刻：没有 |
+| `moment('opened', { how })` | 重新定下她那一块；`start`、`compact` 时开一个新的「段」（`memory.window`，召回不翻这一段里的话，它们在她的上下文里），`resume` 沿用。压缩后的开场带上昨天已落盘的日记摘录。`quiet` 会列出未了的事，`beforeCompact` 等已经启动的日结完成 |
 | `status()` | `/dot status` 里几行：三栏用量、卡、原话和上次整理后的行数、日记到哪天、模型（或没配置时哪些关着）、今天的调用数和 token、召回的后端和状态、最近的警告 |
 | `command(text)` | `/dot memory`：`show`（默认；`memory.md` 的内容加事实条数、原话行数）、`consolidate`（现在就整理一次，回改了什么或为什么没成） |
 
@@ -61,9 +61,19 @@ key 只用在请求头里：不写进日志、审计、状态和任何文件；�
 | `message`，他私聊或在 dsh 里打的字 | `owner`：他的话（去掉 `[他]：`） |
 | `message`，别人的私聊、任何群（他在群里说的也算） | `phone`：信封第一行的地方加原样的几行（main 把 QQ 上别人的话也记成 `[手机]`） |
 | `said` | `her`：`to` 是他的私聊时 `owner`，否则 `user:<号>` / `group:<号>`；图记成 `[图 …]` / `[表情包 sticker:…]` |
-| `result` | `note`：去掉括号里的说明行，最多 600 字 |
+| `result` | 一条 `note`，去掉括号里的说明行，最多 600 字。可以带上她实际说出的取舍，不重复存委派摘要 |
 | `reminder` | `schedule` |
 | `task`、`system` | 不记（main 也不记她交手的那一下和插件自己的话） |
+
+### 经历怎样留下来
+
+整理时，`memory.extract` 的 `day` 摘记可以保留她说过的选择和缘由，结果未知的仍写未知。日结时，`memory.daily` 只在有依据的情况下更新 `self`，保留适用条件，改变看法可以换掉旧条目。受托做过某件事或反复转述同一次经历，都不足以认定是她的偏好。两步沿用原有调用。普通操作只需记录结果。
+
+主会话在开始、恢复或压缩后重读记忆。期间更新也能随下一条 `message` 送达。自由时间属于 `system`，不会单独召回记忆或等待日结完成。
+
+当天摘记和日记可以保留她表达过的感受、理由和疑问。仅仅还想试试不会生成待办。夜间压缩前若日结还在写，等现有调用结束，期间有来信便跳过这次压缩。压缩后的会话打开或恢复时，若昨天的日记已写入，开场附上带日期的摘录（最多 150 字正文）。更早的日记留在文件里。没有另存近况，不改宿主摘要。宿主自行触发的压缩不经过夜间等待。
+
+每只普通手创建时拿到当时的 `self`，运行期间保持不变。该栏沿用 `limits.self`，默认 2,200 字。它是自由文本，可能涉及人际细节，也会占用手的输入。其他栏、原话和日记不随之附送。手读取时不改变主会话变更的送达进度，开发 bench 跳过个人笔记。
 
 ## 模型什么时候调
 

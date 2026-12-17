@@ -60,7 +60,7 @@ const ACTIONS = {
   },
   'reset-cancel': async () => (cancelReset() ? '已取消安排的重置' : '没有安排中的重置'),
   'phone-cleanup': async ({ phone }) => { const b = need(phone, '手机').cleanup(); return `清掉了 ${Math.round(b / 1048576)} MB 下载缓存`; },
-  'qq-owner': async ({ qq }, body) => { need(qq, 'QQ').setOwner(String(body?.number ?? '')); return '已设置你的 QQ 号'; },
+  'qq-owner': async ({ qq }, body) => { need(qq, 'QQ').setOwner(body?.number); return '已设置你的 QQ 号'; },
   'qq-account': async ({ qq }, body) => { need(qq, 'QQ').setAccount(String(body?.number ?? '')); return '已设置她的 QQ 号'; },
   'qq-install': async ({ qq }, body) => {
     need(qq, 'QQ');
@@ -123,6 +123,7 @@ export function createApi(ctx, logger) {
         const body = await readJson(req);
         const patch = validatePatch(body.patch);
         writeSections(patch, { overwriteBroken: body.overwriteBroken === true });
+        if (patch.qq?.owner !== undefined) services(ctx).qq?.reloadOwner();
         return json(res, 200, { ok: true, entries: describe(readAll()) });
       }
       if (route === 'POST /doctor') return json(res, 200, { items: await doctor() });

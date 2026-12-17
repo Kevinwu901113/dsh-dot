@@ -9,7 +9,8 @@ const effortOk = new Map(); // provider \0 model \0 effort → true | false
 export async function effortFor(ctx, route, want) {
   const follow = route?.reasoningEffort || undefined;
   try {
-    const wanted = want;
+    // Older dot settings and bench plans spell the host's "off" as "none".
+    const wanted = want === 'none' ? 'off' : want;
     if (!wanted || !route?.provider || !route?.model) return { effort: follow, why: 'follow' };
     if (wanted === follow) return { effort: follow, why: 'same' };
     const key = `${route.provider}\0${route.model}\0${wanted}`;

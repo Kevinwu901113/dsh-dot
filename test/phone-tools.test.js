@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createPhoneTools, layout, screenText, findApp, toolDefs, LINES_MAX, UNTIL_MAX } from '../src/phone/tools.js';
 import { PHONE_TOOLS } from '../src/tool-prefixes.js';
 import { registerLands, hasLands, lands } from '../src/lands.js';
+import { itemsFromNodes } from '../src/phone/typing.js';
 import { money } from '../src/trunk/gate.js';
 
 const B = 'android.widget.Button', E = 'android.widget.EditText';
@@ -304,4 +305,44 @@ test('phone tools: after an action the screen is waited on briefly — two reads
   await f.tools.run('phone_look', {});
   r0 = f.t(); await f.tools.run('phone_tap', { target: [100, 100] });
   assert.ok(f.t() - r0 <= 150 + 400 + 1200 + 150 + 400 + 50, `${f.t() - r0} ms`);
+});
+
+test('screen: shared clickable containers keep interleaved columns together without changing target numbers', () => {
+  const leaf = (text, x, y) => ({ flags: 'ev', text, bounds: [x, y, x + 10, y + 10] });
+  const card = (text, x) => ({ flags: 'evc', children: [leaf(text, x, 200), leaf('相同', x, 400)] });
+  const tree = { flags: 'evs', children: [card('甲', 100), card('乙', 500), leaf('页脚', 10, 600)] };
+  const view = layout(itemsFromNodes({ windows: [{ type: 1, root: tree }] }));
+  const lines = screenText(view).split('\n');
+  assert.deepEqual(view.all.map(x => x.words), ['甲', '乙', '相同', '相同', '页脚']);
+  assert.deepEqual(lines, [
+    '[1] 字「甲」(105,205) [3] 字「相同」(105,405)',
+    '[2] 字「乙」(505,205) [4] 字「相同」(505,405)',
+    '[5] 字「页脚」(15,605)',
+  ]);
+  assert.equal(view.all[2].n, 3);
+  assert.equal(view.all[2].x, 105);
+  const flat = layout(view.all.map(({ group, ...it }) => it));
+  assert.notEqual(view.sig, flat.sig);
+  assert.equal(screenText(flat).split('\n').length, 5);
+});
+
+test('screen: a nested tap target and a scrolling region stop a group at the boundary', () => {
+  const leaf = (text, y, flags = 'ev') => ({ text, flags, bounds: [100, y, 150, y + 20] });
+  const root = { flags: 'evc', children: [
+    leaf('标题', 200), leaf('另一个按钮', 300, 'evc'), leaf('说明', 400),
+    { flags: 'evcs', children: [leaf('甲', 500), leaf('乙', 600)] },
+  ] };
+  const items = itemsFromNodes({ windows: [{ type: 1, root }] });
+  assert.deepEqual(layout(items).rows.map(row => row.map(i => i.n)), [[1, 3], [2], [4], [5]]);
+  assert.deepEqual(layout(items, { max: 2 }).rows.map(row => row.map(i => i.n)), [[1], [2]]);
+});
+
+test('screen: a state-only change cannot be reported as the same screen', () => {
+  const item = { words: '同步', x: 120, y: 250, type: 'android.widget.Switch' };
+  const before = layout([item]);
+  for (const key of ['checked', 'selected', 'focused', 'disabled', 'password']) {
+    const after = layout([{ ...item, [key]: true }]);
+    assert.notEqual(screenText(before), screenText(after));
+    assert.notEqual(before.sig, after.sig, key);
+  }
 });

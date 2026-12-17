@@ -69,7 +69,7 @@
 
 QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在发的多条消息，对方又说了话时，未发的那几条取消，结果里如实告诉她。
 
-她手机上的通知：手机（`dshPhone.onNotification`）把通知设置放行的每一条交给主干，主干从第一条起等 1.5 秒（`deps.noticeMs`），把这段时间里的合成**一条** `notice` 送进去：信封第一行时间加 `dot.trunk.notice.label`，下面一行一条 `<包名>：<标题> — <内容>`（标题 80 字、内容 300 字截断；没有内容就只到标题）。不先问记忆；不带 `replyTo`，她不写去处时还是发回上一次的地方。
+她手机上的通知：手机（`dshPhone.onNotification`）把通知设置放行的每一条交给主干，主干从第一条起等 1.5 秒（`deps.noticeMs`），把这段时间里的合成**一条** `notice` 送进去：信封第一行时间加 `dot.trunk.notice.label`，下面一行一条 `<包名>：<标题> — <内容>`（标题最多 80 字，内容最多 300 字，截短用「…」标明。没有内容就只到标题）。不先问记忆；不带 `replyTo`，她不写去处时还是发回上一次的地方。
 
 ### 1.4 宿主自己送进来的消息
 
@@ -79,7 +79,7 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 |---|---|---|
 | `schedule`（到点） | `[SCHEDULE REMINDER]…`、`[SCHEDULE REMINDER BATCH]…` | `reminder`：她当时写的话；同时到点的多条合成一条；读不出来的照原文给，并说明 |
 | `schedule`（任务被改） | `[SCHEDULE CHANGE]…` | `system`：哪条提醒、改了还是删了；读不出来的照原文给 |
-| `subagent-settled` | `Background subagent … finished…Its closing message:…` | `result`：手怎么结束的、结束语；认不出的照原文给 |
+| `subagent-settled` | `Background subagent … finished…Its closing message:…` | `result`：已知的委派摘要、手怎么结束的、结束语。认不出的照原文给 |
 | `user`（他在宿主界面里直接打字） | 无信封的原文 | `message`：`from` 为 `owner`，第一行写明是他在电脑上直接打的字，`replyTo` 是他的私聊 |
 | `runtime-context`、`compact-checkpoint` | — | 原样放过 |
 | `dsh-dot`（我们自己 `deliver` 的） | — | 已是信封，放过；记下它的 `replyTo` |
@@ -124,11 +124,13 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 
 记忆的块只在她的会话打开、恢复、压缩之后由盒子重读（协议 C4）；宿主对中途变化的系统提示是追加一份，不是替换。
 
-手就是她会话的子代理（会话头 `origin: subagent`，`parentSession` 是她的会话），没有地方、没有设备、同时几只都行。**一个工具到得了手里，只有一个条件：有工具包在 `src/lands.js` 登记过它的调用落在哪**（登记一个返回空的函数也算：「这个工具只看」）。别的——宿主和别的插件给所有会话的全局工具——对手藏起来，叫了也拒（兼容层）；工具包卸了，它登记的跟着走，工具也就不给手了。所以：加一个设备 = 它的工具包登记它的工具；给手加一个宿主工具 = 预设 `dot-hands` 加一行 + 一处登记。现在手拿到的：宿主的 `bash`、`job_output`、`job_list`、`job_kill`（电脑的包登记，命令行跑在她的电脑里）、`web_search`、`web_fetch`（查资料的包登记），她的手机 `phone_*`（手机的包）和电脑浏览器 `browser_*`（电脑的包），她的 `account`（手机的包）和 `qq_sticker_keep`（QQ 的包）；她自己的另外那些（记忆、`send`、交事）和 qq-bridge 的不给。手的会话开头有一段 `dot-trunk:hand`：手的说明（`dot.trunk.hand.note`，us，300 字），加上记忆对手给的块（`blocks('hand')`，自带的盒子不给）。手拿不到她的工具和她的系统提示。
+手就是她会话的子代理（会话头 `origin: subagent`，`parentSession` 是她的会话），没有地方、没有设备、同时几只都行。**一个工具到得了手里，只有一个条件：有工具包在 `src/lands.js` 登记过它的调用落在哪**（登记一个返回空的函数也算：「这个工具只看」）。别的——宿主和别的插件给所有会话的全局工具——对手藏起来，叫了也拒（兼容层）；工具包卸了，它登记的跟着走，工具也就不给手了。所以：加一个设备 = 它的工具包登记它的工具；给手加一个宿主工具 = 预设 `dot-hands` 加一行 + 一处登记。现在手拿到的：宿主的 `bash`、`job_output`、`job_list`、`job_kill`（电脑的包登记，命令行跑在她的电脑里）、`web_search`、`web_fetch`（查资料的包登记），她的手机 `phone_*`（手机的包）和电脑浏览器 `browser_*`（电脑的包），她的 `account`（手机的包）和 `qq_sticker_keep`（QQ 的包）；她自己的另外那些（记忆、`send`、交事）和 qq-bridge 的不给。手的会话开头有一段 `dot-trunk:hand`：手的说明（`dot.trunk.hand.note`，us，300 字），加上记忆对手给的块（`blocks('hand')`，main 只给 `self`，simple 给空数组）。手拿不到她的工具和她的系统提示。
+
+同一个 `dot-hands` 预设处理明确委托和她自己的探索。主会话在 `hand` 的 `prompt` 里带上当下意图、有关原话、限制和已知结果。预设前缀与 `dot.trunk.hand.note` 都让她以自己的身份使用设备。探索时可以改变方向或停下。结束语以实际结果为先，个人取舍影响了结果时可以带上缘由。工具权限和返回格式保持不变。
 
 手继承她会话的文件夹（他电脑上的 `<home>/her`），宿主的运行时上下文把它当工作目录告诉手（这是必须的上下文，`suppressRuntimeContext` 也留着它）；可手的命令行在她的电脑里跑，那里没有这个文件夹。所以手的会话上，凡是写着这个文件夹的运行时上下文，都按名字用一条空的盖掉：手不被告诉工作目录，而不是被告诉一个错的。盖掉了哪几条记在探针 `hands.unsaid`。
 
-看的工具做出图（`phone_look` 的 `image` / `zoom`、`browser_look` 的 `image`），除了经附件仓库给模型看，还存成她电脑里的文件（`/home/gem/screenshots/`，只留最新的 30 张），结果里一句「截图存在 <路径>」，返回时文件已经在了。这个路径她 `send` 的 `images` 认（QQ 的后端在她电脑里读它），手的命令行也看得到。存不成时照实说为什么。
+看的工具做出图（`phone_look` 的 `image` / `zoom`、`browser_look` 的 `image`），除了经附件仓库给模型看，还存成她电脑里的文件（`/home/gem/screenshots/`，按工具生成的文件名轮换，保留 30 张普通图片，跳过链接和子目录），结果里一句「截图存在 <路径>」，返回时文件已经在了。这个路径她 `send` 的 `images` 认（QQ 的后端在她电脑里读它），手的命令行也看得到。写入失败时告诉她原因。副本已存好但清理旧图失败时，返回新图路径并记录警告。
 
 ## 4. 拦
 
@@ -171,14 +173,16 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 
 ## 5. 主动机会
 
-安静一阵后偶尔往她会话里送一条 `system`：现在几点、他和她上次说话、手在不在办事，只有事实，`replyTo` 是他的私聊。设置 `dot.chance`（`quietMin` 90、`everyMin` 120 ±30%、`perDay` 3、`hours` [9, 23]、`off`），状态存在 `dsh-dot-trunk.json` 的 `chance`。他说话（任何地方）、她在他私聊里发了话，安静重新算。她在一轮里、有手在办事、QQ 没连上时不送。`/dot trunk chance` 立刻送一次（照样计数）。
+安静一阵后偶尔往她会话里送一条 `system`，告诉她现在是自己的时间。默认正文显示他上次说话和她上次私聊他的时间，`replyTo` 仍是 `owner`。她可以找他，也可以安静。自定义模板仍能取 `{him}`、`{her}`、`{hands}`。空闲和夜间只附磁盘告警，`/dot status` 与体检保留正常读数。
+
+设置 `dot.chance`（`quietMin` 90、`everyMin` 120 ±30%、`perDay` 3、`hours` [9, 23]、`off`），状态存在 `dsh-dot-trunk.json` 的 `chance`。他说话（任何地方）、她在他私聊里发了话，安静重新算。她在一轮里、有手在办事、手的日额度用尽、QQ 没连上或没设主人时不自动送。`/dot trunk chance` 立刻送一次（照样计数）。
 
 ### 5.1 她发起、之后才回来的事：来处
 
 手和提醒是她发起、过后才由宿主送回来的。回来时该回到她发起时 `send` 会去的地方。这个地方按宿主自己给的身份记，不靠先后顺序，也不靠文字：
 
 - 她的 `hand` 或带 `prompt` 的定时调用**执行时**（`tools/execute`，所有拒绝之后）记下此刻 `send` 的默认去处，挂在这次调用上。
-- **手**：调用成功的结果里有宿主给它起的名字（`value.name`）；她会话里的 `subagent/catalog` 事件给出这个名字对应的子会话 id；两样到齐就把去处记到这个 id 上（审计 `trunk-hand-from { hand, to, task }`）。手结束的通知带 `senderSessionId`，按它取回。手活不过重启，所以只在内存里。
+- **手**：调用成功的结果里有宿主给它起的名字（`value.name`）；她会话里的 `subagent/catalog` 事件给出这个名字对应的子会话 id；两样到齐就把去处记到这个 id 上（审计 `trunk-hand-from { hand, to, task }`）。手结束的通知带 `senderSessionId`，按它取回来处和委派摘要。摘要优先用 `description`，否则取 `prompt`，单行最多 80 字。摘要只加在给她看的信封里。正常结束只表示手已返回，完成了什么看回报。手活不过重启，所以只在内存里。
 - **提醒**：调用成功的结果里有它的 id，记进 `dsh-dot-trunk.json` 的 `set`（最近 200 条）。到点时宿主的消息里带着同一个 id。
 - 调用失败：什么都不记。同一轮并行交出的几只手各记各的。
 
@@ -203,7 +207,7 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 `dot.night`（`after` 3、`quietMin` 60、`foldOver` 50000、`off`）。两段：
 
 1. 条件满足的那一分钟：给她的文件夹记一个版本 → `moment('quiet')` → 送一条 `system`（`dot.trunk.night` + 盒子给的字）。此时只在内存里记「正在收拾」。
-2. 她的下一个 `turn/end` 之后（等 1 秒让状态落定）：这一轮里进过 `message`、她或手不空、对话不到 `foldOver`，任一条成立就不收；否则 `moment('beforeCompact')`，有字就送进去且不收，没字才 `compactNow(她的 agent)`（`agentPresets.serviceFor(agent, 'compaction')`，没有就 `ctx.get('compaction')`）。然后再记一个版本，把当天写进存储的 `night`，审计 `trunk-night { folded, skipped }`。
+2. 她的下一个 `turn/end` 之后（等 1 秒让状态落定）：这一轮里进过 `message`、她或手不空、对话不到 `foldOver`，任一条成立就不收；否则 `moment('beforeCompact')`，main 会等正在进行的日结。期间收到消息或她和手忙了就跳过压缩。返回有字就送进去且不收，没字才 `compactNow(她的 agent)`（`agentPresets.serviceFor(agent, 'compaction')`，没有就 `ctx.get('compaction')`）。然后再记一个版本，把当天写进存储的 `night`，审计 `trunk-night { folded, skipped }`。
 
 出错记 `trunk-night-error { step, why }`。她的会话还没开过时不做。没有超时：轮末没来就不算做过。
 
@@ -225,10 +229,10 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 | 调用 | 何时 |
 |---|---|
 | `blocks('her')` | 拼她的系统提示时（每次请求取一次；盒子自己决定何时重读）；`/dot status` |
-| `blocks('hand')` | 拼手的开场段时 |
+| `blocks('hand')` | 普通手创建时取一次，整个任务沿用。开发 bench 跳过 |
 | `tools()` | 启动时一次：它给的工具挂到她会话上 |
 | `check({ who, tool, input })` | `who` 是 `her` 或 `hand`。她的调用在 guard 前三条都放行之后；手的调用在阀门放行之后（多带 `exec`） |
-| `observe(event)` | 一件事经 `deliver` 进了会话；宿主的消息改写进会话；她 `send` 发出了话（`said`）；她的 `hand` 被放行（`task`）。不等 |
+| `observe(event, recalledChars)` | 主干投递一件事、改写宿主消息、确认发出 `said` 或成功交出 `task` 时调用，不等待。第二个参数是这次实际附上的自动回忆长度，超时或没附时为 0 |
 | `recall(event)` | 一条 `message` 进会话之前（`deliver`，以及他在宿主界面打的字）。等 `dot.recall.timeoutMs`（默认 400 毫秒），过时当空；结果截到 `dot.recall.maxChars`（默认 1200 字），附在消息末尾，前面一行「（记忆里翻到的，旧的，不一定准）」 |
 | `moment('opened', { how })` | 她的会话可用：`start`（刚开）、`resume`（续上），以及宿主的 `compaction/end` 之后（`compact`） |
 | `moment('hand', { id, live })` | 她的一只手来了（`live: true`）、走了（`false`） |
@@ -264,7 +268,7 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 
 - 记忆的 `closing` 时刻：主干还不发。`quiet` 和 `beforeCompact` 只在每天收拾时发；白天宿主到阈值自己压缩的那一次之前没有（宿主没有压缩前的钩子）。
 - 压缩摘要仍是宿主写死的英文检查点。要换成保住口吻的摘要，只能自己继承宿主的压缩引擎（`summarize()` 是它留的唯一入口），和宿主版本绑得紧，没做。
-- 她记下的做法（`howto/`）由她交事时自己写进 `prompt`；主干不自动把任何笔记塞给手。要不要自动，等有了固定输入重跑一只手的办法、量出确有好处再说。
+- 她记下的做法（`howto/`）仍由她交事时自己写进 `prompt`。共享 `self` 不会自动读取她的文件夹。
 - 主动机会并进宿主的定时任务。
 - 手没有宿主的读文件工具（`read` / `read_image` 走宿主进程，能读他 Mac 上任何路径，12-06 从手的预设里拿掉）：手读文件用命令行，在她的虚拟机里；看屏幕和页面用设备自己的「看」工具。
 - 阀门和「落在哪」出错时：记审计，放行（他 12-06 定的）。

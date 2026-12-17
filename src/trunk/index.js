@@ -60,6 +60,7 @@ const RANK = { us: 0, him: 1, her: 2 };
 const argsOf = (exec) => exec?.input ?? exec?.args ?? exec?.arguments ?? {};
 /** The answer of a `tools/pre-execute` hook that refuses the call. */
 const deny = (reason) => ({ kind: 'deny', reason });
+const preview = (s, n) => s.length > n ? `${head(s, n - 1)}…` : s;
 const chars = (s) => [...String(s ?? '')].length, thousands = (n) => n.toLocaleString('en-US');
 /** How much of a block's limit is used, after its title — for her blocks only (MEMORY-PROTOCOL.md C2). */
 const usage = ({ used, limit }) => ` [${Math.round((used / limit) * 100)}% — ${thousands(used)}/${thousands(limit)} 字]`;
@@ -107,7 +108,7 @@ export const defaults = {
   // The reasoning effort her conversation thinks at ('' or false = whatever dsh's model selector says), set on the
   // session before anything is sent in; an effort the model does not offer is not sent.
   herEffort: 'low',         // how hard her conversation thinks ('' = the model selector's)
-  handEffort: 'none',       // how hard a hand thinks before each step: none — a tap or a look needs no essay ('' = as her conversation)
+  handEffort: 'off',        // a hand starts without reasoning ('' = inherit her conversation's effort)
   // A model outside she can ask (ask.js): { command: [...args, with "{question}" where the text goes], name, timeoutSec,
   // perDay }. Run on this machine, no shell, in an empty temp folder. null (no command): there is no ask tool.
   ask: null,
@@ -189,7 +190,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     try { return memory.check?.(call)?.refuse || ''; } catch (err) { audit('trunk-check-error', { part: 'memory', tool: call.tool, why: head(err?.message, 200) }); return ''; }
   };
   /** Something happened (went in, was said, was handed over): the chance's quiet, and her memory. Not waited for. */
-  const observed = (e) => { chance.heard(e); night.heard(e); box('observe', e); };
+  const observed = (e, recalled = '') => { chance.heard(e); night.heard(e); box('observe', e, recalled.length); };
 
   // Her hands now (child session ids): a hand is a subagent of her conversation, by the session header the host writes.
   const hands = new Set();
@@ -292,10 +293,11 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     setup(agent); // agent/created may have come before this plugin listened (a reload)
     await thinkAt(agent);
     const e = { at: now(), ...event };
-    const text = withRecall(envelope(e), e.kind === 'message' ? await recall(e) : '');
+    const recalled = e.kind === 'message' ? await recall(e) : '';
+    const text = withRecall(envelope(e), recalled);
     const message = createUserMessage({ content: e.images?.length ? withImages(text, e.images) : [{ type: 'text', text }], source: { ...MESSAGE_SOURCE, place: e.place ?? '', ...(e.replyTo === undefined ? {} : { replyTo: e.replyTo }) } });
     if (agent.status === 'running' && typeof agent.steer === 'function') agent.steer(message); else agent.followup(message);
-    observed(e);
+    observed(e, recalled);
   }
 
   // ── QQ, and the chance ──
@@ -317,14 +319,16 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     deliver({ kind: 'notice', label: prompt('dot.trunk.notice.label').trim(), text }).catch((err) => logger.warn(`trunk: phone notification not delivered: ${err.message}`));
   };
   ctx.inject(['dshPhone'], (c) => c.effect(() => c.dshPhone.onNotification?.((n) => {
-    notices.push({ pkg: String(n.pkg ?? ''), title: head(String(n.title ?? ''), 80), text: head(String(n.text ?? ''), 300) });
+    notices.push({ pkg: String(n.pkg ?? ''), title: preview(String(n.title ?? ''), 80), text: preview(String(n.text ?? ''), 300) });
     if (!noticeTimer) { noticeTimer = setTimeout(flushNotices, deps.noticeMs ?? 1500); noticeTimer.unref?.(); }
   }) ?? (() => {}), 'dsh-dot/trunk: phone notifications'));
   ctx.effect(() => () => { clearTimeout(noticeTimer); }, 'dsh-dot/trunk: notifications waiting');
   const devices = () => ({ phone: ctx.get('dshPhone'), computer: ctx.get('dshComputer') });
-  const diskText = async () => (await guestDisks(devices())).map(d => `${d.level === 'warn' ? '⚠️ ' : ''}${d.name}：${d.detail}`).join('\n');
-  // Only her existing idle messages carry device readings. No polling or delay on a user's message.
-  const withDisks = async e => deliver({ ...e, text: [e.text, await diskText()].filter(Boolean).join('\n') });
+  const diskText = async (warningsOnly = false) => (await guestDisks(devices()))
+    .filter(d => !warningsOnly || d.level !== 'ok')
+    .map(d => `${d.level === 'warn' ? '⚠️ ' : ''}${d.name}：${d.detail}`).join('\n');
+  // Routine readings belong in /dot status. Only warnings enter her quiet turns.
+  const withDisks = async e => deliver({ ...e, text: [e.text, await diskText(true)].filter(Boolean).join('\n') });
   const busyHands = () => [...hands].filter((id) => ctx.get('agents')?.get?.(id)?.status === 'running').length;
   const chance = createChance({ settings: cfg.chance, store, now, qq, busy: busyHands, inTurn: () => current?.agent?.status === 'running', over: spend.over, deliver: withDisks, audit });
   // The tidy-up (clock.js): her folder versioned, one message of it, and after her turn the host's own compaction,
@@ -472,17 +476,21 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   };
   const watched = new Map();
   const bench = createBench({ subagents: subagentsOf, parent: () => (sessionId ? live(sessionId) : null), prepare: (spec) => { benched = spec; }, watch: (id, fn) => { if (fn) watched.set(id, fn); else watched.delete(id); }, shell: (line) => ctx.get('dshPhone')?.shell?.(line), now, audit });
-  ctx.on('agent/created', ({ agent } = {}) => {
+  ctx.on('agent/created', async ({ agent } = {}) => {
     const h = agent?.session?.header;
     if (isHand(h)) {
       hands.add(agent.id); origin(agent.id).bench = Boolean(benched); // a hand of the bench is not counted in her hands' day
       probe.note('hands.created', { n: hands.size, agentPreset: h.agentPreset ?? null, origin: h.origin ?? null, parentSession: h.parentSession ?? null, cwd: h.cwd ?? null });
       // What a hand starts with: its note, and what her memory has for it.
       const asked = benched; // a hand of the development bench (bench.js): its effort, and words frozen into its opening
-      try { agent.ctx?.systemPrompt?.section?.({ name: 'dot-trunk:hand', order: 5, interpolate: false, text: () => [systemFrom(ordered([handNote(), ...(box('blocks', 'hand') ?? [])])), asked?.note].filter(Boolean).join('\n\n') }); } catch { /* the hand goes without */ }
+      try {
+        const notes = asked ? [] : box('blocks', 'hand') ?? [];
+        const text = [systemFrom(ordered([handNote(), ...notes])), asked?.note].filter(Boolean).join('\n\n');
+        agent.ctx?.systemPrompt?.section?.({ name: 'dot-trunk:hand', order: 5, interpolate: false, text: () => text });
+      } catch { /* the hand goes without */ }
       unsayFolder(agent, h.cwd);
       box('moment', 'hand', { id: agent.id, live: true }); // her memory: a hand came
-      void thinkAt(agent, asked?.effort ?? cfg.handEffort);
+      await thinkAt(agent, asked?.effort ?? cfg.handEffort);
       audit('trunk-hand-started', { session: agent.id });
     } else if (hers(agent)) setup(agent, making > 0 ? 'start' : 'resume');
   });
@@ -526,7 +534,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     if (exec.name === HAND_TOOL) {
       observed({ at: now(), kind: 'task', place: 'hand', text: String(input.prompt ?? '') });
       if (typeof value?.name !== 'string') { audit('trunk-hand-unnamed', {}); return; }
-      waiting.set(value.name, { to, task: head(oneLine(String(input.description || input.prompt || '')), 80) }); bind(value.name);
+      waiting.set(value.name, { to, task: preview(oneLine(input.description || input.prompt), 80) }); bind(value.name);
     } else if (typeof value?.id === 'string' && value.code === undefined) {
       const set = store.get('set') ?? {};
       if (exec.name === 'schedule_create') store.set('set', Object.fromEntries(Object.entries({ ...set, [value.id]: to }).slice(-KEPT)));
@@ -544,7 +552,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       const id = String(m?.source?.senderSessionId ?? ''), from = origins.get(id);
       const e = settledEvent(m, from?.to, qq()?.owner);
       if (from && !from.told) { from.told = true; audit('trunk-result', { hand: id, stop: String(m?.source?.stopReason ?? 'completed'), to: e.replyTo, task: from.task, tokens: from.tokens }); }
-      return e;
+      return { ...e, task: from?.task };
     },
     user: typedEvent,
   };
@@ -568,9 +576,10 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
           messages.push(m); continue;
         }
         const e = { at, ...fromHost[kind](m) };
-        const text = withRecall(envelope(e), e.kind === 'message' ? await recall(e) : '');
+        const recalled = e.kind === 'message' ? await recall(e) : '';
+        const text = withRecall(envelope(e), recalled);
         messages.push({ ...m, content: [{ type: 'text', text }, ...(Array.isArray(m.content) ? m.content.filter((b) => b?.type === 'image') : [])] });
-        enters(e.replyTo); observed(e);
+        enters(e.replyTo); observed(e, recalled);
       }
       if (places.size > 1) { reply(''); audit('trunk-places-mixed', { places: [...places] }); }
       return { ...decision, messages };
@@ -603,7 +612,10 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   ctx.on('llm/stream', (options, next) => {
     try {
       if (sessionId && String(options?.sessionId ?? '') === sessionId && !options.purpose && !probe.request(options, systemNow())) current?.degrade('sections', 'the system prompt in her request is not the one the plugin wrote');
-      if (hands.has(String(options?.sessionId ?? ''))) probe.note('hands.requestTools', (options.tools ?? []).map((t) => t?.name ?? t?.function?.name ?? '?'));
+      if (hands.has(String(options?.sessionId ?? '')) && !options.purpose) {
+        probe.note('hands.requestEffort', options.reasoningEffort ?? null);
+        probe.note('hands.requestTools', (options.tools ?? []).map((t) => t?.name ?? t?.function?.name ?? '?'));
+      }
     } catch { /* never in the way */ }
     return next();
   }, { global: true });

@@ -56,8 +56,8 @@ textarea{width:100%;box-sizing:border-box;min-height:160px;font:12px/1.5 ui-mono
 <div class="bar"><button class="btn primary" id="save" disabled>保存</button><button class="btn" id="revert" disabled>撤销修改</button><span class="msg" id="saveMsg"></span></div></section>
 <section id="tab-doctor" hidden><div class="card"><div class="row" style="justify-content:space-between"><h2>这台电脑能不能跑她的手机和电脑</h2><button class="btn primary" id="runDoctor">开始体检</button></div><div id="doctor" class="mute">还没体检。</div></div></section>
 <section id="tab-diag" hidden><div class="card"><h2>导出诊断包</h2>
-<p class="mute">日志、体检结果、打码后的设置和版本信息，打包成 zip。密钥、令牌、密码、邮箱、手机号都会打码；默认不含她的记忆、日记和聊天。</p>
-<label class="row"><input type="checkbox" id="priv"> 附带她的记忆和 QQ 记录（排查人格、QQ 问题时才需要）</label>
+<p class="mute">把日志、体检结果、打码后的设置和版本信息打包成 zip。分享前请检查日志和设置中是否有个人信息。</p>
+<label class="row"><input type="checkbox" id="priv"> 附带记忆笔记、手机通知和手机、电脑、QQ 操作记录（可能含有聊天原文）</label>
 <p class="row"><button class="btn primary" id="dl">下载诊断包</button><button class="btn" id="save2">保存到本机文件夹</button><span class="msg" id="dlMsg"></span></p></div>
 <div class="card"><h2>复制摘要</h2><p class="mute">几行文字：版本、各组件状态、体检的问题。适合贴到 issue 或群里。</p>
 <p class="row"><button class="btn" id="sum">生成并复制</button><span class="msg" id="sumMsg"></span></p><textarea id="sumText" hidden readonly></textarea></div></section>

@@ -7,7 +7,7 @@ import { effortFor } from '../effort.js';
 
 const service = (ctx, name) => { try { const s = ctx?.get?.(name); if (s) return s; } catch { /* next */ } try { return ctx?.[name]; } catch { return undefined; } };
 
-export function hostModel(ctx, { effort = 'none', workEffort = 'high' } = {}) {
+export function hostModel(ctx, { effort = 'off', workEffort = 'high' } = {}) {
   return async ({ text, foreground = false, maxTokens } = {}) => {
     const llm = service(ctx, 'llm');
     let sel; try { sel = service(ctx, 'agentDefaultModel')?.currentSelection?.(); } catch { sel = undefined; }

@@ -111,7 +111,7 @@
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              prefix: You are an agent operating her phone and her computer, powered by the {{model}} model.
+              prefix: You are powered by the {{model}} model and use your own phone and computer.
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
           - id: tool-bash

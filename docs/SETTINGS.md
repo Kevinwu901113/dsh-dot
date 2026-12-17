@@ -58,7 +58,7 @@ dsh-dot 的所有个人设置都写在**一个文件**里：
 | **C 盘不够：手机、电脑装到别的盘** | `phone.home`、`computer.home`（dot 页面：「手机·资源 → 安装位置」「电脑 → 数据位置」），如 `"D:\\dsh-phone"`、`"D:\\dsh-computer"` | 重启 dsh 生效。已经装好的**不会搬过去**：新位置重新下载、新建，装过的 App、登录要重来，旧文件夹手动删。`computer.home` 只管 microsandbox；共享文件夹 `~/dsh-computer/workspace` 用 `computer.mounts` 换 |
 | 国内网络下载慢 | QQ 安装：`qq.githubProxy`；虚拟机镜像：`computer.image` 换镜像源 | |
 | 她能去问外面的模型（不懂的梗、知识） | `dot.ask`，见下「问外面的模型」 | 不配就没有这个工具；发出去的只有她写的问题 |
-| 她主动找你 | `dot.chance`，见下「主动机会」 | 只是告诉她现在可以找你；找不找由她 |
+| 她自己的时间 | `dot.chance`，见下「主动机会」 | 做什么由她定，也可以什么都不做 |
 | 她的手一天花多少 | `dot.handDayTokens`，见下「手一天的用量」 | 不分谁交代的，所有手合在一起算 |
 | 让她的手读你的邮件、日程 | 装对应的插件，再把工具名写进 `compat.handTools` | 见下「借别的插件的工具给手」 |
 | 群聊里插话的规则 | `qq.groupPolicy`：`mention`（被 @，或有人引用她的消息、引用一条 @ 过她的消息时才进来，默认）/ `all` / `none` | |
@@ -158,9 +158,9 @@ setx DSH_DOT_COMPUTER off
 | `enabled` | `true` | `false` 关掉 |
 | `home` | `~/dot` | 她的家：人设卡 `persona.md`、她的文件夹 `her/`、提示词覆盖 `prompts/` |
 | `herEffort` | `"low"` | 她的会话的思考强度（在开始往会话里送东西之前设在会话上）；`''` 或 `false` = 跟随 dsh 的模型选择器。模型不支持的强度不发 |
-| `handEffort` | `"none"` | 手每一步之前的思考强度：默认不思考（点一下、看一眼不需要先写一段）；`''` = 跟她的会话一样。手做不好事情时改成 `"low"`。 |
+| `handEffort` | `"off"` | 创建手时先设好档位再执行第一步。默认关闭推理，旧配置 `"none"` 也按 `"off"` 处理。填 `"low"` 可启用低推理，空字符串沿用主会话档位。模型不支持所选档位时沿用宿主选择。可在 `/dot trunk probe` 写出的文件中查看最近一次手请求的 `hands.requestEffort`。 |
 | `ask` | `null` | 她能去问的一个外面的模型：`{ command, name, timeoutSec, perDay }`，见下「问外面的模型」。不设（或没有 `command`）就没有 `ask` 工具 |
-| `chance` | `null` | 安静一阵后偶尔往她的会话里送一条「现在可以找他」的系统消息，见下「主动机会」 |
+| `chance` | `null` | 安静一阵后偶尔告诉她现在是自己的时间，见下「主动机会」 |
 | `night` | `null` | 每天一次的收拾：`{ off, after, quietMin, foldOver }`，见下「每天一次的收拾」 |
 | `handDayTokens` | `30000000` | 她的手一天一共能用多少 token，见下「手一天的用量」；`0` 不设 |
 | `handTaskTokens` | `5000000` | 一只手办一件事最多用多少 token：到了它的工具全部被拒绝（提示词 `dot.trunk.hand.over`），只能如实说办到哪收尾；审计 `trunk-hand-over`；`0` 不设 |
@@ -198,7 +198,7 @@ setx DSH_DOT_COMPUTER off
 
 ### 主动机会（`dot.chance`）
 
-他和她都安静一阵之后，偶尔往她的会话里送一条系统消息（提示词 `dot.trunk.chance`）：现在几点、他上次说话、她上次跟他说话、手在不在办事。只有事实，找不找、说什么由她。这条走和 QQ 消息同一个入口，算作从他私聊那里来，所以她 `send` 不写 `to` 就发给他。
+他和她都安静一阵之后，偶尔往她的会话里送一条系统消息（`dot.trunk.chance`）。默认显示他上次说话、她上次私聊他的时间，没记录时照实显示。空闲和夜间只附上磁盘告警，正常读数可在 `/dot status` 查看。她若使用 `send`，不写 `to` 仍发到他的私聊。已有的自定义模板可以继续用 `{him}`、`{her}` 和 `{hands}` 显示双方上次说话的时间和手是否忙碌。
 
 ```json
 { "dot": { "chance": { "quietMin": 90, "everyMin": 120, "perDay": 3, "hours": [9, 23] } } }
@@ -220,7 +220,7 @@ setx DSH_DOT_COMPUTER off
 
 **送进去。** `after` 点之后第一次安静的时候——他和她都满 `quietMin` 分钟没说话（最早从这次启动算起，所以刚启动的一小时内不会触发）、手上没事、她不在一轮里：给她的文件夹记一个版本（`git`，机器上没有就跳过并记审计 `trunk-version-skipped`），往她的会话里送一条系统消息（提示词 `dot.trunk.night`，后面接记忆盒子在 `quiet` 时要说的话）。
 
-**她这一轮结束之后。** 下面四条都满足才把对话收起来（宿主自己的压缩，这时立刻做一次）：这一轮里没有别的消息进来；她和手都空着；对话超过 `foldOver` 个 token；记忆盒子在 `beforeCompact` 没有话要说（有话就把那句话送进去，这次不收）。不管收没收，都再记一个版本，然后才记下「今天做过了」。
+**她这一轮结束之后。** 下面四条都满足才把对话收起来（宿主自己的压缩，这时立刻做一次）：这一轮里没有别的消息进来；她和手都空着；对话超过 `foldOver` 个 token；记忆盒子在 `beforeCompact` 没有话要说（有话就把那句话送进去，这次不收）。默认 main 会等已启动的日结，期间有新消息就跳过压缩。不管收没收，都再记一个版本，然后才记下「今天做过了」。
 
 没有计时器在等：她那一轮没结束（比如 DSH 中途退出），今天就不算做过，下次安静时再来一次。白天对话长到宿主的阈值时宿主仍会自己压缩，那一次之前没有这一轮（宿主没有压缩前的钩子）。`/dot trunk night` 立刻送一次。
 
@@ -265,6 +265,8 @@ dsh-dot 自己不接邮箱、日历、网盘。装了别的插件（插件市场
 
 ## 优先级和旧文件
 
-从弱到强：组件默认值 → 旧的单组件文件（`~/.dsh/dsh-phone.json`、`dsh-computer.json`、`dsh-qq.json`）→ 插件自带的 `cordis.patch.yml` → **`dsh-dot.json`** → 命令设的值（`/phone size`、`/phone accept`、`/phone number` 写进 `dsh-phone.json`；`/qq …` 写进 `dsh-qq.json`）。
+组件默认值、旧的单组件文件（`~/.dsh/dsh-phone.json`、`dsh-computer.json`、`dsh-qq.json`）、插件自带的 `cordis.patch.yml`、**`dsh-dot.json`** 依次覆盖。部分命令仍会单独保存设置，例如 `/phone size`、`/phone accept`、`/phone number` 写进 `dsh-phone.json`。
+
+从 1.2 起，`/qq owner` 和设置页都写入 `dsh-dot.json` 的 `qq.owner`，保存后即时生效。删除这个键会重新继承原配置，包括旧文件里的主人号码。要明确清空，可在文件中填空字符串。
 
 旧文件继续有效，不用迁移；新设置写进 `dsh-dot.json` 就行。不要去改 `node_modules` 里插件自带的 `cordis.patch.yml`，升级会被覆盖。

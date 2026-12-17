@@ -70,12 +70,24 @@ export const bashLands = (a = {}) => (typeof a.command === 'string' ? said(a.wor
 export const PICTURES = '/home/gem/screenshots', PICTURES_KEPT = 30;
 // Written whole before it gets its name (so a file there is never half a picture), then all but the newest `keep` go.
 let lastStamp = { at: '', n: 0 };
-const KEEP_SCRIPT = 'set -e; mkdir -p "$1"; cat > "$1/.$2"; mv "$1/.$2" "$1/$2"; ls -1t "$1" | tail -n +$(($3 + 1)) | while IFS= read -r f; do rm -f -- "$1/$f"; done';
+// Keep the file we just wrote even if the clock moved back. A cleanup error cannot undo a successful save.
+const KEEP_SCRIPT = String.raw`set -e
+mkdir -p "$1"
+cd "$1"
+cat > ".$2"
+mv ".$2" "$2"
+n=1
+ls -1tb | LC_ALL=C grep -Ex '(phone-screen|phone-zoom|browser-page)-[0-9]{8}-[0-9]{6}-[0-9]{3}(-[0-9]+)?\.(jpg|png)' |
+while IFS= read -r f; do
+  [ "$f" != "$2" ] && [ -f "$f" ] && [ ! -L "$f" ] || continue
+  n=$((n+1))
+  if [ "$n" -gt "$3" ]; then rm -f -- "$f" || :; fi
+done`;
 /**
  * Keep one picture as a file in her computer, the bytes through the exec's stdin: there her QQ backend reads a path she
  * sends and her hands' shell runs. → the path, once the file is there.
  */
-export function keepPictureIn({ backend, user }, { data, mediaType, name }, { dir = PICTURES, keep = PICTURES_KEPT, now = new Date() } = {}) {
+export function keepPictureIn({ backend, user }, { data, mediaType, name }, { dir = PICTURES, keep = PICTURES_KEPT, now = new Date(), warn } = {}) {
   const p = (n, w = 2) => String(n).padStart(w, '0');
   let stamp = `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}-${p(now.getMilliseconds(), 3)}`;
   stamp = stamp === lastStamp.at ? `${stamp}-${++lastStamp.n}` : ((lastStamp = { at: stamp, n: 0 }), stamp); // two in one millisecond are two files
@@ -86,7 +98,11 @@ export function keepPictureIn({ backend, user }, { data, mediaType, name }, { di
     let err = '';
     child.stderr.on('data', (d) => { err += d; });
     child.on('error', fail);
-    child.on('close', (code) => (code === 0 ? ok(`${dir}/${file}`) : fail(new Error(err.trim() || `exit ${code}`))));
+    child.on('close', (code) => {
+      if (code !== 0) return fail(new Error(err.trim() || `exit ${code}`));
+      if (err.trim()) warn?.(err.trim());
+      ok(`${dir}/${file}`);
+    });
     child.stdin.on('error', () => {}); // a child that died early says so on close
     child.stdin.end(Buffer.from(data));
   });
@@ -255,13 +271,12 @@ export function apply(ctx, config = {}, deps = {}) {
   const state = readState();
   const recorded = state.mounts || [];
   // Explicitly configured folders are honored as given. Without autoShare nothing else is shared: a recorded folder
-  // that is not configured is unbound at boot (disallowedBound) — recorded stays the list to reconcile against.
-  const explicit = new Set(cfg.mounts?.length ? resolveMounts(cfg) : []);
+  // that is not configured must be unbound before the computer is usable.
   const configured = new Set(resolveMounts(cfg));
+  const explicit = cfg.mounts?.length ? configured : new Set();
   const allowed = (m) => explicit.has(m) || (cfg.autoShare ? shareable(m) : configured.has(m));
-  const initialMounts = [...new Set([...recorded, ...resolveMounts(cfg)])].filter(allowed);
-  // An existing VM bound to a folder that is no longer allowed gets rebound without it.
-  const disallowedBound = recorded.filter((m) => !allowed(m));
+  const desired = (bound) => [...new Set([...bound, ...configured])].filter(allowed);
+  const initialMounts = desired(recorded);
   const computer = {
     backend,
     container: cfg.name,
@@ -326,7 +341,7 @@ export function apply(ctx, config = {}, deps = {}) {
    */
   let pending = null, inFlight = 0;
   computer.ensureShared = (dir) => {
-    if (off || !cfg.autoShare || computer.isShared(dir) || !shareable(dir) || !backend.remount || computer.error) return null;
+    if (off || !computer.isReady || !cfg.autoShare || computer.isShared(dir) || !shareable(dir) || !backend.remount || computer.error) return null;
     const previous = [...computer.mounts];
     const next = [...previous.filter((m) => !inside(dir, m)), dir]; // a parent replaces its children
     computer.mounts = next; // later spawns map paths as shared; they wait on the lock meanwhile
@@ -385,7 +400,7 @@ export function apply(ctx, config = {}, deps = {}) {
   ctx.effect?.(() => registerKeeper((pic) => {
     if (off) throw new Error('电脑关着');
     if (!computer.isReady) throw new Error(`电脑还没好（${computer.stage ?? (computer.error ? 'error' : 'starting')}）`);
-    return keepPictureIn(computer, pic);
+    return keepPictureIn(computer, pic, { warn: (m) => logger.warn(`picture cleanup: ${m}`) });
   }), 'dsh-dot/computer: where pictures are kept');
   // The three tools. A picture goes through the attachment store, like any tool's, and is kept as a file in her computer.
   ctx.inject?.(['tools'], (scope) => {
@@ -405,34 +420,51 @@ export function apply(ctx, config = {}, deps = {}) {
   // One boot at a time, numbered: a boot that is overtaken by the power switch must not mark the
   // computer ready (or leave it running) after it was switched off.
   let bootNo = 0;
-  const boot = () => { const mine = ++bootNo; const stale = () => off || mine !== bootNo; return ensureShell(cfg, computer, logger).then(
-    async (result) => {
+  const boot = async () => {
+    const mine = ++bootNo;
+    const stale = () => off || mine !== bootNo;
+    try {
+      const result = await ensureShell(cfg, computer, logger);
       if (stale()) { if (off) await backend.stop?.().catch(() => {}); return; }
       // An existing VM is bound to what it was bound to before, not to this run's defaults:
       // backends that know the real bindings report them; otherwise trust the recorded state.
-      if (!result?.fresh && result?.mounts) computer.mounts = result.mounts.filter(allowed);
-      const bound = result?.mounts ?? recorded;
+      const bound = result?.mounts ?? readState().mounts ?? recorded;
+      if (!result?.fresh) computer.mounts = backend.remount ? desired(bound) : bound.filter(allowed);
+      const disallowedBound = result?.fresh ? [] : bound.filter((m) => !allowed(m));
       const missing = result?.fresh ? [] : computer.mounts.filter((m) => !bound.includes(m));
-      if ((disallowedBound.length || missing.length) && backend.remount && !result?.fresh) {
+      if (disallowedBound.length || missing.length) {
         if (disallowedBound.length) logger.warn(`unsharing folder(s) that may not be shared: ${disallowedBound.join(', ')}`);
         if (missing.length) logger.info(`sharing folder(s) not yet bound to the existing computer: ${missing.join(', ')}`);
         // Hold every command (incl. the host-side readiness probe) until the VM is back.
         try { writeFileSync(computer.lockFile, String(process.pid)); } catch {}
-        await backend.remount({ mounts: computer.mounts, previous: recorded, port: cfg.port, waitHealthy: (ms) => waitFor(`${base}/v1/sandbox`, ms, computer.authHeaders()) })
-          .then(() => { logger.info(`now shared: ${computer.mounts.join(', ')}`); computer.audit({ kind: 'mount', action: 'rebind', unshared: disallowedBound, shared: missing, mounts: computer.mounts }); })
-          .catch((err) => { computer.mounts = bound.filter(allowed); logger.error(`could not rebind folders: ${err.message}`); })
-          .finally(() => { try { rmSync(computer.lockFile, { force: true }); } catch {} });
+        try {
+          if (!backend.remount) throw new Error(`${backend.kind} 不支持修改已有虚拟机的共享目录`);
+          await backend.remount({ mounts: computer.mounts, previous: bound, port: cfg.port, waitHealthy: (ms) => waitFor(`${base}/v1/sandbox`, ms, computer.authHeaders()) });
+          logger.info(`now shared: ${computer.mounts.join(', ')}`);
+          computer.audit({ kind: 'mount', action: 'rebind', unshared: disallowedBound, shared: missing, mounts: computer.mounts });
+        } catch (err) {
+          // Keep the real bindings for the next boot, never as permission to use them.
+          computer.mounts = bound.filter(allowed);
+          if (disallowedBound.length) {
+            writeState({ mounts: bound });
+            throw new Error(`撤销目录共享失败（${err.message}）。虚拟机可能仍能访问旧目录，已禁用电脑工具。请先用 /computer off 关机，检查共享挂载后用 /computer on 重试。`);
+          }
+          logger.error(`could not rebind folders: ${err.message}`);
+        } finally { try { rmSync(computer.lockFile, { force: true }); } catch {} }
+        if (stale()) return;
       }
       writeState({ mounts: computer.mounts });
       computer.isReady = true; markReady(true); changed();
       logger.info('computer shell ready');
-      return ensureServices(cfg, computer, logger).then(
+      await ensureServices(cfg, computer, logger).then(
         async () => { if (stale()) return; computer.servicesReady = true; logger.info(`computer ready — live view: ${computer.liveViewUrl}`); changed(); },
         (err) => { if (stale()) return; computer.servicesError = err; logger.error(err.message); changed(); },
       );
-    },
-    (err) => { if (stale()) return; computer.error = err; markReady(false); logger.error(err.message); changed(); },
-  ); };
+    } catch (err) {
+      if (stale()) return;
+      computer.error = err; markReady(false); logger.error(err.message); changed();
+    }
+  };
 
   /**
    * The power switch. Off: her computer is shut down (its disk, logins and installed software stay)

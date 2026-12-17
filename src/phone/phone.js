@@ -997,7 +997,6 @@ export function apply(ctx, config = {}, deps = {}) {
     // back what the field now holds); a field that takes no such thing (a web page's, a game's own) gets them through
     // the input method, as before.
     type: async (text, opts = {}) => {
-      resident.wrote(text);
       // setText replaces the field. Append through the IME, never reconstruct it from display text.
       if (!opts.clear) return typing.type(text, opts);
       if (phone.isReady) {

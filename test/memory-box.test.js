@@ -67,7 +67,7 @@ test('a box given no key of its own gets the host\'s model: the selector\'s mode
   const ctx = { get: (n) => (n === 'llm' ? llm : n === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'p', model: 'm', reasoningEffort: 'low' }) } : undefined) };
   const ask = hostModel(ctx, {});
   assert.deepEqual(await ask({ text: '在吗', foreground: true, maxTokens: 64 }), { text: '好的', truncated: false, usage: { in: 100, cached: 95, out: 2 } });
-  assert.deepEqual(asked[0], { provider: 'p', model: 'm', reasoningEffort: 'none', maxTokens: 64, messages: [{ role: 'user', content: [{ type: 'text', text: '在吗' }] }] });
+  assert.deepEqual(asked[0], { provider: 'p', model: 'm', reasoningEffort: 'off', maxTokens: 64, messages: [{ role: 'user', content: [{ type: 'text', text: '在吗' }] }] });
   assert.equal((await ask({ text: 'x', maxTokens: 1 })).truncated, true);
   assert.equal(asked[1].reasoningEffort, 'low', 'an effort the model does not offer is not sent: the selector\'s stays');
   await assert.rejects(hostModel({ get: () => undefined }, {})({ text: 'x' }), /no model to ask/);

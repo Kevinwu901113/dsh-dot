@@ -60,7 +60,7 @@ test('the six calls, with no host and no dot around it', async () => {
   for (const call of ['blocks', 'tools', 'check', 'observe', 'recall', 'moment']) assert.equal(typeof m[call], 'function', call);
   const [b] = m.blocks('her');
   assert.deepEqual([b.name, b.owner, b.title, b.text], ['memory', 'her', '', ''], 'nothing yet: an empty block (the trunk leaves it out)');
-  assert.deepEqual(m.blocks('hand'), [], 'hers alone');
+  assert.deepEqual(m.blocks('hand'), [], 'no self notes yet');
   assert.deepEqual(m.tools().tools.map((x) => x.name), ['memory', 'recall']);
   for (const x of m.tools().tools) { assert.equal(typeof x.execute, 'function'); assert.equal(typeof x.output.render, 'function'); assert.equal(x.parameters.type, 'object'); }
   assert.equal(m.check({ who: 'her', tool: 'memory', input: { target: 'owner', action: 'add', content: '密码是 abc' } }), null, 'nothing to refuse here: the tool says why');
@@ -75,6 +75,48 @@ test('the six calls, with no host and no dot around it', async () => {
   assert.deepEqual(readdirSync(h.her), []);
   // garbage in: nothing thrown
   for (const e of [null, undefined, 7, {}, { kind: 'message' }, { kind: 'said', text: null }]) { assert.doesNotThrow(() => m.observe(e)); assert.equal(await m.recall(e), null); }
+});
+
+test('transcript: a clipped hand report is marked and does not split a character', () => {
+  const h = box();
+  h.mem.observe({ at: h.next(), kind: 'result', text: '字'.repeat(599) + '🌻剩余内容' });
+  const [note] = readJsonl(join(h.data, 'transcript.jsonl'));
+  assert.equal(note.text, '字'.repeat(599) + '…');
+});
+
+test('recall: only the changed sections included in the delivered prefix have been shown', async () => {
+  const { mem } = box();
+  const msg = () => ({ at: Date.now(), kind: 'message', place: 'dsh', from: 'owner', text: '[他]：' });
+  mem.memory().owner.push('喜欢海风');
+  mem.memory().self.push('记得浇花');
+  const first = msg(), a = (await mem.recall(first)).text;
+  assert.match(a, /喜欢海风[\s\S]*记得浇花/);
+  mem.observe(first, a.indexOf('浇花'));
+  assert.equal(mem.blocks('hand')[0].text, '## 你自己记下的\n- 记得浇花');
+  const second = msg(), b = (await mem.recall(second))?.text ?? '';
+  assert.doesNotMatch(b, /喜欢海风/);
+  assert.match(b, /浇花/);
+  mem.observe(second, b.length);
+  assert.doesNotMatch((await mem.recall(msg()))?.text ?? '', /浇花/);
+});
+
+test('recall: a changed section longer than the message budget makes progress without replaying its prefix', async () => {
+  const { mem } = box();
+  mem.memory().self.push('开头' + '甲'.repeat(1300) + '结尾');
+  const enter = async () => {
+    const e = { at: Date.now(), kind: 'message', place: 'dsh', from: 'owner', text: '[他]：' };
+    const text = ((await mem.recall(e))?.text ?? '').slice(0, 1200);
+    mem.observe(e, text.length);
+    return text;
+  };
+  const first = await enter();
+  assert.match(first, /开头/);
+  assert.doesNotMatch(first, /结尾/);
+  const next = await enter();
+  assert.doesNotMatch(next, /开头/);
+  assert.match(next, /结尾/);
+  assert.equal((first + next).split('甲').length - 1, 1300);
+  assert.equal(await enter(), '');
 });
 
 test('transcript: what he said, what others said ([手机], as main kept QQ messages from others), what she really sent (pictures and stickers as refs), her hands\' results, reminders; tasks and the trunk\'s own words are not kept', async () => {
@@ -126,7 +168,10 @@ test('what goes under a message: the cards of who and where it is from (not his)
     assert.match(readFileSync(join(h.data, 'memory.md'), 'utf8'), /看到群里说话 1 次/, 'touched once: at the recall, not again at the observe');
     // a note changed by someone else than her (here: the daily call's way, straight into the data) is told once
     h.mem.memory().self.push('每天晚上逛小黑盒');
-    const once = (await h.mem.recall({ ...e, at: Date.now() })).text;
+    assert.equal(h.mem.blocks('hand')[0].text, '## 你自己记下的\n- 每天晚上逛小黑盒');
+    const changed = { ...e, at: Date.now() };
+    const once = (await h.mem.recall(changed)).text;
+    h.mem.observe(changed, once.length);
     assert.match(once, /（你系统提示里那份记忆是这场对话开始时的；这一栏后来变了，现在是这样，以这里为准）\n## 你自己记下的\n- 每天晚上逛小黑盒/);
     assert.doesNotMatch((await h.mem.recall({ ...e, at: Date.now() })).text, /后来变了/, 'once');
     assert.equal(h.mem.blocks('her')[0].text, block, 'the block stays put');
@@ -361,10 +406,55 @@ test('day end without a night: the day ends at midnight, and is ended at her fir
     assert.match(daily, new RegExp(`=== 今天的记录（${dayLabel(day)}）===`));
     assert.match(readFileSync(join(h.data, 'diary.md'), 'utf8'), new RegExp(`^## ${dayLabel(day)}\n他说他要去洗牙。\n`));
     assert.deepEqual(h.mem.memory().owner, ['他每半年洗一次牙']);
+    assert.deepEqual(h.mem.memory().self, [], 'an empty self update leaves no inferred preference');
     assert.equal(h.mem.memory().lastDiary, dayLabel(day).slice(0, 10));
     h.said('路上小心'); await h.mem.settled();
     assert.equal(h.calls.length, 2, 'once');
   } finally { mock.timers.reset(); }
+});
+
+test('diary excerpt: no stale entry or extra recall when only the conversation is compacted', async () => {
+  const h = box();
+  writeFileSync(join(h.data, 'diary.md'), '## 2000-01-01 周六\n当年写下的内容。\n\n');
+  h.mem.moment('opened', { how: 'compact' });
+  assert.equal(h.mem.blocks('her')[0].text, '');
+  assert.equal(await h.mem.recall({ kind: 'system', text: '自己的时间' }), null);
+  assert.deepEqual(h.calls, []);
+});
+
+test('a device choice reaches the next memory snapshot through one result, the usual extract and daily calls', async (t) => {
+  const day = new Date(); day.setHours(12, 0, 0, 0);
+  t.mock.timers.enable({ apis: ['Date'], now: day.getTime() });
+  const choice = '我改主意了，想听清原声，关掉了配乐。导出还没确认。';
+  const summary = '为听清原声关掉了配乐，导出结果未知。';
+  const oldText = '我喜欢给录音配乐', content = '想听清原声时，我不配乐';
+  const h = box({ reply: (_, why) => JSON.stringify(why === 'daily'
+    ? { diary: summary, self: [{ action: 'replace', oldText, content }] } : { day: summary }) });
+  h.mem.memory().self.push(oldText);
+  h.mem.observe({ kind: 'task', at: h.next(), text: '委托原文' });
+  h.mem.observe({ kind: 'result', at: h.next(), task: '委派短标签', text: choice });
+  t.mock.timers.setTime(day.getTime() + 21 * 3600000);
+  h.mem.observe({ kind: 'system', at: Date.now(), text: '自由时间' });
+  await h.mem.moment('beforeCompact');
+  assert.deepEqual(h.calls.map((c) => c.reason), ['consolidation', 'daily']);
+  const [extract, daily] = h.calls.map((c) => c.text);
+  assert.deepEqual(readJsonl(join(h.data, 'transcript.jsonl')).map(l => [l.who, l.text]), [['note', choice]]);
+  assert.ok(extract.includes(choice));
+  assert.doesNotMatch(extract, /委托原文|委派短标签/);
+  assert.ok(daily.includes(summary) && !daily.includes(choice));
+  for (const text of [extract, daily]) assert.match(text, /\[我刚做的\].*未确认/);
+  assert.doesNotMatch(h.mem.blocks('her')[0].text, /你当时写的日记/);
+  h.mem.moment('opened', { how: 'compact' });
+  assert.deepEqual(h.mem.memory().self, [content]);
+  assert.ok(h.mem.blocks('her')[0].text.includes(content));
+  assert.ok(h.mem.blocks('her')[0].text.includes(`## 你当时写的日记 · ${dayLabel(day)}\n${summary}`));
+  assert.equal(h.mem.blocks('hand')[0].text, `## 你自己记下的\n- ${content}`);
+  h.mem.moment('opened', { how: 'resume' });
+  assert.equal(h.mem.blocks('her')[0].text.split(summary).length, 2, 'one entry on resume');
+  t.mock.timers.setTime(day.getTime() + 48 * 3600000);
+  h.mem.moment('opened', { how: 'compact' });
+  assert.doesNotMatch(h.mem.blocks('her')[0].text, /你当时写的日记/);
+  assert.ok(h.mem.blocks('her')[0].text.includes(content), 'the preference outlives the diary excerpt');
 });
 
 test('daily run: ops applied in order; one that does not apply is skipped with a warning; a full bank\'s header asks for a replace', async () => {
@@ -509,6 +599,14 @@ test('the reasoning effort main used goes with each call: background work at llm
     const b = box({ llm: false, config: { llm: { key: 'sk-test', workEffort: '' } } });
     b.say('又说了一件事'); await b.mem.consolidate();
     assert.equal('reasoning_effort' in bodies.at(-1), false);
+    const c = box({ llm: false, config: { llm: { key: 'sk-test', workEffort: 'none' } } });
+    c.say('再记一件事'); await c.mem.consolidate();
+    assert.deepEqual(bodies.at(-1).thinking, { type: 'disabled' });
+    assert.equal('reasoning_effort' in bodies.at(-1), false);
+    const d = box({ llm: false, config: { llm: { key: 'sk-test', url: 'https://custom.invalid/chat/completions', workEffort: 'none' } } });
+    d.say('记录一条'); await d.mem.consolidate();
+    assert.equal(bodies.at(-1).reasoning_effort, 'none');
+    assert.equal('thinking' in bodies.at(-1), false);
   } finally { globalThis.fetch = realFetch; }
 });
 

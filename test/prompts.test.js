@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configure, prompt, table, list, raw, fill, overridePath, stamp } from '../src/prompts.js';
+import { chanceText } from '../src/trunk/clock.js';
 
 const HOME = mkdtempSync(join(tmpdir(), 'dot-prompts-test-'));
 configure({ home: HOME });
@@ -73,6 +74,18 @@ test('prompts loader: placeholders, a missing one left as written and warned onc
   assert.equal(warns.length, 1);
   assert.equal(fill('a\n{x}\nb\n{y}', { x: '', y: '' }), 'a\nb');
   assert.equal(fill('{v}', { v: '{w}' }), '{w}', 'values are not filled again');
+});
+
+test('chance: missing times stay unknown and custom templates can show both times and busy hands', (t) => {
+  configure({ home: HOME });
+  assert.match(chanceText({ now: Date.now() }), /他上次说话：还没有记录。你上次跟他说话：还没有记录。/);
+  mkdirSync(join(HOME, 'prompts'), { recursive: true });
+  const file = overridePath('dot.trunk.chance');
+  t.after(() => rmSync(file));
+  writeFileSync(file, '{him} / {her} / {hands}');
+  const now = new Date(2026, 11, 5, 12, 0).getTime();
+  assert.equal(chanceText({ now, him: now - 60_000, her: now - 120_000, hands: 2 }),
+    '12-05 11:59，1 分钟前 / 12-05 11:58，2 分钟前 / 手正在办事（2 件）。');
 });
 
 test('a table someone overrode before a key was added still has that key: the built-in under the override', () => {

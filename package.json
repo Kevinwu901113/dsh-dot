@@ -1,6 +1,6 @@
 {
   "name": "dsh-dot-life",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "dot — a character with a persona and a memory, for DeepSeek Harness (dsh): she is one dsh conversation whose system prompt is her persona card, she writes her own memory file, speaks only by her send on her own QQ, and hands things to her hands (dsh subagents) on her own Android phone, an optional microVM computer and the web; one valve before every call: no money. Lives next to qq-bridge.",
   "type": "module",
   "license": "MIT",
@@ -48,6 +48,7 @@
     "lib",
     "vendor/dsh-dot-phone.jar",
     "vendor/dsh-dot-phone.json",
+    "android/phone-agent/LICENSE-handsets",
     "scripts/prompts.mjs",
     "dsh-dot-build.json",
     "cordis.patch.yml",

@@ -1,6 +1,6 @@
 // Diagnostics for a user to send the author: a zip of logs and state (redacted), and a short text
 // summary to paste in an issue or a group chat. What she remembers, her diary, people and chats are
-// left out unless `withPrivate` (then her memory notes and the QQ audit, still redacted).
+// left out by default. Memory notes, audits and phone notifications need explicit opt-in.
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { arch, platform, release, totalmem } from 'node:os';
 import { join } from 'node:path';
@@ -75,7 +75,8 @@ export function bundle({ home = dshHome(), dotHome, status = {}, doctor = [], in
     'dsh-dot 诊断包',
     `生成时间：${now.toISOString()}`,
     '已打码：密钥、令牌、密码、邮箱、手机号。',
-    withPrivate ? '包含她的记忆笔记和 QQ 审计（用户勾选）。' : '不含记忆、日记、人物、聊天记录。',
+    withPrivate ? '已选附带记忆笔记、手机通知和手机、电脑、QQ 操作记录，可能含有聊天原文。' : '未附带记忆笔记、手机通知和手机、电脑、QQ 操作记录。',
+    '分享前请检查日志和设置中是否有个人信息。',
   ].join('\n'));
   add('versions.json', JSON.stringify(info, null, 2));
   add('status.json', JSON.stringify(status, null, 2));
@@ -84,11 +85,11 @@ export function bundle({ home = dshHome(), dotHome, status = {}, doctor = [], in
   add('settings.json', JSON.stringify({ fileError: err || undefined, settings: redactSettings(readAll()) }, null, 2));
   for (const f of ['dsh-phone.log', 'dsh-computer.log', 'dsh-qq.log', 'dsh-dot-prompts.log']) add(`logs/${f}`, tail(join(home, f)));
   add('logs/emulator.log', lastLines(tail(join(status.phone?.home || join(home, 'phone'), 'emulator.log'), 4 * MB), 3000)); // phone.home: wherever her phone is kept
-  add('logs/dsh-phone-audit.jsonl', lastLines(tail(join(home, 'dsh-phone-audit.jsonl')), 2000));
-  add('logs/dsh-computer-audit.jsonl', lastLines(tail(join(home, 'dsh-computer-audit.jsonl')), 500));
-  add('state/dsh-phone-shade.json', tail(join(home, 'dsh-phone-shade.json'), 256 * 1024));
   add('state/dsh-computer-state.json', tail(join(home, 'dsh-computer-state.json'), 64 * 1024));
   if (withPrivate) {
+    add('private/dsh-phone-audit.jsonl', lastLines(tail(join(home, 'dsh-phone-audit.jsonl')), 2000));
+    add('private/dsh-computer-audit.jsonl', lastLines(tail(join(home, 'dsh-computer-audit.jsonl')), 500));
+    add('private/dsh-phone-shade.json', tail(join(home, 'dsh-phone-shade.json'), 256 * 1024));
     add('private/dsh-qq-audit.jsonl', lastLines(tail(join(home, 'dsh-qq-audit.jsonl')), 1000));
     if (dotHome) for (const f of ['her/记忆.md']) {
       const p = join(dotHome, f);

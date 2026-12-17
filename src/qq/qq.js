@@ -15,7 +15,7 @@ import { join, dirname } from 'node:path';
 import { createAudit } from '../computer/audit.js';
 import { createStickers, isSticker, STICKER_MAX_BYTES } from './stickers.js';
 import { createStickerSync } from './sticker-sync.js';
-import { dshHome, sectionOf, setValues } from '../settings.js';
+import { dshHome, sectionOf, setValues, writeSections } from '../settings.js';
 import { prompt } from '../prompts.js';
 import { registerHers, registerLands } from '../lands.js';
 import { QQ_SERVER, QQ_TOOL_PREFIX } from '../tool-prefixes.js';
@@ -201,6 +201,7 @@ export function assertSafeQQ(n, what = 'QQ number') {
   if (!/^\d{5,12}$/.test(s)) throw new Error(`bad ${what} "${s.slice(0, 40)}" (5–12 digits)`);
   return s;
 }
+export const assertOwnerQQ = (n) => assertSafeQQ(typeof n === 'string' || typeof n === 'number' ? n : '', 'owner QQ number');
 /** A TCP port: an integer 1..65535. */
 export function assertSafePort(p, what = 'port') {
   const n = Number(p);
@@ -387,13 +388,13 @@ export function createLoopBreaker({ max = 4, cooldownMs = 600_000, now = Date.no
 export function apply(ctx, config = {}, deps = {}) {
   const logger = withFileLog(ctx.logger('dsh-dot/qq'));
   runPendingReset({ logger }); // a reset scheduled on the dot page: before any state is read (src/reset.js)
-  const settings = readSettingsFile();
-  const cfg = { ...defaults, ...settings, ...setValues(config), ...sectionOf('qq', (m) => logger.warn(m)) };
+  const readConfig = () => ({ ...defaults, ...readSettingsFile(), ...setValues(config), ...sectionOf('qq', (m) => logger.warn(m)) });
+  const cfg = readConfig();
   if (cfg.enabled === false) { logger.info('off (dsh-dot.json: qq.enabled = false)'); return; }
   // Everything below may reach a root shell in the VM: what does not pass is treated as unset.
   const sanitise = (key, check, fallback) => { if (cfg[key] === '' || cfg[key] === undefined) return; try { cfg[key] = check(cfg[key]); } catch (err) { logger.warn(`${key} ignored: ${err.message}`); cfg[key] = fallback; } };
   sanitise('qq', (v) => assertSafeQQ(v), '');
-  sanitise('owner', (v) => assertSafeQQ(v, 'owner QQ number'), '');
+  sanitise('owner', assertOwnerQQ, '');
   sanitise('wsPort', (v) => assertSafePort(v, 'wsPort'), defaults.wsPort);
   sanitise('token', assertSafeToken, '');
   sanitise('installer', (v) => assertSafeShellUrl(v, 'installer'), defaults.installer);
@@ -1136,7 +1137,17 @@ export function apply(ctx, config = {}, deps = {}) {
     return { userId, who: String(d.sender?.card || d.sender?.nickname || ''), text: segmentsToText(d.message ?? d.raw_message ?? '', qq.selfId), self: Boolean(qq.selfId) && userId === String(qq.selfId) };
   };
   qq.setAccount = (n) => { cfg.qq = assertSafeQQ(n); qq.qq = cfg.qq; writeSettings({ qq: cfg.qq }); };
-  qq.setOwner = (n) => { qq.owner = assertSafeQQ(n, 'owner QQ number'); writeSettings({ owner: qq.owner }); };
+  // The page and /qq owner share one override. Removing it restores the same owner as a restart.
+  qq.reloadOwner = () => {
+    cfg.owner = readConfig().owner;
+    sanitise('owner', assertOwnerQQ, '');
+    qq.owner = cfg.owner;
+  };
+  qq.setOwner = (n) => {
+    const owner = assertOwnerQQ(n);
+    writeSections({ qq: { owner } });
+    qq.owner = cfg.owner = owner;
+  };
   ctx.provide('dshQq', qq);
 
   // The computer may come up after us; start when it is ready.
@@ -1198,7 +1209,8 @@ export function apply(ctx, config = {}, deps = {}) {
       description: 'her QQ on the computer (NapCat or SnowLuma): status; "install" (NapCat + QQ), "install snowluma", "backend <napcat|snowluma>", "account <number>", "start", "stop", "qr" (login QR → her camera and album), "log", "clean [napcat]" (free disk: installer leftovers, caches; with napcat also NapCat itself), "stickers [sync]" (her collection and how much of it is in the phone album; sync pushes now), "owner <number>", "group <mention|all|none>" (which group messages wake her)',
       input: { hint: '[install [snowluma] | backend <napcat|snowluma> | account <n> | start | stop | qr | log | clean [napcat] | stickers [sync] | owner <n> | group <mention|all|none>]' },
       handler: async ({ rawInput }) => {
-        const [verb, arg] = String(rawInput ?? '').trim().split(/\s+/);
+        const input = String(rawInput ?? '').trim();
+        const [verb, arg] = input.split(/\s+/);
         let extra = '';
         try {
           if (verb === 'install') {
@@ -1210,7 +1222,7 @@ export function apply(ctx, config = {}, deps = {}) {
             else extra = `\nbackend: ${cfg.backend} (${BACKENDS.join(' | ')})`;
           }
           else if (verb === 'account' && arg) { qq.setAccount(arg); extra = `\naccount set: ${arg}; /qq start`; }
-          else if (verb === 'owner' && arg) { qq.setOwner(arg); extra = `\nowner set: ${arg}`; }
+          else if (verb === 'owner' && arg) { qq.setOwner(input.slice(verb.length)); extra = `\nowner set: ${qq.owner}`; }
           else if (verb === 'group') {
             if (['mention', 'all', 'none'].includes(arg)) { cfg.groupPolicy = arg; writeSettings({ groupPolicy: arg }); audit({ kind: 'group-policy', policy: arg }); extra = `\ngroup policy: ${arg}`; }
             else extra = `\ngroup policy: ${cfg.groupPolicy} (mention | all | none)`;

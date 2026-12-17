@@ -38,10 +38,12 @@ export function kindOf(it) {
   return hit ? k[hit] : it?.words ? k.text : k.other;
 }
 
+const marksOf = (it) => ['focused', 'selected', 'checked', 'disabled', 'password'].filter((k) => it[k]);
+
 /**
  * What is on the screen as she is given it: the elements inside it below the status bar, the same words at the same
  * place once, top to bottom then left to right, numbered from 1; at most `max` listed, what is left out counted.
- * → { all: [{ n, words, kind, x, y, w?, h?, … }], list (the first `max`), more: { below, above, cap }, sig }
+ * → { all: [{ n, words, kind, x, y, w?, h?, … }], list (the first `max`), rows, more: { below, above, cap }, sig }
  */
 export function layout(items, { width = 0, height = 0, max = LINES_MAX } = {}) {
   const all = [], seen = new Set(), more = { below: 0, above: 0, side: 0, cap: 0 };
@@ -59,24 +61,28 @@ export function layout(items, { width = 0, height = 0, max = LINES_MAX } = {}) {
   all.forEach((it, i) => { it.n = i + 1; });
   const list = all.slice(0, max);
   more.cap = all.length - list.length;
-  return { all, list, more, sig: list.map((i) => `${i.kind}|${i.words}|${Math.round(i.x / 10)},${Math.round(i.y / 10)}`).join('\n') };
+  // Keep spatial numbers and tap targets. Only the presentation puts labels of one clickable control together.
+  const rows = [...Map.groupBy(list, (i) => i.group ?? i).values()];
+  const sig = JSON.stringify(rows.map((row) => row.map((i) => [i.n, i.kind, i.words, Math.round(i.x / 10), Math.round(i.y / 10), ...marksOf(i)])));
+  return { all, list, rows, more, sig };
 }
 
 /** One element as she reads it: [n] kind「words」(x,y) and the states that hold. */
 export function itemLine(it) {
   const words = it.words.length > 40 ? `${head(it.words, 40)}…` : it.words;
   const st = table('phone.kinds');
-  const marks = [it.focused && st.focused, it.selected && st.selected, it.checked && st.checked, it.disabled && st.disabled, it.password && st.password].filter(Boolean);
+  const marks = marksOf(it).map((k) => st[k]);
   return `${it.n ? `[${it.n}] ` : ''}${it.kind}「${words}」(${it.x},${it.y})${marks.length ? ` ${marks.join(' ')}` : ''}`;
 }
 
-/** The lines of a screen under the first: an element a line, then one line for what was not listed. */
+/** The lines of a screen under the first: one line per control, then one line for what was not listed. */
 export function screenText(view) {
   if (!view) return said('unread');
   if (!view.list.length) return said('empty');
   const { below, above, side, cap } = view.more;
   const where = [below && said('more.below', { n: below }), above && said('more.above', { n: above }), side && said('more.side', { n: side }), cap && said('more.cap', { n: cap, max: LINES_MAX })].filter(Boolean);
-  return [...view.list.map(itemLine), ...(where.length ? [said('more', { n: below + above + side + cap, where: where.join('、') })] : [])].join('\n');
+  const lines = view.rows.map((row) => row.map(itemLine).join(' '));
+  return [...lines, ...(where.length ? [said('more', { n: below + above + side + cap, where: where.join('、') })] : [])].join('\n');
 }
 
 /** The element a point is on: the smallest that holds it, else the nearest within a finger's reach. */

@@ -43,8 +43,8 @@ class FakeSocket extends EventEmitter {
   close() { this.readyState = 3; this.emit('close'); }
 }
 
-function harness({ installed = true, running = false, attachments, bytes = () => Buffer.from('GIF89a') } = {}, config = {}) {
-  process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'dsh-'));
+function harness({ installed = true, running = false, attachments, bytes = () => Buffer.from('GIF89a'), home = mkdtempSync(join(tmpdir(), 'dsh-')) } = {}, config = {}) {
+  process.env.DSH_HOME = home;
   const shells = [], effects = [], tools = [], sections = [], warns = [];
   let cmd, onReady;
   const computer = { port: 18080, authHeaders: () => ({ 'X-AIO-API-Key': 'k' }), keyHeader: 'X-AIO-API-Key', backend: { rootShell: async () => '' }, ready: new Promise((r) => { onReady = r; }) };
@@ -295,6 +295,51 @@ test('qq_sticker_keep is hers and her hands\': registered as hers and with lands
   assert.ok(isHers('qq_sticker_keep') && hasLands('qq_sticker_keep'));
   h.stop();
   assert.ok(!isHers('qq_sticker_keep') && !hasLands('qq_sticker_keep'));
+});
+
+test('qq owner: settings, setup and the command agree immediately and after restart', async (t) => {
+  const { createApi } = await import('../src/page/api.js');
+  const home = mkdtempSync(join(tmpdir(), 'dsh-')), file = join(home, 'dsh-dot.json'), old = join(home, 'dsh-qq.json');
+  writeFileSync(old, JSON.stringify({ owner: '20002', groupPolicy: 'all' }));
+  writeFileSync(file, JSON.stringify({ qq: { owner: '30003', _note: 'keep' } }));
+  let h = harness({ home });
+  t.after(() => h.stop());
+  const api = createApi({ get: (n) => n === 'dshQq' ? h.ctx.dshQq : undefined });
+  const call = async (method, sub, body) => {
+    let status;
+    await api({ method, async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(body)); } },
+      { writeHead(s) { status = s; return this; }, end() {} }, sub);
+    return status;
+  };
+  const save = (owner) => call('PUT', '/settings', { patch: { qq: { owner } } });
+  const check = (owner) => {
+    assert.equal(h.ctx.dshQq.status().owner, owner);
+    for (const id of ['20002', '30003', '40004', '50005', '60006']) assert.equal(h.ctx.dshQq.isOwner(id), id === owner);
+    h.stop();
+    h = harness({ home });
+    assert.equal(h.ctx.dshQq.owner, owner);
+  };
+  assert.equal(await save(' 40004 '), 200);
+  check('40004');
+  await h.cmd().handler({ rawInput: 'owner 50005' });
+  check('50005');
+  assert.equal(await call('POST', '/action/qq-owner', { number: '60006' }), 200);
+  check('60006');
+  assert.equal(await save('1234'), 400);
+  assert.equal(await save('12345x'), 400);
+  assert.equal(await call('POST', '/action/qq-owner', { number: '' }), 400);
+  assert.equal(await call('POST', '/action/qq-owner', { number: ['30003'] }), 400);
+  assert.match((await h.cmd().handler({ rawInput: 'owner 12345 6' })).text, /bad owner QQ number/);
+  check('60006');
+  assert.equal(await save(''), 200);
+  check('');
+  assert.equal(await save(null), 200);
+  check('20002');
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { qq: { _note: 'keep' } });
+  assert.equal(JSON.parse(readFileSync(old, 'utf8')).groupPolicy, 'all');
+  writeFileSync(file, '{');
+  assert.throws(() => h.ctx.dshQq.setOwner('30003'), /not valid JSON/);
+  assert.equal(h.ctx.dshQq.owner, '20002');
 });
 
 test('account, owner and port validation: bad values are refused at the command, unset from the settings file', async () => {

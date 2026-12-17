@@ -68,19 +68,12 @@ test('resident: what shows on its display, an app\'s lines of a while as one not
   p.send({ display: 2, pkg: 'com.android.systemui', added: ['不是她的'] });
   assert.deepEqual(p.notices, []);
   await new Promise((r) => setTimeout(r, 40));
-  assert.deepEqual(p.notices, [{ pkg: 'my.maya.android', title: '', text: '小林\n在吗\n晚上吃什么' }]);
-  // her own message, as the list shows it after she sent it: not news; someone else's, in the same batch, is
-  p.r.wrote('这串编号是在测我能不能收到吧');
-  p.send({ display: 2, pkg: 'my.maya.android', added: ['阿青,这串编号是在测我能不能收到吧刚刚朋友在线,'] });
+  assert.deepEqual(p.notices, [{ pkg: 'my.maya.android', title: '副屏文字变化', text: '小林\n在吗\n晚上吃什么' }]);
+  // Consecutive identical lines may belong to different people. Keep each occurrence in order.
+  p.send({ display: 2, pkg: 'my.maya.android', added: ['收到'] });
+  p.send({ display: 2, pkg: 'my.maya.android', added: ['收到', '晚点见'] });
   await new Promise((r) => setTimeout(r, 40));
-  assert.equal(p.notices.length, 1, 'nothing told');
-  p.send({ display: 2, pkg: 'my.maya.android', added: ['阿青,这串编号是在测我能不能收到吧刚刚朋友在线,', '阿青,对，测你的'] });
-  await new Promise((r) => setTimeout(r, 40));
-  assert.equal(p.notices.at(-1).text, '阿青,对，测你的');
-  p.t += 600_000;
-  p.send({ display: 2, pkg: 'my.maya.android', added: ['这串编号是在测我'] });
-  await new Promise((r) => setTimeout(r, 40));
-  assert.equal(p.notices.at(-1).text, '这串编号是在测我', 'ten minutes on, it is anyone\'s');
+  assert.equal(p.notices.at(-1).text, '收到\n收到\n晚点见');
   // the agent restarted: its display is gone, the watch closed
   p.made = false; p.drop();
   await p.r.putBack();

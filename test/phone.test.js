@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -139,11 +139,13 @@ function harness({ installed = true, license = true, bootAfter = 1, running = fa
     if (state.agentDown) throw new Error('agent not up');
     if (/^(dump|settle) /.test(cmd)) return JSON.stringify(state.dump ?? { windows: [] });
     if (state.noReply && cmd.startsWith(state.noReply)) throw Object.assign(Error('timeout'), { sent: true });
+    if (cmd.startsWith('display_create')) return '{"id":2}';
+    if (cmd === 'displays') return '[{"id":2,"owned":true}]';
     if (cmd === 'apps') return JSON.stringify(state.apps ?? [{ pkg: 'com.tencent.mm', label: '微信' }]);
     if (cmd.startsWith('screenshot')) return 'jpeg';
     return '{"ok":true}';
   };
-  const createAgent = () => ({ get up() { return !state.agentDown; }, call: async (c) => Buffer.from(answer(c)), json: async (c) => JSON.parse(answer(c)), text: async (c) => answer(c), listen: async () => { throw new Error('no stream in tests'); }, close: async () => {}, dispose: async () => {} });
+  const createAgent = () => ({ get up() { return !state.agentDown; }, call: async (c) => Buffer.from(answer(c)), json: async (c) => JSON.parse(answer(c)), text: async (c) => answer(c), listen: async (cmd, send) => { if (!cmd.startsWith('watch ')) throw new Error('no stream in tests'); state.frame = send; return () => {}; }, close: async () => {}, dispose: async () => {} });
   apply(ctx, { home, abi: 'arm64-v8a', acceptLicense: license, bootTimeoutMs: 2000, restartDelayMs: 10, aliveEveryMs: 20, mcp: true, ...config }, { spawn, run, createAgent, fetch: async () => { throw new Error('no network in tests'); }, mcpClient: { name: 'fake-mcp' } });
   const gate = async (name, input, session) => { const exec = { name, input, agent: session ? { session: { id: session } } : undefined }; const run = (i) => (i < gates.length ? gates[i](exec, () => run(i + 1)) : { kind: 'allow', via: 'next' }); return run(0); };
   const turnEnd = (id) => events.forEach((fn) => fn({ id }, { type: 'turn/end' }));
@@ -712,4 +714,56 @@ test('patch 111 P3: open sees an app installed after the last screen read', asyn
     await h.tools.find(t => t.name === 'phone_open').execute({ app: 'test.newapp' });
     assert.ok(h.agentCalls.includes('start pkg=test.newapp'));
   } finally { h.stop(); }
+});
+
+test('resident: typing is not evidence that an incoming line is our own', async t => {
+  const pkg = 'example.chat';
+  const h = harness({ config: { resident: [pkg] } });
+  t.after(() => h.stop());
+  assert.ok(await until(() => h.state.frame));
+  const notices = [];
+  h.ctx.dshPhone.onNotification(n => notices.push(n));
+  await h.tools.find(t => t.name === 'phone_type').execute({ text: '收到' });
+  assert.ok(h.agentCalls.some(c => c.startsWith('text ')));
+  const added = ['甲：收到快递了吗？', '乙：晚点见', '丙：收到'];
+  h.state.frame(Buffer.from(JSON.stringify({ pkg, display: 2, added })));
+  h.ctx.dshPhone.resident.stop();
+  assert.deepEqual(notices.map(n => n.text), [added.join('\n')]);
+});
+
+test('picture rotation only counts and removes generated regular files, even with older directories', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dot-rotation-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const computer = { backend: { execArgv: ({ argv }) => argv } };
+  const save = (name, n) => keepPictureIn(computer, { name, mediaType: 'image/png', data: Buffer.of(n) }, { dir, keep: 2, now: new Date(2026, 11, 13, 1, 2, n) });
+  const other = join(dir, 'notes');
+  mkdirSync(other);
+  writeFileSync(join(dir, 'private.png'), 'untouched');
+  writeFileSync(join(dir, 'phone-screen-mine.jpg'), 'untouched');
+  const first = await save('phone-screen', 1);
+  const link = join(dir, 'phone-screen-20261213-010222-000.png');
+  symlinkSync('private.png', link);
+  const second = await save('browser-page', 2);
+  const last = await save('phone-zoom', 3);
+  assert.ok(!existsSync(first));
+  assert.deepEqual(readFileSync(second), Buffer.of(2));
+  assert.deepEqual(readFileSync(last), Buffer.of(3));
+  assert.ok(existsSync(other));
+  assert.ok(existsSync(link));
+  await assert.rejects(keepPictureIn(computer, { name: 'phone-screen', data: Buffer.of(0) }, { dir: join(dir, 'private.png') }));
+  for (const f of ['private.png', 'phone-screen-mine.jpg']) assert.equal(readFileSync(join(dir, f), 'utf8'), 'untouched');
+});
+
+test('picture rotation warns on cleanup failure but returns the saved copy', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dot-cleanup-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const backend = { execArgv: ({ argv }) => {
+    argv[2] = 'rm() { echo denied >&2; return 1; }\n' + argv[2];
+    return argv;
+  } };
+  const warnings = [];
+  writeFileSync(join(dir, 'browser-page-20260315-120001-002-1.jpg'), 'old');
+  const path = await keepPictureIn({ backend }, { name: 'phone-screen', data: Buffer.of(4) }, { dir, keep: 1, warn: m => warnings.push(m) });
+  assert.deepEqual(readFileSync(path), Buffer.of(4));
+  assert.deepEqual(warnings, ['denied']);
 });

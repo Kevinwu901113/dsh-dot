@@ -1,1 +1,2 @@
-交给手的事{how}{where}：{said}
+手{how}{where}
+{said}

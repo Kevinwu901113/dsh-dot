@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { apply as applyQq } from '../src/qq/qq.js';
-import { apply as applyDot, applyTrunk, TRUNK_PRESET, TRUNK_SECTION, PROBE_FILE } from '../src/trunk/index.js';
+import { apply as applyDot, applyTrunk, defaults, TRUNK_PRESET, TRUNK_SECTION, PROBE_FILE } from '../src/trunk/index.js';
 import { NOT_HERS } from '../src/trunk/hands.js';
 import { createPhoneTools } from '../src/phone/tools.js';
 import { registerLands, registerHers, isHers, hasLands, lands } from '../src/lands.js';
@@ -165,15 +165,17 @@ test('trunk system prompt: how it works, her card exactly as on disk, her memory
     return t.systemNow();
   };
   const text = systemText({ memory: '## 想说还没说的\n- {x} 粉店关门了', ask: true });
-  const [behave, card, mem] = [text.indexOf('你在 QQ 上跟他聊天'), text.indexOf(PERSONA), text.indexOf('# 你的记忆')];
+  const [behave, card, mem] = [text.indexOf('你是谁、怎么说话'), text.indexOf(PERSONA), text.indexOf('# 你的记忆')];
   assert.ok(behave === 0 && card > behave && mem > card, `order: ${behave} ${card} ${mem}`);
   assert.ok(text.includes(PERSONA), 'the card, byte for byte ({name} and {{model}} untouched)');
   assert.match(text, /\n\n# 你的记忆 \[1% — 21\/3,600 字\]\n这是你自己的记忆，存在 [^\n]*记忆\.md，[^\n]*以你那次工具结果为准。\n\n## 想说还没说的\n- \{x\} 粉店关门了$/, 'the core\'s header, the memory\'s own usage, the file as she wrote it');
   assert.ok(text.includes(memoryFile));
-  const at = (w) => text.indexOf(w), order = ['不用句句后面再问一句', '除了聊天，你还能用 hand 把事交给手去办', '你也能给自己定提醒：schedule_create', '你还能用 ask 问外面的模型。', PERSONA, '# 你的记忆'].map(at);
+  const at = (w) => text.indexOf(w), order = ['不用句句后面再问一句', '用 hand 操作自己的手机和电脑', '你也能给自己定提醒：schedule_create', '你还能用 ask 问外面的模型。', PERSONA, '# 你的记忆'].map(at);
   assert.ok(order.every((x, i) => x > 0 && (!i || x > order[i - 1])), `the note, then how to use hands, reminders and ask, then his card, then her memory: ${order}`);
   assert.doesNotMatch(text.slice(0, mem), /记忆（|write、edit 改/, 'the behaviour note no longer tells her about her memory');
-  assert.ok(text.includes('\n\n除了聊天，你还能用 hand 把事交给手去办：prompt 里把事说全，手看不到你们的聊天，也看不到你的记忆。交出去不用等，办完会有一条系统消息回来，说不说、怎么说你定；手办不下去或者要他点头的，会把问题写在里面带回来。要叫停用 interrupt_agent。\n\n'), 'how to hand a thing over: the task only, no place, no preset, no one-at-a-time');
+  assert.doesNotMatch(text.slice(0, card), /可以去找他|一阵没人说话/);
+  assert.match(text, /手看不到这里的对话.*prompt.*原话、限制和已知结果/);
+  assert.match(text, /interrupt_agent.*实际结果/);
   assert.doesNotMatch(systemText({ memory: '' }), /ask/, 'no ask set up: not mentioned');
   assert.match(systemText({ memory: '  ' }), /# 你的记忆 \[0% — 2\/3,600 字\][\s\S]*\n\n（还是空的）$/);
   h.stop();
@@ -698,6 +700,30 @@ test('trunk: her conversation is hers already while it is being made — what as
 const child = (id) => makeAgent(id, join('/tmp', 'her'), 'dot-hands', {});
 const asChild = (a, parent = 's1') => { Object.assign(a.session.header, { origin: 'subagent', parentSession: parent }); return a; };
 
+test('trunk hands: the host receives the requested effort before the first step, including the old none setting', async (t) => {
+  const h = host();
+  t.after(h.stop);
+  const get = h.ctx.get;
+  const llm = { async resolveCallConfig({ reasoningEffort }) {
+    await new Promise((r) => setImmediate(r));
+    if (!['off', 'low', 'high', 'max'].includes(reasoningEffort)) throw Object.assign(new Error('unsupported'), { code: 'UNSUPPORTED_REASONING_EFFORT' });
+  } };
+  h.ctx.get = (name) => name === 'llm' ? llm : get(name);
+  writeFileSync(join(h.dsh, 'dsh-dot-trunk.json'), JSON.stringify({ session: 's1' }));
+  const cfg = { ...defaults, home: h.home };
+  const trunk = applyTrunk(h.ctx, cfg, { logger: h.ctx.logger() });
+  for (const [i, [setting, expected]] of [[defaults.handEffort, 'off'], ['none', 'off'], ['high', 'high'], ['', 'low']].entries()) {
+    cfg.handEffort = setting;
+    const kid = asChild(child('c' + i));
+    let route = { provider: 'deepseek', model: 'deepseek-flash', reasoningEffort: 'low' };
+    kid.model = { current: () => route, select: (s) => { route = s; } };
+    await h.emit('agent/created', { agent: kid });
+    assert.equal(route.reasoningEffort, expected, setting);
+    await h.emit('llm/stream', { sessionId: kid.id, ...route }, async () => {});
+    assert.equal(trunk.probe.snapshot().hands.requestEffort, expected);
+  }
+});
+
 test('trunk hands: a hand is a subagent of her conversation — no place, no one-at-a-time; compat sees it as a hand; it gets the note and nothing of hers', async () => {
   const h = host();
   bootNew(h);
@@ -719,7 +745,15 @@ test('trunk hands: a hand is a subagent of her conversation — no place, no one
   // the child gets none of her tools and not her prompt: only the note a hand starts with
   assert.equal(kid.ctx.tools.registered.length, 0);
   assert.deepEqual(kid.ctx.systemPrompt.sections.map((x) => x.name), ['dot-trunk:hand']);
-  assert.equal(kid.ctx.systemPrompt.sections[0].text(), '你在替她办一件事，用的是她自己的设备和账号。不花钱。不以他的名义对外说话。不是自己的东西不删。拿不准就停下，把情况写在最后的话里带回去。');
+  const note = kid.ctx.systemPrompt.sections[0].text();
+  assert.match(note, /^你在用自己的设备和账号。/);
+  assert.match(note, /不花钱。不以他的名义对外说话。不是自己的东西不删。/);
+  assert.match(note, /已确认的结果和没办到的部分/);
+  assert.ok(!note.includes(PERSONA) && [...note].length <= 300);
+  const preset = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8').split('- id: preset-dot-hands')[1];
+  const prefix = preset.match(/prefix: .*/)[0];
+  assert.match(prefix, /your own phone and computer/);
+  assert.ok(prefix.includes('{{model}}'));
   await h.emit('agent/disposed', { agent: kid });
   assert.ok(h.audit.some((e) => e.event === 'trunk-hand-started' && e.session === 'c1' && !('place' in e)));
   h.stop();
@@ -892,8 +926,8 @@ test('trunk chance: a message from no one goes in the way QQ messages do, with t
   h.qq.connected = true;
   assert.match(await t.chance(), /今天第 1 次/);
   const c = a.followed.at(-1).content[0].text;
-  assert.match(c, /^\[12-05 12:40\] 系统（这不是谁发来的消息）\n有一阵没人说话了。他上次说话：12-05 10:00，2 小时 40 分钟前。你上次跟他说话：12-05 10:00，2 小时 40 分钟前。手上没有在办的事。\n/);
-  assert.doesNotMatch(c, /聊聊|关心/);
+  assert.equal(c, '[12-05 12:40] 系统（这不是谁发来的消息）\n这会儿是你自己的时间。他上次说话：12-05 10:00，2 小时 40 分钟前。你上次跟他说话：12-05 10:00，2 小时 40 分钟前。\n接下来怎么过，由你自己决定。什么都不做也可以。');
+  assert.equal(h.qq.sent.length, 1, 'the chance itself sends nothing');
   assert.equal(t.replyTo(), 'owner', 'a system thing: his private chat');
   const r = await a.ctx.tools.registered[0].execute({ bubbles: ['在忙吗'] });
   assert.equal(r.to, `user:${HIM}`); assert.equal(h.qq.sent.at(-1).to, `user:${HIM}`);
@@ -968,8 +1002,8 @@ test('trunk pre-step: what the host puts into her conversation goes in the envel
     settledMsg('c2', 'completed', ['It sent you a message just before finishing, so its closing message is omitted.']),
     settledMsg('c1', 'odd', ['Its last words were:', '在路上']),
   ]);
-  assert.deepEqual(texts(d), [`${S}交给手的事办完了（来处不知道：要发给谁，在 send 里写明 to）：东莞明天多云，12 到 19 度`, `${S}交给手的事被叫停了（来处不知道：要发给谁，在 send 里写明 to）：查到一半`, `${S}交给手的事出错停下了（来处不知道：要发给谁，在 send 里写明 to）：（没有留下结束语） provider error 500`, `${S}交给手的事办完了（来处不知道：要发给谁，在 send 里写明 to）：（它结束前给你发过消息，结束语略）`,
-    `${S}交给手的事没办完（odd）（来处不知道：要发给谁，在 send 里写明 to），宿主的通知没认出来，原文如下\nBackground subagent c1 finished.\nIts last words were:\n在路上`]);
+  assert.deepEqual(texts(d), [`${S}手已返回（来处不知道：要发给谁，在 send 里写明 to）\n东莞明天多云，12 到 19 度`, `${S}手被叫停了（来处不知道：要发给谁，在 send 里写明 to）\n查到一半`, `${S}手出错停下了（来处不知道：要发给谁，在 send 里写明 to）\n（没有留下结束语） provider error 500`, `${S}手已返回（来处不知道：要发给谁，在 send 里写明 to）\n（它结束前给你发过消息，结束语略）`,
+    `${S}手已停止（odd）（来处不知道：要发给谁，在 send 里写明 to）\n宿主的通知没认出来，原文如下\nBackground subagent c1 finished.\nIts last words were:\n在路上`]);
   // his words typed into dsh: a message of his, not from QQ; the pictures kept
   clock += 60_000;
   d = await step([hostMsg('user', [{ type: 'text', text: '在吗\n看下这个' }, { type: 'image', attachment: { id: 'a1' } }])]);
@@ -988,6 +1022,53 @@ test('trunk pre-step: what the host puts into her conversation goes in the envel
   assert.ok(h.audit.some((e) => e.event === 'trunk-pre-step-error'));
   assert.deepEqual((await h.handlers['agent/pre-step'][0]({ agent: her(h), messages: [] }, async () => ({ kind: 'reject' }))), { kind: 'reject' });
   h.stop();
+});
+
+test('trunk hands: self is frozen at creation, including before the first step, with no other banks', async t => {
+  const { createMemory } = await import('../src/memory-main/index.js');
+  const h = host();
+  t.after(() => h.stop());
+  writeFileSync(join(h.dsh, 'dsh-memory.json'), JSON.stringify({ recall: { backend: 'off' } }));
+  const memory = createMemory({ dir: join(h.home, 'her'), llm: false, logger: h.ctx.logger() });
+  const trunk = bootNew(h, { createMemory: () => memory });
+  await trunk.deliver({ kind: 'system', text: '空闲' });
+  const m = memory.memory();
+  m.owner.push('他的私人笔记');
+  m.self.push('我有自己的想法');
+  const a = await startHand(h, 'a', 'first', { prompt: '看看' });
+  m.self[0] = '我改主意了';
+  const b = await startHand(h, 'b', 'second', { prompt: '再看' });
+  const note = kid => kid.ctx.systemPrompt.sections[0].text();
+  assert.match(note(a), /我有自己的想法/);
+  assert.doesNotMatch(note(a), /我改主意了|他的私人笔记/);
+  assert.match(note(b), /我改主意了/);
+  assert.doesNotMatch(note(b), /我有自己的想法|他的私人笔记/);
+});
+
+test('trunk recall: timing out must not consume a changed note that never reached her', async t => {
+  const { createMemory } = await import('../src/memory-main/index.js');
+  const h = host();
+  t.after(() => h.stop());
+  writeFileSync(join(process.env.DSH_HOME, 'dsh-memory.json'), JSON.stringify({ recall: { backend: 'off' } }));
+  const memory = createMemory({ dir: join(h.home, 'her'), llm: false, logger: h.ctx.logger() });
+  let delay = false;
+  const box = () => ({ ...memory, async recall(e) {
+    const result = await memory.recall(e);
+    if (delay) await new Promise((resolve) => setTimeout(resolve, 80));
+    return result;
+  } });
+  const trunk = applyTrunk(h.ctx, { home: h.home, herEffort: '', recall: { timeoutMs: 20 } }, { logger: h.ctx.logger(), deps: { tickMs: 1e9, createMemory: box } });
+  const enter = async () => {
+    await trunk.deliver({ kind: 'message', place: 'dsh', from: 'owner', text: '[他]：' });
+    return her(h).followed.at(-1).content[0].text;
+  };
+  await enter();
+  memory.memory().self.push('周末要浇花');
+  delay = true;
+  assert.doesNotMatch(await enter(), /周末要浇花/);
+  delay = false;
+  assert.match(await enter(), /周末要浇花/);
+  assert.doesNotMatch(await enter(), /周末要浇花/);
 });
 
 test('trunk observe, recall and moments: her memory hears what went in, what she said, what she handed over, when her conversation is opened and a hand comes and goes; a message gets what it recalled, within its time and length, marked as old; its errors are audited and not in her way', async () => {
@@ -1089,11 +1170,12 @@ test('trunk: her phone\'s notifications of a few seconds go into her conversatio
   assert.ok(first.endsWith(prompt('dot.trunk.notice.label').trim()), first);
   assert.match(first, /^\[[^\]]+\] /, 'the time first');
   assert.deepEqual(body, ['com.tencent.mm：张三 — 在吗', 'com.xingin.xhs：小红书 — 你关注的人更新了', 'com.tencent.mobileqq：宽']);
-  // a later one is a message of its own
+  // A later batch is a message of its own. A clipped preview must be visibly incomplete.
   post({ pkg: 'com.tencent.mm', title: '李四', text: '吃了吗' });
+  post({ pkg: 'chat.demo', title: '副屏文字变化', text: '字'.repeat(298) + '🌻其余内容' });
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(a.followed.length, 2);
-  assert.deepEqual(a.followed[1].content[0].text.split('\n').slice(1), ['com.tencent.mm：李四 — 吃了吗']);
+  assert.deepEqual(a.followed[1].content[0].text.split('\n').slice(1), ['com.tencent.mm：李四 — 吃了吗', 'chat.demo：副屏文字变化 — ' + '字'.repeat(298) + '…']);
   // what QQ itself just brought is not told a second time when the QQ app on her phone shows it; another app's is, and so is a QQ one QQ did not bring
   h.qq.emit(msg({ text: '先停' }));
   await new Promise((r) => setTimeout(r, 60));
@@ -1133,6 +1215,19 @@ async function startHand(h, id, name, input, { catalogFirst = true } = {}) {
   return kid;
 }
 
+test('hand return: a clean stop reports what was asked and what was found, without certifying the outcome', async t => {
+  const h = host();
+  bootNew(h, { tickMs: 1e9 });
+  t.after(() => h.stop());
+  h.qq.emit(msg({ text: '查两场的座位号' }));
+  await new Promise(r => setTimeout(r, 40));
+  await startHand(h, 'm1', 'agent-m1', { prompt: '查两场的座位号' });
+  const [text] = textsOf(await stepOf(h)([settledMsg('m1', 'completed', ['Its closing message:', '只查到第一场。'])]));
+  assert.doesNotMatch(text, /办完了/);
+  assert.match(text, /查两场的座位号/);
+  assert.match(text, /只查到第一场。$/);
+});
+
 test('trunk origins: a hand and a reminder come back saying where a send went when she set them going, and a send then goes back there — bound by the host\'s own ids: two hands at once from two places do not cross, a call that failed leaves nothing for the next, the words of a reminder do not matter; what is not known says so and a send must name its `to`', async () => {
   const h = host();
   let clock = new Date(2026, 11, 5, 14, 30).getTime();
@@ -1158,9 +1253,9 @@ test('trunk origins: a hand and a reminder come back saying where a send went wh
   await h.emit('agent/disposed', { agent: a1 });
   // each comes back to its own place, whatever came in between and in whatever order
   let d = await step([settledMsg('c2', 'completed', ['Its closing message:', '多云'])]);
-  assert.deepEqual(textsOf(d), [`${S}交给手的事办完了（来处：群 888）：多云`]); assert.equal(t.replyTo(), 'group:888');
+  assert.deepEqual(textsOf(d), [`${S}委派摘要「查东莞明天天气」\n手已返回（来处：群 888）\n多云`]); assert.equal(t.replyTo(), 'group:888');
   d = await step([settledMsg('c1', 'completed', ['Its closing message:', '换好了'])]);
-  assert.deepEqual(textsOf(d), [`${S}交给手的事办完了（来处：群 777）：换好了`]); assert.equal(t.replyTo(), 'group:777');
+  assert.deepEqual(textsOf(d), [`${S}委派摘要「换封面」\n手已返回（来处：群 777）\n换好了`]); assert.equal(t.replyTo(), 'group:777');
   await step([settledMsg('c1', 'completed', ['Its closing message:', '换好了'])]);
   assert.deepEqual(h.audit.filter((e) => e.event === 'trunk-result').map(({ hand, stop, to, task, tokens }) => ({ hand, stop, to, task, tokens })), [{ hand: 'c2', stop: 'completed', to: 'group:888', task: '查东莞明天天气', tokens: 0 }, { hand: 'c1', stop: 'completed', to: 'group:777', task: '换封面', tokens: 1200 }], 'audited once each');
   // the reminders, the same words, due after a restart: each to the group it was set in
@@ -1180,7 +1275,7 @@ test('trunk origins: a hand and a reminder come back saying where a send went wh
   // a hand from before the restart, a reminder of no known id: said so; the default place is gone, not his chat
   group('777', '@木槿 在吗'); await quiet();
   d = await step2([settledMsg('c1', 'completed', ['Its closing message:', '晚到的'])]);
-  assert.deepEqual(textsOf(d), [`${S}交给手的事办完了${NONE}：晚到的`]); assert.equal(t.replyTo(), '');
+  assert.deepEqual(textsOf(d), [`${S}手已返回${NONE}\n晚到的`]); assert.equal(t.replyTo(), '');
   // someone else's hand call, and a reminder with no prompt (a view, a list): nothing kept
   const stranger = { name: 'hand', agent: makeAgent('x1', '/elsewhere'), input: { prompt: 'x' } };
   await h.emit('tools/execute', stranger, async () => {}); await h.emit('tools/result', stranger, { isError: false, value: { name: 'agent-9' } });
@@ -1348,7 +1443,7 @@ test('trunk tidy-up: once a day at the first quiet after dot.night.after, counte
   await h.emit('session/event', { id: 's1' }, used(80_010, 80_000));
   assert.equal(await t.night.start(), '收拾的那条送进去了');
   assert.equal(sent(), before + 1);
-  assert.equal(a.followed.at(-1).content[0].text, '[12-09 04:40] 系统（这不是谁发来的消息）\n有一阵没人说话了。这条不是谁发来的，不用回；这一轮是收拾用的，不是找他的时候。\n这是你一天一次收拾自己东西的时候。哪件事的做法摸清楚了，记进你文件夹的 howto/（一类事一个文件，只记试出来管用的），下次交那类事时把做法写进 prompt。\n这一轮之后，这场对话前面的部分可能会被收起来，只剩一段摘要：没记下来的，之后可能就不在了。\n\n还没了的事：\n- 等阿满的封面');
+  assert.equal(a.followed.at(-1).content[0].text, '[12-09 04:40] 系统（这不是谁发来的消息）\n有一阵没人说话了。这条不是谁发来的，不用回；这一轮是收拾用的，不是找他的时候。\n这场对话前面的部分可能会收成摘要。今天有新摸索出来、试过管用的做法才记进 howto/，同一类放一个文件，下次用时带给手。没什么要收拾的就到这里。\n\n还没了的事：\n- 等阿满的封面');
   assert.equal(await t.night.start(), '正在收拾'); assert.equal(sent(), before + 1, 'not twice');
   assert.equal(kept(h), undefined, 'not kept as done before her turn has ended');
   assert.deepEqual(folded, []);
@@ -1475,7 +1570,25 @@ test('trunk bench (development): a plan of hands with a fixed input, one after a
   assert.equal(watchers.size, 0);
 });
 
-test('disk status on /dot status and her existing chance, no extra check on a user message', async () => {
+test('trunk night: a message while the diary finishes cancels compaction, even after its turn ends', async () => {
+  const store = new Map(), ready = Promise.withResolvers();
+  let folds = 0;
+  const night = createNight({
+    store, now: Date.now, has: () => true, busy: () => false, inTurn: () => false, context: () => 100000,
+    moment: name => name === 'beforeCompact' ? ready.promise : undefined,
+    deliver() {}, fold() { folds++; return true; }, version() {}, audit() {},
+  });
+  await night.start(true);
+  const finishing = night.ended(night.closing());
+  assert.equal(night.closing(), null);
+  night.heard({ kind: 'message' });
+  ready.resolve();
+  await finishing;
+  assert.equal(folds, 0);
+  assert.equal(store.get('night').folded, false);
+});
+
+test('disk status: all readings in status, only warnings during quiet time, no check on user messages', async () => {
   const h = host(), get = h.ctx.get;
   let reads = 0;
   const phone = { isReady: true, adbExec: async () => { reads++; return { stdout: 'dev 4194304 1048576 3145728 25% /data' }; } };
@@ -1485,8 +1598,11 @@ test('disk status on /dot status and her existing chance, no extra check on a us
   assert.equal(reads, 0);
   assert.match((await h.cmd().handler({ rawInput: 'status' })).text, /手机数据盘.*3.0 GiB/);
   await t.chance(true);
-  assert.match(JSON.stringify(her(h).followed.at(-1)), /手机数据盘.*3.0 GiB/);
+  assert.doesNotMatch(JSON.stringify(her(h).followed.at(-1)), /手机数据盘/);
   assert.equal(reads, 2);
+  phone.adbExec = async () => ({ stdout: 'dev 4194304 3984589 209715 95% /data' });
+  await t.chance(true);
+  assert.match(JSON.stringify(her(h).followed.at(-1)), /⚠️ 手机数据盘.*95%/);
   h.stop();
 });
 
