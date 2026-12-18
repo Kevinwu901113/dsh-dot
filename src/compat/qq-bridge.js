@@ -35,6 +35,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'n
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { sectionOf, dshHome } from '../settings.js';
+import { globalToolNames, scopeTools, toolRegistrations } from './tools.js';
 import { DOT_TOOLS, DOT_TOOL_PREFIXES, DEVICE_TOOL_PREFIXES, PHONE_TOOL_PREFIX, PHONE_TYPE_TOOL, PHONE_ZOOM_TOOL, HER_TOOLS, HANDS_ASK_TOOL, HANDS_DONE_TOOL, HANDS_HOST_TOOLS, PHONE_HANDS_TOOLS, HANDS_COMPUTER_HOST_TOOLS, HANDS_WEB_TOOLS, VM_TOOL_PREFIX, HANDS_WAIT_TOOL } from '../tool-prefixes.js';
 
 export const name = 'dsh-dot/compat';
@@ -185,7 +186,7 @@ export function hiddenFor(owner, names, { ownerDevices = true, hideBridgeTools =
     // (`bash` is the host's shell tool, which runs in her computer: operating the computer all the same.)
     // Her conversation, lean: only what is hers (HER_TOOLS) and her QQ's own actions — whatever else is registered, now or later.
     if (owner === 'dot-lean') { if (!HER_TOOLS.includes(n) && !DOT_TOOL_PREFIXES.some((p) => n.startsWith(p))) out.push(n); continue; }
-    if (owner === 'dot') { if ((hideBridgeTools && isBridgeTool(n)) || isDeviceTool(n) || n === 'bash' || n === HANDS_ASK_TOOL || n === HANDS_DONE_TOOL || n === HANDS_WAIT_TOOL || n === 'qq_send') out.push(n); continue; }
+    if (owner === 'dot') { if ((hideBridgeTools && isBridgeTool(n)) || isDeviceTool(n) || n === 'cua' || n === 'cua_run_code' || n === 'bash' || n === HANDS_ASK_TOOL || n === HANDS_DONE_TOOL || n === HANDS_WAIT_TOOL || n === 'qq_send') out.push(n); continue; }
     // Her hands: her devices and her accounts, nothing else of hers (no memory, no QQ, no handing off) and no bridge tools.
     // Her hands: her devices, her accounts, asking her, and the few host tools that are doing (HANDS_HOST_TOOLS) —
     // nothing else, whatever is registered now or later (no memory, no QQ, no subagents, no schedules, no bridge tools).
@@ -272,9 +273,9 @@ export function apply(ctx, config = {}) {
   // ── tool visibility: one restriction per agent, recomputed when the global tool set changes ──
   ctx.inject(['tools'], (scope) => {
     const live = new Map(); // agent id → { agent, dispose, owner }
-    const names = () => { try { return scope.tools.schemas().map((s) => s.name); } catch { return []; } };
+    const tools = toolRegistrations(scope);
     const applyTo = (entry) => {
-      const hidden = api.hiddenFor(entry.owner, names());
+      const hidden = api.hiddenFor(entry.owner, globalToolNames(tools));
       const key = hidden.join('\n');
       if (key === entry.key) return;
       try { entry.dispose?.(); } catch {}
@@ -291,9 +292,14 @@ export function apply(ctx, config = {}) {
       let lean = false;
       try { lean = base === 'dot' && Boolean(ctx.get('dshDot')?.lean?.(agent.id, s?.header?.agentPreset)); } catch { lean = false; }
       const o = lean ? 'dot-lean' : base;
-      const entry = { agent, owner: o, dispose: null, key: undefined };
-      live.set(agent.id, entry);
-      applyTo(entry);
+      // Only Dot's sessions select a native registry. Other agents keep the host's chosen mode.
+      if (agent.ctx.tools.setRoot && (base === 'dot' || base.startsWith('hands'))) {
+        scopeTools(agent.ctx.tools, (name) => !api.hiddenFor(o, [name]).length);
+      } else {
+        const entry = { agent, owner: o, dispose: null, key: undefined };
+        live.set(agent.id, entry);
+        applyTo(entry);
+      }
       // The guard outlives any restriction gap (a tool registered later, a failed restrict): a tool
       // this session must not see is not run from it either.
       try {

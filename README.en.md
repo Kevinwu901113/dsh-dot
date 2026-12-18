@@ -7,7 +7,7 @@
 Once installed, you are no longer talking to an agent. You are talking to her.<br>
 She remembers you, keeps living between your conversations, and has her own phone and computer.
 
-[![npm](https://img.shields.io/npm/v/dsh-dot-life?style=flat-square&color=4f46e5&label=npm)](https://www.npmjs.com/package/dsh-dot-life)
+[![npm](https://img.shields.io/npm/v/dsh-dot-life/legacy?style=flat-square&color=4f46e5&label=npm)](https://www.npmjs.com/package/dsh-dot-life/v/0.26.8)
 [![license](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![dsh](https://img.shields.io/badge/dsh-%E2%89%A5%200.2.1-111827?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![node](https://img.shields.io/badge/node-%E2%89%A5%2022-339933?style=flat-square&logo=node.js&logoColor=white)](package.json)
@@ -63,20 +63,14 @@ The phone and the computer each have a power switch (`/phone off`, `/computer of
 
 Needs dsh ≥ 0.2.1 and hardware virtualization (Apple silicon / Intel Mac; KVM on Linux; WHPX on Windows).
 
-**From [DSH Market](https://dsh.market/) (recommended):** once the market is installed, search `dsh-dot` under Settings → Plugin market.
-
-```bash
-dsh plugin --profile web add dshmarket
-```
-
-**From the command line:** quit the dsh desktop app first.
+**Stay on 0.26**  Quit the desktop app, then install or update with the commands below. `dsh-dot-life@legacy` tracks the 0.26 maintenance line. An untagged install selects 1.x. Version 0.26.8 supports DSH 0.3 and keeps the existing presets and memory.
 
 <details open>
 <summary><b>macOS</b></summary>
 
 ```bash
 "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add \
-  dsh-dot-life @xmanrui/dsh-im
+  dsh-dot-life@legacy @xmanrui/dsh-im
 open -a "DeepSeek Harness"
 ```
 </details>
@@ -86,7 +80,7 @@ open -a "DeepSeek Harness"
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd" plugin --profile desktop add `
-  dsh-dot-life @xmanrui/dsh-im
+  dsh-dot-life@legacy @xmanrui/dsh-im
 ```
 </details>
 
@@ -94,8 +88,8 @@ open -a "DeepSeek Harness"
 <summary><b>Web / from source</b></summary>
 
 ```bash
-dsh plugin --profile web add dsh-dot-life
-dsh plugin --profile desktop add github:Kevinwu901113/dsh-dot   # from source
+dsh plugin --profile web add dsh-dot-life@legacy
+dsh plugin --profile desktop add github:Kevinwu901113/dsh-dot#v0.26.8   # from source
 ```
 </details>
 

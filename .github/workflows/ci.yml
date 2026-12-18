@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main, dev, 'fix/0.26.*']
   pull_request:
 
 jobs:
@@ -11,17 +11,22 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        node: [22, 24]
+        runtime:
+          - { node: 22, dsh: 0.2.0-rc.2 }
+          - { node: 24, dsh: 0.3.0-rc.4 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node }}
-      # dsh's packages are peers (the host brings them); the tests import them.
-      - run: >-
+          node-version: ${{ matrix.runtime.node }}
+      # Install one matching set of host peers. A 0.2 semver range skips 0.3 prereleases.
+      - env:
+          DSH: ${{ matrix.runtime.dsh }}
+        run: >-
           npm install --no-save --no-audit --no-fund
-          @deepseek-ai/dsh-subprocess@'>=0.2.0-rc.2' @deepseek-ai/dsh-subprocess-local@'>=0.2.0-rc.2'
-          @deepseek-ai/dsh-llm@'>=0.2.0-rc.2' @deepseek-ai/dsh-mcp-client@'>=0.2.0-rc.2'
+          @deepseek-ai/dsh-subprocess@$DSH @deepseek-ai/dsh-subprocess-local@$DSH
+          @deepseek-ai/dsh-llm@$DSH @deepseek-ai/dsh-mcp-client@$DSH
+          @deepseek-ai/dsh-tools@$DSH @deepseek-ai/dsh-scope@$DSH
       - run: npm test
       - run: npm pack --dry-run

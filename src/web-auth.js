@@ -1,22 +1,19 @@
-// One identity root for every web surface dsh-dot exposes (the phone's live view and controls, the
-// dot panel): dsh's own `connection` service. Its `requestRejection` applies the Host/Origin fence
-// (defeats DNS rebinding and cross-site calls) and dsh's browser login — the same gate dsh's own
-// routes stand behind — and it never trusts a forwarded header. dsh-dot adds no auth of its own:
-// no tokens, no origin heuristics, no port that answers to anyone who can reach it.
+// DSH 0.3 authenticates both HTTP and WebSocket routes before passing the caller's Peer.
+// In 0.2 the route asks the connection service to check the request itself.
+export function ownerRejection(connection, req, peer) {
+  if (peer) return peer.principal?.kind === 'owner' ? undefined : 403;
+  if (typeof connection?.requestRejection !== 'function') return 503;
+  try { return connection.requestRejection(req); } catch { return 403; }
+}
 
 /**
  * Reject a request unless dsh recognises the caller as the signed-in owner. Returns true when the
  * response has been ended with 401/403 (or 503 while the connection service is missing).
  */
-export function rejectUnlessOwner(connection, req, res) {
-  if (!connection || typeof connection.requestRejection !== 'function') {
-    res.writeHead(503, { 'cache-control': 'no-store' }).end('dsh connection service unavailable');
-    return true;
-  }
-  let rejection;
-  try { rejection = connection.requestRejection(req); } catch (error) { void error; rejection = 403; }
+export function rejectUnlessOwner(connection, req, res, peer) {
+  const rejection = ownerRejection(connection, req, peer);
   if (rejection === undefined) return false;
-  res.writeHead(rejection === 401 ? 401 : 403, { 'cache-control': 'no-store' }).end();
+  res.writeHead(rejection, { 'cache-control': 'no-store' }).end();
   return true;
 }
 

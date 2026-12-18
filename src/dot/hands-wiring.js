@@ -255,12 +255,19 @@ export function createHandsWiring(dot) {
   };
   // system-prompt/assemble: device instructions go to the hands.
   const assemble = async (_a, c, next) => {
-    const assembly = await next();
+    let assembly = await next();
+    // The host's own computer control is unavailable to her and to all four hands.
+    const hand = hands?.isHands(c.agent?.session?.id, c.agent?.session?.header?.cwd);
+    if (!hand && !turns.inHome(c)) return assembly;
+    if (assembly.sections.some((sec) => sec.name === 'computer-use:dsh-cua')) {
+      assembly = { ...assembly, sections: assembly.sections.filter((sec) => sec.name !== 'computer-use:dsh-cua') };
+    }
+    if (hand) return assembly;
     // Her conversation when her hands hold the device tools: the tools' own instructions (the MCP servers')
     // are for whoever presses the screen. The phone says what it is to her itself (phone:device); the computer gets one line.
     let held = true;
     try { held = !ctx.get('dshDotCompat')?.hiddenFor?.('dot', [`${VM_TOOL_PREFIX}browser_click`])?.length; } catch { /* no compat */ }
-    if (held || !turns.inHome(c) || hands?.isHands(c.agent?.session?.id, c.agent?.session?.header?.cwd)) return assembly;
+    if (held) return assembly;
     const sections = assembly.sections.flatMap((sec) => (sec.name === 'mcp:dot-phone' ? [] : sec.name === 'mcp:dot-vm' ? (String(sec.text ?? '').trim() ? [{ ...sec, text: prompt('dot.computer.hers').trim() }] : []) : [sec]));
     return { ...assembly, sections };
   };

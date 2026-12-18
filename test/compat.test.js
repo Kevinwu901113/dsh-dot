@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { apply, classify, hiddenFor, findRoot, readBridge, botUins, doctor, isDotTool, isDeviceTool, BRIDGE_ID_RE, BRIDGE_TOOL_PREFIXES } from '../src/compat/qq-bridge.js';
 import { DOT_TOOLS, DOT_TOOL_PREFIXES, DEVICE_TOOL_PREFIXES, PHONE_ZOOM_TOOL, HANDS_PRESETS, handsPlaceOf } from '../src/tool-prefixes.js';
 import DshComputerSubprocess from '../src/computer/subprocess.js';
+import Tools from '@deepseek-ai/dsh-tools';
 
 /** A qq-bridge checkout: config.json, state/mode.json, its bundles linked into a fake ~/.dsh. */
 function fakeBridge({ mode = 'reserved2', ownerQQ = 20002, groups = [111, 222], uins = ['30003'], sessionCwd = '' } = {}) {
@@ -127,11 +128,11 @@ test('hiddenFor: what each kind of session does not see', () => {
   for (const p of BRIDGE_TOOL_PREFIXES) assert.ok(other.every((n) => !n.startsWith(p)));
 });
 
-/** A ctx with a tools registry: schemas() lists `names`, agents created through `create()` get restrict/guard captured. */
-function harness({ names = TOOLS, bridge = {}, config = {} } = {}) {
+/** A ctx with a tools registry: agents created through `create()` get restrict/guard captured. */
+function harness({ names = TOOLS, bridge = {}, config = {}, list = 'schemas' } = {}) {
   const { root } = fakeBridge(bridge);
   const handlers = {}, effects = [], warns = [];
-  const tools = { schemas: () => names.map((name) => ({ name })) };
+  const tools = { [list]: () => names.map((name) => ({ name })) };
   const ctx = {
     logger: () => ({ debug() {}, info() {}, warn: (m) => warns.push(String(m)), error() {} }),
     effect: (fn) => effects.push(fn()),
@@ -150,7 +151,7 @@ function harness({ names = TOOLS, bridge = {}, config = {} } = {}) {
 }
 
 test('compat service: finds qq-bridge, restricts each new agent by owner, guards execution, re-applies when tools change', () => {
-  const h = harness({ bridge: { mode: 'closed-agent', uins: ['30003'] } });
+  const h = harness({ list: 'getAll', bridge: { mode: 'closed-agent', uins: ['30003'] } });
   assert.equal(h.api.bridge().root, h.root);
   assert.deepEqual(h.api.ignoredUins(), ['30003']);
   assert.equal(h.api.owner('qqb-p-20002', h.api.bridge().sessionCwd), 'qqb-owner');
@@ -180,6 +181,49 @@ test('compat service: finds qq-bridge, restricts each new agent by owner, guards
   const o = plain.create('s9', '/elsewhere');
   assert.deepEqual(o.restricts, []);
   assert.equal(plain.warns.length, 0, plain.warns.join('\n'));
+});
+
+test('dsh 0.3: each Dot preset sees only its own tools, even under run_code and after registration', {
+  skip: !Tools.prototype?.setRoot && 'requires the DSH 0.3 native registry',
+}, async (t) => {
+  const { Context } = await import('@deepseek-ai/cordis');
+  const { createScope } = await import('@deepseek-ai/dsh-scope');
+  const ctx = new Context();
+  t.after(() => ctx.fiber.dispose());
+  ctx.provide('systemPrompt', { tools() {} });
+  ctx.provide('dshDot', {
+    hers: (id) => id === 'her', lean: () => true,
+    isHands: (id) => Object.hasOwn(HANDS_PRESETS, id), handsDevice: (id) => id,
+  });
+  await ctx.plugin(Tools);
+  ctx.tools.setRoot({ include: () => () => {}, getAll: () => [{ name: 'run_code' }] });
+  await ctx.plugin({ apply }, { qqBridge: false }).await();
+  let parent;
+  await ctx.inject(['tools'], (scope) => { parent = scope; });
+  const create = (id) => {
+    const agent = { id, session: { id, header: {} } };
+    agent.ctx = createScope(parent, agent).ctx;
+    ctx.emit('agent/created', { agent });
+    return agent;
+  };
+  const other = create('other');
+  const agents = ['her', ...Object.keys(HANDS_PRESETS)].map(create);
+  const definitions = ['memory', 'done', 'account', 'bash', 'web_search', 'phone_type', 'mcp__dot-vm__browser_click', 'mcp__dot-qq__list'].map((name) => ({ name }));
+  const source = (defs) => ({ get: (name) => defs.find((d) => d.name === name), getAll: () => defs });
+  const off = ctx.tools.include(source(definitions));
+  assert.deepEqual(ctx.tools.getAll(other).map((t) => t.name), ['run_code']);
+  for (const agent of agents) {
+    const tools = agent.ctx.tools;
+    tools.include(source([{ name: 'cua_run_code' }]));
+    const owner = agent.id === 'her' ? 'dot-lean' : 'hands:' + agent.id;
+    const allowed = definitions.filter((d) => !hiddenFor(owner, [d.name]).length);
+    assert.deepEqual(tools.getAll(agent).map((d) => d.name).sort(), allowed.map((d) => d.name).sort(), owner);
+    for (const name of [...definitions.map((d) => d.name), 'cua_run_code']) {
+      assert.equal(tools.get(name, agent), allowed.find((d) => d.name === name), owner + ' ' + name);
+    }
+  }
+  off();
+  for (const agent of agents) assert.deepEqual(ctx.tools.getAll(agent), []);
 });
 
 test('compat service: compat.qqBridge = false switches it off; a wrong qqBridgeRoot is said once', () => {

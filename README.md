@@ -7,7 +7,7 @@
 装上之后，和你说话的不再是一个 agent，是她。<br>
 她记得你，你们不聊天的时候也在过日子，还有自己的手机和电脑。
 
-[![npm](https://img.shields.io/npm/v/dsh-dot-life?style=flat-square&color=4f46e5&label=npm)](https://www.npmjs.com/package/dsh-dot-life)
+[![npm](https://img.shields.io/npm/v/dsh-dot-life/legacy?style=flat-square&color=4f46e5&label=npm)](https://www.npmjs.com/package/dsh-dot-life/v/0.26.8)
 [![license](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![dsh](https://img.shields.io/badge/dsh-%E2%89%A5%200.2.1-111827?style=flat-square)](https://github.com/deepseek-ai/deepseek-harness)
 [![node](https://img.shields.io/badge/node-%E2%89%A5%2022-339933?style=flat-square&logo=node.js&logoColor=white)](package.json)
@@ -115,20 +115,14 @@ QQ 跑在她的电脑里，和手机上是同一个号。你发消息 1–2 秒�
 
 需要 dsh ≥ 0.2.1，以及硬件虚拟化（Apple silicon / Intel Mac；Linux 需 KVM；Windows 需 WHPX）。
 
-**从 [DSH Market](https://dsh.market/) 装（推荐）**：装好插件市场后，在「设置 → 插件市场」里搜 `dsh-dot` 点安装。
-
-```bash
-dsh plugin --profile web add dshmarket
-```
-
-**用命令行装**：先退出 dsh 桌面版。
+**保留 0.26 系列**　退出桌面版，按下面的命令安装或更新。`dsh-dot-life@legacy` 指向 0.26 维护版，省略标签会安装 1.x。0.26.8 兼容 DSH 0.3，并保留原有预设和记忆。
 
 <details open>
 <summary><b>macOS</b></summary>
 
 ```bash
 "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add \
-  dsh-dot-life @xmanrui/dsh-im
+  dsh-dot-life@legacy @xmanrui/dsh-im
 open -a "DeepSeek Harness"
 ```
 </details>
@@ -138,7 +132,7 @@ open -a "DeepSeek Harness"
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd" plugin --profile desktop add `
-  dsh-dot-life @xmanrui/dsh-im
+  dsh-dot-life@legacy @xmanrui/dsh-im
 ```
 </details>
 
@@ -146,8 +140,8 @@ open -a "DeepSeek Harness"
 <summary><b>Web 版 / 从源码</b></summary>
 
 ```bash
-dsh plugin --profile web add dsh-dot-life
-dsh plugin --profile desktop add github:Kevinwu901113/dsh-dot   # 源码
+dsh plugin --profile web add dsh-dot-life@legacy
+dsh plugin --profile desktop add github:Kevinwu901113/dsh-dot#v0.26.8   # 源码
 ```
 </details>
 

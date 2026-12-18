@@ -193,16 +193,16 @@ export function mountApi(ctx, webServer, logger, connection) {
   const html = pageHtml();
   const offPage = webServer.register({
     kind: 'prefix', path: PAGE_PATH,
-    handler: (req, res) => {
-      if (rejectUnlessOwner(connection, req, res)) return;
+    handler: (req, res, peer) => {
+      if (rejectUnlessOwner(connection, req, res, peer)) return;
       if (req.method !== 'GET') { res.writeHead(405).end(); return; }
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(html);
     },
   });
   const offApi = webServer.register({
     kind: 'prefix', path: API_PATH,
-    handler: async (req, res) => {
-      if (rejectUnlessOwner(connection, req, res)) return;
+    handler: async (req, res, peer) => {
+      if (rejectUnlessOwner(connection, req, res, peer)) return;
       let url;
       try { url = new URL(req.url ?? '/', 'http://127.0.0.1'); } catch { res.writeHead(400).end(); return; }
       await handle(req, res, url.pathname.slice(API_PATH.length) || '/');

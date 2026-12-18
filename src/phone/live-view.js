@@ -289,9 +289,9 @@ export function mountLiveView({ webServer, connection, screenshot, openStream, s
     res.writeHead(200, { 'content-type': f.type, 'content-length': f.buf.length, 'x-frame-seq': String(f.seq), 'cache-control': 'no-store' });
     res.end(f.buf);
   };
-  const handler = async (req, res) => {
+  const handler = async (req, res, peer) => {
     // dsh decides who this is; nothing below runs for anyone else.
-    if (rejectUnlessOwner(connection, req, res)) return;
+    if (rejectUnlessOwner(connection, req, res, peer)) return;
     let url;
     try { url = new URL(req.url ?? '/', 'http://127.0.0.1'); } catch (error) { void error; res.writeHead(400); return res.end(); }
     const sub = url.pathname.slice(LIVE_VIEW_PATH.length);
