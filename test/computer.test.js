@@ -39,17 +39,17 @@ function fakeGateway() {
 }
 
 /** dsh's web server, reduced to what the relay uses: prefix routes, upgrade routes, an origin. */
-function fakeDsh() {
+function fakeDsh(peer) {
   const routes = [], upgrades = [];
   const server = http.createServer((req, res) => {
     const r = routes.find((x) => req.url === x.path || req.url.startsWith(`${x.path}/`));
     if (!r) { res.writeHead(404).end(); return; }
-    r.handler(req, res);
+    r.handler(req, res, peer?.());
   });
   server.on('upgrade', (req, socket, head) => {
     const u = upgrades.find((x) => new URL(req.url, 'http://x').pathname === x.path);
     if (!u) { socket.end('HTTP/1.1 404 Not Found\r\n\r\n'); return; }
-    u.handler(req, socket, head);
+    u.handler(req, socket, head, peer?.());
   });
   const webServer = {
     register: (r) => { routes.push(r); return () => routes.splice(routes.indexOf(r), 1); },
@@ -133,6 +133,27 @@ test('computer live view: the VNC socket is relayed for the owner with the key, 
     byTicket.socket.destroy();
     assert.equal((await upgrade(dsh.port, `${WEBSOCKIFY_PATH}?t=${t}`)).status, 401, 'single use');
     assert.equal((await upgrade(dsh.port, `${WEBSOCKIFY_PATH}?t=${'0'.repeat(48)}`)).status, 401, 'unknown ticket');
+  } finally { view.close(); shut(dsh.server, gw.server); }
+});
+
+test('dsh 0.3: the same owner Peer is required for the computer page and WebSocket, without a URL ticket', async () => {
+  const gw = await fakeGateway();
+  let peer = { principal: { kind: 'owner' } };
+  const dsh = await fakeDsh(() => peer);
+  const view = mountComputerView({ webServer: dsh.webServer, connection: {}, gateway: { host: '127.0.0.1', port: gw.port }, key: () => 'secret' });
+  try {
+    const page = await get(dsh.port, LIVE_VIEW_PATH + '/');
+    assert.equal(page.status, 200);
+    assert.doesNotMatch(page.body, /websockify%3F/);
+    const ok = await upgrade(dsh.port, WEBSOCKIFY_PATH);
+    assert.equal(ok.status, 101);
+    ok.socket.destroy();
+    peer = { principal: { kind: 'guest' } };
+    assert.equal((await get(dsh.port, LIVE_VIEW_PATH + '/status')).status, 403);
+    assert.equal((await upgrade(dsh.port, WEBSOCKIFY_PATH + '?t=invalid')).status, 403);
+    peer = undefined;
+    assert.notEqual((await upgrade(dsh.port, WEBSOCKIFY_PATH)).status, 101);
+    assert.equal(gw.seen.length, 1);
   } finally { view.close(); shut(dsh.server, gw.server); }
 });
 

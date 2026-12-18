@@ -59,6 +59,8 @@ The phone and the computer each have a power switch (`/phone off`, `/computer of
 
 ### Install
 
+For DSH 0.3, update Dot to 1.2.1 or later and restart DSH. To stay on 0.26, install `dsh-dot-life@legacy` for the [0.26 maintenance release](https://github.com/Kevinwu901113/dsh-dot/tree/v0.26.8).
+
 Needs dsh ≥ 0.2.2 (1.1 was verified on 0.2.2-rc.5) and hardware virtualization (Apple silicon / Intel Mac; KVM on Linux; WHPX on Windows).
 
 Upgrading from 0.26, or staying on it: see "从旧版本升级" in [docs/USAGE.md](docs/USAGE.md#从旧版本升级).

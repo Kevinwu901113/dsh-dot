@@ -274,13 +274,28 @@ async function liveView(opts = {}) {
   const logs = [];
   const logger = { info: (m) => logs.push(m), debug: (m) => logs.push(m), warn: (m) => logs.push(m) };
   const view = mountLiveView({ webServer, connection, shell: async () => '', ready: () => true, logger, ...opts });
-  const server = http.createServer((req, res) => (req.url.startsWith(LIVE_VIEW_PATH) && route ? route.handler(req, res) : (res.writeHead(404), res.end())));
+  const server = http.createServer((req, res) => (req.url.startsWith(LIVE_VIEW_PATH) && route ? route.handler(req, res, opts.peer?.()) : (res.writeHead(404), res.end())));
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}${LIVE_VIEW_PATH}`;
   return { base, logs, route: () => route, close: () => { view.close(); server.close(); server.closeAllConnections?.(); } };
 }
 const PIC = png(4, 4, () => [10, 200, 30, 255]);
 const PIC2 = png(4, 4, () => [200, 10, 30, 255]);
+
+test('dsh 0.3: phone display and input use the admitted Peer', async () => {
+  let kind = 'guest';
+  const shells = [];
+  const view = await liveView({ connection: {}, peer: () => ({ principal: { kind } }), shell: async (cmd) => { shells.push(cmd); } });
+  try {
+    const back = () => fetch(view.base + '/key', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"key":"KEYCODE_BACK"}' });
+    assert.equal((await back()).status, 403);
+    assert.deepEqual(shells, []);
+    kind = 'owner';
+    assert.equal((await fetch(view.base + '/status')).status, 200);
+    assert.equal((await back()).status, 204);
+    assert.equal(shells.at(-1), 'input keyevent KEYCODE_BACK');
+  } finally { view.close(); }
+});
 /** A small JPEG by its structure: SOI, one APP0 segment, a scan with stuffed 0xFF and a restart marker, EOI. */
 const jpeg = (fill = 0x55) => Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x06, 0xff, 0xd9, 0x00, 0x01, 0xff, 0xda, 0x00, 0x04, 0x01, 0x02, fill, 0xff, 0x00, fill, 0xff, 0xd3, fill, 0xff, 0xd9]);
 

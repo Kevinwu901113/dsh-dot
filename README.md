@@ -78,6 +78,8 @@ QQ 跑在她的电脑里，和手机上是同一个号。同一处连着来的�
 
 ### 安装
 
+使用 DSH 0.3 时，请将 Dot 更新到 1.2.1 或更高版本，再重启 DSH。仍在使用 0.26 的用户可通过 `dsh-dot-life@legacy` 获取[同系列维护版](https://github.com/Kevinwu901113/dsh-dot/tree/v0.26.8)。
+
 需要 dsh ≥ 0.2.2（1.1 是在 0.2.2-rc.5 上验证的），以及硬件虚拟化（Apple silicon / Intel Mac；Linux 需 KVM；Windows 需 WHPX）。
 
 从 0.26 升到 1.x 要注意什么、想留在旧版怎么装，见[用法手册](docs/USAGE.md#从旧版本升级)的「从旧版本升级」。

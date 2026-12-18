@@ -36,6 +36,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { sectionOf, dshHome } from '../settings.js';
 import { hasLands } from '../lands.js';
+import { globalToolNames, toolRegistrations } from './tools.js';
 import { DOT_TOOLS, DOT_TOOL_PREFIXES, isPhoneTool, isComputerTool } from '../tool-prefixes.js';
 
 export const name = 'dsh-dot/compat';
@@ -258,10 +259,10 @@ export function apply(ctx, config = {}) {
 
   // ── tool visibility: one restriction per agent, recomputed when the global tool set changes ──
   ctx.inject(['tools'], (scope) => {
+    const tools = toolRegistrations(scope);
     const live = new Map(); // agent id → { agent, dispose, owner }
-    const names = () => { try { return scope.tools.schemas().map((s) => s.name); } catch { return []; } };
     const applyTo = (entry) => {
-      const hidden = api.hiddenFor(entry.owner, names());
+      const hidden = api.hiddenFor(entry.owner, globalToolNames(tools));
       const key = hidden.join('\n');
       if (key === entry.key) return;
       try { entry.dispose?.(); } catch {}

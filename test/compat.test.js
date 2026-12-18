@@ -128,11 +128,11 @@ test('hiddenFor: a hand sees only what a package of ours speaks for — and what
   for (const o of ['dot', 'other', 'qqb-sandbox']) assert.deepEqual(hiddenFor(o, names, { handTools: ['email_*'] }), hiddenFor(o, names), `${o}: unchanged`);
 });
 
-/** A ctx with a tools registry: schemas() lists `names`, agents created through `create()` get restrict/guard captured. */
-function harness({ names = TOOLS, bridge = {}, config = {} } = {}) {
+/** A ctx with either generation of dsh's tool registry. */
+function harness({ names = TOOLS, bridge = {}, config = {}, list = 'schemas' } = {}) {
   const { root } = fakeBridge(bridge);
   const handlers = {}, effects = [], warns = [];
-  const tools = { schemas: () => names.map((name) => ({ name })) };
+  const tools = { [list]: () => names.map((name) => ({ name })) };
   const ctx = {
     logger: () => ({ debug() {}, info() {}, warn: (m) => warns.push(String(m)), error() {} }),
     effect: (fn) => effects.push(fn()),
@@ -265,7 +265,7 @@ test('a hand gets a tool only if a package said what its calls land on: the dot-
     assert.deepEqual(await keepPicture({ data: Buffer.from('x'), mediaType: 'image/png', name: 'phone-screen' }), { why: '电脑关着' });
     assert.deepEqual(names.filter((n) => !hiddenFor('hand', names).includes(n)), [...ROWS, ...PHONE_TOOLS, ...COMPUTER_TOOLS]);
     // through the service: the global ones that are not a hand's are restricted away, and refused should one be called by name
-    const h = harness({ names, bridge: {} });
+    const h = harness({ names, list: 'getAll' });
     h.ctx.get = ((get) => (n) => (n === 'dshDotTrunk' ? { isHand: (id) => id === 'c1' } : get(n)))(h.ctx.get);
     const hand = h.create('c1', '/home/me/dot/her', 'dot-hands');
     assert.deepEqual(hand.restricts[0].deny, [...FOREIGN, 'account', 'memory', 'read', 'read_image']);

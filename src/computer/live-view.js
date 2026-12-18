@@ -5,13 +5,13 @@
 // over one WebSocket upgrade. The client tab and approval messages point here, never at the port.
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { rejectUnlessOwner } from '../web-auth.js';
+import { ownerRejection, rejectUnlessOwner } from '../web-auth.js';
 import { keyHeaders } from './key.js';
 
 export const LIVE_VIEW_PATH = '/dsh-dot/computer';
 /** Upgrade routes are exact-path: noVNC is told to open its socket here (`path=` in the page URL). */
 export const WEBSOCKIFY_PATH = `${LIVE_VIEW_PATH}/websockify`;
-/** What a browser opens (relative to dsh's origin): a tiny page that sends it on to noVNC with a socket ticket. */
+/** What a browser opens (relative to dsh's origin): a tiny page that sends it on to noVNC. */
 export const LIVE_VIEW_PAGE = `${LIVE_VIEW_PATH}/`;
 /** How long a socket ticket lives, and how many may be outstanding (one per page load). */
 const TICKET_MS = 120_000;
@@ -20,12 +20,12 @@ const TICKET_MAX = 32;
 /**
  * The noVNC page URL for one visit. `origin` is dsh's HTTP origin: the desktop app shows its UI from
  * its own scheme and carries HTTP over a bridge, which a WebSocket cannot ride, so noVNC is told the
- * real host and port and given a single-use ticket (`?t=`) in place of the cookie it will not have.
+ * real host and port. Only the 0.2 desktop bridge needs a single-use ticket in place of the cookie.
  */
 function vncPageUrl(origin, ticket) {
   let host = '127.0.0.1', port = '';
   try { const u = new URL(origin); host = u.hostname; port = u.port || (u.protocol === 'https:' ? '443' : '80'); } catch {}
-  const path = `${WEBSOCKIFY_PATH.slice(1)}?t=${ticket}`;
+  const path = WEBSOCKIFY_PATH.slice(1) + (ticket ? `?t=${ticket}` : '');
   const q = new URLSearchParams({ autoconnect: 'true', resize: 'scale', reconnect: 'true', reconnect_delay: '2000', host, port, encrypt: String(origin.startsWith('https:')), path });
   return `${LIVE_VIEW_PATH}/vnc/index.html?${q}`;
 }
@@ -80,14 +80,12 @@ export function mountComputerView({ webServer, connection, gateway, key, status,
   const route = webServer.register({
     kind: 'prefix',
     path: LIVE_VIEW_PATH,
-    handler: (req, res) => {
-      if (rejectUnlessOwner(connection, req, res)) return;
+    handler: (req, res, peer) => {
+      if (rejectUnlessOwner(connection, req, res, peer)) return;
       const url = new URL(req.url, 'http://x');
       const rest = url.pathname.slice(LIVE_VIEW_PATH.length) || '/';
       if (rest === '/' || rest === '') {
-        // The owner (dsh said so): a page that sends the browser on to noVNC with a fresh ticket.
-        // The ticket is in the URL: no caching, and no Referer carrying it anywhere.
-        const next = vncPageUrl(currentOrigin(), tickets.mint(req.socket?.remoteAddress));
+        const next = vncPageUrl(currentOrigin(), peer ? undefined : tickets.mint(req.socket?.remoteAddress));
         const html = `<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>computer</title><meta http-equiv="refresh" content="0;url=${next}"><script>location.replace(${JSON.stringify(next)})</script>`;
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).end(html);
         return;
@@ -115,11 +113,10 @@ export function mountComputerView({ webServer, connection, gateway, key, status,
   if (typeof webServer.registerUpgrade === 'function') {
     disposers.push(webServer.registerUpgrade({
       path: WEBSOCKIFY_PATH,
-      handler: (req, socket, head) => {
-        // A valid ticket (from a page load dsh admitted) or dsh's own recognition of the caller.
-        const ticket = new URL(req.url, 'http://x').searchParams.get('t');
-        const admitted = ticket ? tickets.redeem(ticket, req.socket?.remoteAddress) : false;
-        const rejection = admitted ? undefined : (() => { try { return connection?.requestRejection?.(req) ?? (connection ? undefined : 503); } catch { return 403; } })();
+      handler: (req, socket, head, peer) => {
+        const ticket = !peer && new URL(req.url, 'http://x').searchParams.get('t');
+        const admitted = ticket && tickets.redeem(ticket, req.socket?.remoteAddress);
+        const rejection = admitted ? undefined : ownerRejection(connection, req, peer);
         if (rejection !== undefined) { socket.end(`HTTP/1.1 ${rejection === 401 ? '401 Unauthorized' : '403 Forbidden'}\r\nconnection: close\r\n\r\n`); return; }
         const headers = upstreamHeaders(req, key(), { connection: 'Upgrade', upgrade: 'websocket' });
         for (const [k, v] of Object.entries(req.headers)) if (k.startsWith('sec-websocket-')) headers[k] = v;

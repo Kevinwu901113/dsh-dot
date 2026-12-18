@@ -40,7 +40,8 @@ import { hostModel } from './model.js';
 import { PHONE_TOOLS } from '../tool-prefixes.js';
 import { createSpend, handNote, handsUsage, settledEvent, tokensOf, HAND_TOOL, NOT_HERS, STOP_TOOL } from './hands.js';
 import { createValve } from './gate.js';
-import { isHers, registerLands } from '../lands.js';
+import { hasLands, isHers, registerLands } from '../lands.js';
+import { globalToolNames, scopeTools } from '../compat/tools.js';
 import { clockUsage, createChance, createNight, scheduleEvent, scheduleRefusal, SCHEDULE_TOOLS } from './clock.js';
 import { askTool, askUsage } from './ask.js';
 import { pathRefusal, version, FILE_TOOLS } from './files.js';
@@ -368,13 +369,13 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     const offs = [registerLands(send.name, sendLands), ...[...allowed].filter((n) => n !== send.name).map((n) => registerLands(n, async () => null))];
     return () => { for (const f of offs) f(); };
   }, 'dsh-dot/trunk: what her calls land on');
+  const hersToCall = (name) => allowed.has(name) || isHers(name);
   /** Why her agent may not run this call ('' when it may). */
   const refusal = (exec) => {
     const tool = String(exec?.name ?? ''), input = argsOf(exec);
-    if (!allowed.has(tool) && !isHers(tool)) return prompt('dot.trunk.refused.tool', { tool, tools: [...allowed].join('、') });
+    if (!hersToCall(tool)) return prompt('dot.trunk.refused.tool', { tool, tools: [...allowed].join('、') });
     return scheduleRefusal(tool, input) || pathRefusal(herDir, tool, input) || (tool === HAND_TOOL ? spend.refusal() : '') || memoryCheck({ who: 'her', tool, input }); // her memory: last
   };
-  const globalNames = () => { try { return (ctx.get('tools')?.schemas?.() ?? []).map((s) => s.name); } catch { return []; } };
   // Her system prompt. A block of ours past its limit is not cut: it is audited once (the built-in ones are held to theirs by a test).
   const over = new Set();
   const blocksNow = () => herBlocks({ home, ask, memory: box('blocks', 'her') ?? [] }); // her memory: its blocks
@@ -424,7 +425,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     // 2. Her tools, on her agent only; what is global is hidden from her and, should it be called by name, refused.
     let lift = null, hidden;
     const hide = () => {
-      const deny = globalNames().filter((n) => !allowed.has(n) && !isHers(n)), k = deny.join('\n');
+      const deny = globalToolNames(ctx.get('tools')).filter((n) => !hersToCall(n)), k = deny.join('\n');
       if (k === hidden) return;
       hidden = k;
       try { lift?.(); } catch { /* gone with her agent */ }
@@ -433,7 +434,8 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     };
     if (typeof a.tools?.register === 'function') {
       for (const t of tools) { try { a.tools.register(t); } catch (err) { degrade(`tool:${t.name}`, err); } }
-      if (typeof a.tools.restrict === 'function') {
+      if (a.tools.setRoot) scopeTools(a.tools, hersToCall);
+      else if (typeof a.tools.restrict === 'function') {
         hide();
         for (const n of NOT_HERS) { try { a.tools.restrict({ deny: [n] }); } catch { /* not in her preset: nothing to hide */ } }
       }
@@ -442,7 +444,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     // 3. Whether the host's turn-stopping hook fires at all (nothing depends on it yet).
     if (typeof a.on === 'function') { a.on('agent/turn-stopping', () => { probe.stopping(); }); probe.note('turnStopping.registered', true); }
     else probe.note('turnStopping.registered', false);
-    current = { agent, hide, degrade };
+    current = { agent, hide: a.tools?.setRoot ? null : hide, degrade };
     audit('trunk-agent-ready', { session: agent.session?.id, tools: [...allowed] });
   }
 
@@ -450,11 +452,19 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   // working directory — required context, which suppressRuntimeContext keeps. A hand has no tool that works there: its
   // shell runs in her computer, where that folder is not. So each runtime context whose text names the folder is
   // shadowed on the hand, by name, with nothing: the hand is told no directory rather than a false one.
-  function unsayFolder(agent, dir) {
+  function setupHand(agent, dir) {
     const sp = agent.ctx?.systemPrompt, unsaid = new Set();
-    if (!dir || typeof agent.ctx?.on !== 'function' || typeof sp?.context !== 'function') return;
+    const compat = ctx.get('dshDotCompat');
+    const accepts = (name) => compat ? !compat.hiddenFor('hand', [name]).length : hasLands(name);
+    if (agent.ctx?.tools?.setRoot) scopeTools(agent.ctx.tools, accepts);
+    if (typeof agent.ctx?.on !== 'function' || typeof sp?.context !== 'function') return;
     agent.ctx.on('system-prompt/assemble', async (asm, c, next) => {
-      const r = await next();
+      let r = await next();
+      // DSH registers host computer instructions independently of its tool declarations.
+      if (!accepts('cua_run_code') && !accepts('cua') && r.sections?.some((s) => s.name === 'computer-use:dsh-cua')) {
+        r = { ...r, sections: r.sections.filter((s) => s.name !== 'computer-use:dsh-cua') };
+      }
+      if (!dir) return r;
       const named = (r?.contexts ?? []).filter((x) => String(x?.text ?? '').includes(dir) && !unsaid.has(x.name));
       if (!named.length) return r;
       for (const x of named) {
@@ -488,7 +498,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
         const text = [systemFrom(ordered([handNote(), ...notes])), asked?.note].filter(Boolean).join('\n\n');
         agent.ctx?.systemPrompt?.section?.({ name: 'dot-trunk:hand', order: 5, interpolate: false, text: () => text });
       } catch { /* the hand goes without */ }
-      unsayFolder(agent, h.cwd);
+      setupHand(agent, h.cwd);
       box('moment', 'hand', { id: agent.id, live: true }); // her memory: a hand came
       await thinkAt(agent, asked?.effort ?? cfg.handEffort);
       audit('trunk-hand-started', { session: agent.id });
@@ -543,7 +553,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       else if (Object.hasOwn(set, value.id) && set[value.id] !== to) { store.set('set', { ...set, [value.id]: '' }); audit('trunk-reminder-unplaced', { id: value.id, was: set[value.id], changedAt: to }); }
     }
   });
-  ctx.on('tools/change', () => current?.hide());
+  ctx.on('tools/change', () => current?.hide?.());
   // What the host puts into her conversation itself, by its source.kind, as the thing it is: a reminder due or a task of
   // hers changed (schedule), a hand's end (subagent-settled), his words typed into dsh (user).
   const fromHost = {

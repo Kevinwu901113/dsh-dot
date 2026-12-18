@@ -7,12 +7,26 @@ import { inflateRawSync } from 'node:zlib';
 import { SCHEMA, COMPONENT_DEFAULTS, validatePatch, describe } from '../src/settings-schema.js';
 import { redact, redactSettings, bundle, summary } from '../src/page/diag.js';
 import { zip, crc32 } from '../src/page/zip.js';
-import { createApi } from '../src/page/api.js';
+import { createApi, mountApi } from '../src/page/api.js';
 import { writeSections, fileError } from '../src/settings.js';
 import { connectivityCommands, gpuMode, proxyArg } from '../src/phone/phone.js';
 
 const home = mkdtempSync(join(tmpdir(), 'dsh-dot-page-'));
 process.env.DSH_HOME = home;
+
+test('dsh 0.3: both the page and API require the owner Peer admitted by WebServer', async () => {
+  const routes = [];
+  mountApi({ get: () => undefined }, { register: (r) => routes.push(r) }, {}, {});
+  assert.equal(routes.length, 2);
+  for (const route of routes) {
+    const url = route.path.endsWith('/api') ? route.path + '/setup' : route.path;
+    for (const [peer, expected] of [[{ principal: { kind: 'owner' } }, 200], [{ principal: { kind: 'guest' } }, 403], [undefined, 503]]) {
+      const res = { writeHead(status) { this.status = status; return this; }, end() {} };
+      await route.handler({ method: 'GET', url }, res, peer);
+      assert.equal(res.status, expected, url);
+    }
+  }
+});
 
 test('schema: every entry names a real key of its component defaults', () => {
   for (const s of SCHEMA) assert.ok(s.key in COMPONENT_DEFAULTS[s.section], `${s.section}.${s.key} is not in ${s.section} defaults`);

@@ -8,11 +8,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
+import Tools from '@deepseek-ai/dsh-tools';
 import { apply as applyQq } from '../src/qq/qq.js';
 import { apply as applyDot, applyTrunk, defaults, TRUNK_PRESET, TRUNK_SECTION, PROBE_FILE } from '../src/trunk/index.js';
 import { NOT_HERS } from '../src/trunk/hands.js';
 import { createPhoneTools } from '../src/phone/tools.js';
 import { registerLands, registerHers, isHers, hasLands, lands } from '../src/lands.js';
+import { globalToolNames, toolRegistrations } from '../src/compat/tools.js';
 import { PHONE_TOOLS, COMPUTER_TOOLS } from '../src/tool-prefixes.js';
 import { classify as compatClassify } from '../src/compat/qq-bridge.js';
 import { createChannel, placeKey } from '../src/trunk/channel.js';
@@ -54,7 +56,7 @@ function makeAgent(id, cwd, preset, { suppress = true } = {}) {
   };
 }
 
-function host({ settings = {}, agentOpts, refusePreset = false, globals = ['web_search', 'phone_look', 'phone_tap'] } = {}) {
+function host({ settings = {}, agentOpts, refusePreset = false, globals = ['web_search', 'phone_look', 'phone_tap'], list = 'schemas' } = {}) {
   const dsh = mkdtempSync(join(tmpdir(), 'dsh-'));
   process.env.DSH_HOME = dsh;
   writeFileSync(join(dsh, 'dsh-dot.json'), JSON.stringify(settings));
@@ -90,7 +92,7 @@ function host({ settings = {}, agentOpts, refusePreset = false, globals = ['web_
     get: (n) => ({
       dshQq: qq, sessionController: controller, agents: { get: (id) => agents.get(id) },
       dshComputer: { audit: (e) => audit.push(e) },
-      tools: { schemas: () => globals.map((name) => ({ name })), register: () => () => {} },
+      tools: { [list]: () => globals.map((name) => ({ name })), register: () => () => {} },
       commands: { register: (c) => { cmd = c; return () => {}; } },
     }[n]),
   };
@@ -700,6 +702,51 @@ test('trunk: her conversation is hers already while it is being made — what as
 const child = (id) => makeAgent(id, join('/tmp', 'her'), 'dot-hands', {});
 const asChild = (a, parent = 's1') => { Object.assign(a.session.header, { origin: 'subagent', parentSession: parent }); return a; };
 
+test('dsh 0.3: restrictions follow live registrations even when the host presents only run_code', {
+  skip: !Tools.prototype?.setRoot && 'requires the DSH 0.3 native registry',
+}, async (t) => {
+  const { Context } = await import('@deepseek-ai/cordis');
+  const ctx = new Context();
+  t.after(() => ctx.fiber.dispose());
+  ctx.provide('systemPrompt', { tools() {} });
+  await ctx.plugin(Tools);
+  ctx.tools.setRoot({ include: () => () => {}, getAll: () => [{ name: 'run_code' }] });
+  let view;
+  await ctx.inject(['tools'], (scope) => { view = toolRegistrations(scope); });
+  const tools = [{ name: 'account' }, { name: 'mcp__dot-qq__list' }];
+  const off = ctx.tools.include({ get: (name) => tools.find((t) => t.name === name), getAll: () => tools });
+  assert.deepEqual(globalToolNames(view).sort(), ['account', 'mcp__dot-qq__list']);
+  assert.deepEqual(globalToolNames(ctx.tools), ['run_code']);
+  off();
+  assert.deepEqual(globalToolNames(view), []);
+});
+
+test('dsh 0.3: Dot filters agent-local tools at both declaration and lookup, including late arrivals', {
+  skip: !Tools.prototype?.setRoot && 'requires the DSH 0.3 native registry',
+}, async (t) => {
+  const h = host();
+  t.after(h.stop);
+  h.ctx.on('agent/created', ({ agent }) => {
+    agent.ctx.tools.setRoot = (registry) => { agent.root = registry; };
+  });
+  const trunk = bootNew(h);
+  await trunk.deliver({ kind: 'system', text: '空闲' });
+  const hand = asChild(child('one')), other = asChild(child('two'), 'another');
+  for (const agent of [hand, other]) await h.emit('agent/created', { agent });
+  assert.equal(other.root, undefined);
+  const tools = ['cua_run_code', 'plugin_extra'].map((name) => ({ name }));
+  for (const { root } of [her(h), hand]) {
+    root.include({ get: (name) => tools.find((t) => t.name === name), getAll: () => tools });
+    assert.deepEqual(root.getAll(), []);
+    assert.equal(root.get('cua_run_code'), undefined);
+  }
+  const off = registerLands('plugin_extra', async () => null);
+  assert.equal(hand.root.get('plugin_extra').name, 'plugin_extra');
+  assert.equal(her(h).root.get('plugin_extra'), undefined);
+  off();
+  assert.equal(hand.root.get('plugin_extra'), undefined);
+});
+
 test('trunk hands: the host receives the requested effort before the first step, including the old none setting', async (t) => {
   const h = host();
   t.after(h.stop);
@@ -770,6 +817,9 @@ test('trunk hands: a hand is told no working directory — whatever runtime cont
   kid.ctx.systemPrompt.getContextOrder = (n) => ({ WORKING_DIRECTORY: 100 })[n];
   await h.emit('agent/created', { agent: kid });
   const assemble = kid.ctx.handlers['system-prompt/assemble'][0];
+  const sections = [{ name: 'computer-use:dsh-cua' }, { name: 'dot-trunk:hand' }];
+  const prompt = await assemble({}, {}, async () => ({ sections, contexts: [] }));
+  assert.deepEqual(prompt.sections, [sections[1]], 'a hand without host control gets no host computer instructions');
   // the host's contexts as a hand's first step assembles them (the directory is required: suppressing would keep it)
   const told = { sections: [], contexts: [{ name: 'working-directory', text: `Current working directory: "${dir}"` }, { name: 'time-context', text: 'Current time: 2026-12-06 14:00 (Asia/Shanghai)' }, { name: 'subagent:delegation', text: 'You are a delegated subagent' }] };
   const r = await assemble({}, {}, async () => told);
@@ -1136,7 +1186,7 @@ test('registerHers / isHers: a global tool a package says is hers, until it take
 test('trunk: a global tool a package says is hers (src/lands.js registerHers) is neither hidden from her nor refused; an unmarked global still is', async () => {
   const off = registerHers('dot_test_keep');
   try {
-    const h = host({ globals: ['dot_test_keep', 'web_search', 'phone_look'] });
+    const h = host({ list: 'getAll', globals: ['dot_test_keep', 'web_search', 'phone_look'] });
     bootNew(h);
     h.qq.emit(msg({ text: '在吗' }));
     await new Promise((r) => setTimeout(r, 40));

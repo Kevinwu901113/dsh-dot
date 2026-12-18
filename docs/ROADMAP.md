@@ -1,4 +1,4 @@
-# dsh-dot 规划（2026-12-17）
+# dsh-dot 规划（2026-12-18）
 
 上一份（11-29，旧主干时期）在 [history/ROADMAP-2026-11-29.md](history/ROADMAP-2026-11-29.md)。
 
@@ -6,8 +6,8 @@
 
 | 线 | 版本 | 在哪 | 状态 |
 |---|---|---|---|
-| 旧主干 | 0.26.7 | 分支 `fix/0.26.7`、npm `legacy` | 最后一版，只修严重问题，不加功能 |
-| 新主干 | 1.2.0 | main、tag `v1.2.0`、npm `latest` | 经历、选择与陪伴 |
+| 旧主干 | 0.26.8 | 分支 `fix/0.26.8`、npm `legacy` | 兼容 DSH 0.3，继续只做维护 |
+| 新主干 | 1.2.1 | main、tag `v1.2.1`、npm `latest` | 兼容 DSH 0.3，保留 0.2 的使用方式 |
 | 下一版 | 1.3 | 设计中 | 借鉴 Skydive，缩短手机和电脑操作中的等待 |
 
 新主干是什么、为什么换、改过和量过什么，见 [TRUNK.md](TRUNK.md)；接口见 [INTERFACES.md](INTERFACES.md)；从 0.26 升上来见 [USAGE.md](USAGE.md#从旧版本升级)。
