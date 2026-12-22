@@ -54,12 +54,66 @@ function fake({ pages = { shop: SHOP, cart: CART }, at = 'shop', on = {} } = {})
     hover: async (ref) => move('hover', ref), scrollTo: async (ref) => move('scrollTo', ref), scroll: async (dir) => move('scroll', dir),
     upload: async (ref, paths) => { move('upload', ref, paths); state.chooser = false; return paths; },
     dialog: async (accept) => { move('dialog', accept); state.dialog = null; },
-    picture: async () => ({ data: Buffer.from('jpeg'), mediaType: 'image/jpeg' }),
+    picture: async () => { move('picture'); return { data: Buffer.from('jpeg'), mediaType: 'image/jpeg' }; },
   };
-  const tools = createBrowserTools({ backend, sleep: async (ms) => { t += ms; }, now: () => t, freshMs: 0, secret: (app) => `pw-of-${app}` });
+  const tools = createBrowserTools({ backend, sleep: async (ms) => { t += ms; }, now: () => t, secret: (app) => `pw-of-${app}` });
   return { tools, calls, state, run: (n, i) => tools.run(n, i), tick: (ms = 5000) => { t += ms; } };
 }
 const lines = (r) => r.text.split('\n');
+
+test('browser: a second caller cannot reassign a reference the first caller saw', async () => {
+  const page = (name) => ({ url: 'https://x.example/', tree: [{ ref: 'e1', role: 'button', name }] });
+  const f = fake({ pages: { shop: page('展开'), next: page('移除') } });
+  const a = {}, b = {}, action = { do: 'click', target: 'e1' };
+  await f.tools.run('browser_look', {}, a);
+  f.state.at = 'next';
+  await f.tools.run('browser_look', {}, b);
+  assert.match(await f.tools.lands('browser_act', action, a), /展开/);
+  assert.match(await f.tools.lands('browser_act', action, b), /移除/);
+  assert.ok((await f.tools.run('browser_act', action, a)).error);
+  assert.deepEqual(f.calls, []);
+  assert.ok((await f.tools.run('browser_act', action, {})).error);
+  assert.deepEqual(f.calls, []);
+  assert.ok(!(await f.tools.run('browser_act', action, b)).error);
+});
+
+test('browser: the same ref and label in a different tab do not identify the original control', async () => {
+  const f = fake();
+  await f.run('browser_look', {});
+  const action = { do: 'click', target: 'e8' };
+  await f.tools.lands('browser_act', action);
+  f.state.tab = 1;
+  assert.ok((await f.run('browser_act', action)).error);
+  assert.deepEqual(f.calls, []);
+});
+
+test('browser: a search does not reassign an unseen ref, and choices it does show are usable', async () => {
+  const page = (label) => ({ url: 'https://docs.example/', tree: [
+    { role: 'button', ref: 'e1', name: label }, { role: 'button', ref: 'e2', name: '下一页' },
+  ] });
+  const f = fake({ pages: { shop: page('展开'), next: page('移除') } });
+  await f.run('browser_look', {});
+  f.state.at = 'next';
+  const found = await f.run('browser_look', { find: '下一页' });
+  assert.doesNotMatch(found.text, /e1/);
+  assert.ok((await f.run('browser_act', { do: 'click', target: 'e1' })).error);
+  assert.deepEqual(f.calls, []);
+  assert.ok(!(await f.run('browser_act', { do: 'click', target: 'e2' })).error);
+});
+
+test('browser: opening a short page includes its words, longer text never displaces a control', async () => {
+  const button = { role: 'button', name: '下一步', ref: 'e1' };
+  const page = (text) => ({ url: 'https://x.example/', tree: [...text, button] });
+  const f = fake({ pages: { shop: page(['一份短正文']), long: page(Array(32).fill('行'.repeat(170))) } });
+  const open = () => f.run('browser_open', { url: 'https://x.example/' });
+  const brief = await open();
+  assert.match(brief.text, /一份短正文/);
+  assert.match(brief.text, /下一步/);
+  f.state.at = 'long';
+  const long = await open();
+  assert.doesNotMatch(long.text, /行行行/);
+  assert.match(long.text, /下一步/);
+});
 
 test('browser tools: the page as text — address and title, then the elements one a line [ref] kind「words」 with values and states; a password is never shown', async () => {
   const f = fake();
@@ -69,7 +123,8 @@ test('browser tools: the page as text — address and title, then the elements o
   assert.deepEqual(lines(r), [
     '打开了 https://shop.example.com/item/1',
     '页面：https://shop.example.com/item/1 —「猫抓板」',
-    '能操作的（共 9 个）：',
+    '# 猫抓板',
+    '瓦楞纸，耐抓。',
     '[e4] 搜索框「搜索」 （空，提示「搜商品」）',
     '[e5] 输入框「登录密码」 = （密码，不显示）',
     '[e6] 下拉框「颜色」 = 「红」',
@@ -77,13 +132,14 @@ test('browser tools: the page as text — address and title, then the elements o
     '[e8] 按钮「加入购物车」',
     '[e9] 按钮「立即支付」',
     '[e10] 链接「评价 12」',
+    '价格 | 25 元',
     '[e15] 按钮「附件」',
     '[e16] 按钮「不能点」 点不了',
   ]);
   assert.doesNotMatch(r.text, /hunter2/);
   // browser_look: the whole page in document order, words and elements; rows as one line
   const look = lines(await f.run('browser_look', {}));
-  assert.deepEqual(look.slice(0, 5), ['页面：https://shop.example.com/item/1 —「猫抓板」', '页面上读得出的字和上次一样（图片和滚到哪里不在其中；要看用 browser_look 带 image）。', '# 猫抓板', '瓦楞纸，耐抓。', '[e4] 搜索框「搜索」 （空，提示「搜商品」）']);
+  assert.deepEqual(look.slice(0, 5), ['页面：https://shop.example.com/item/1 —「猫抓板」', '页面上读得出的字和上次一样（图片和滚到哪里不在其中；没附图时可用 browser_look 带 image）。', '# 猫抓板', '瓦楞纸，耐抓。', '[e4] 搜索框「搜索」 （空，提示「搜商品」）']);
   assert.ok(look.includes('价格 | 25 元'));
 });
 
@@ -94,6 +150,7 @@ test('browser tools: the cap — an action lists the first ACT_MAX elements, a l
   assert.equal(r[2], '能操作的（共 200 个）：');
   assert.equal(r.length, 3 + ACT_MAX + 1);
   assert.equal(r.at(-1), `（还有 ${200 - ACT_MAX} 个没列出：用 browser_look 看整页，或 find 找）`);
+  assert.ok((await f.run('browser_act', { do: 'click', target: 'e200' })).error);
   const l = lines(await f.run('browser_look', {}));
   assert.equal(l.at(-1), `（还有 ${200 - LOOK_MAX} 行没列出：用 find 找）`);
   // find: only the lines that have it
@@ -101,6 +158,7 @@ test('browser tools: the cap — an action lists the first ACT_MAX elements, a l
   assert.deepEqual(found.slice(0, 4), ['页面：https://x.example/ —「长」', '页面上有「第19」的行（11 行）：', '[e20] 链接「第19条」', '[e191] 链接「第190条」']);
   assert.deepEqual(lines(await f.run('browser_look', { find: '第 199 条' })).slice(1), ['页面上有「第 199 条」的行（1 行）：', '[e200] 链接「第199条」'], 'spaces do not count');
   assert.equal(lines(await f.run('browser_look', { find: '没有的字' })).at(-1), '页面上没有「没有的字」。');
+  assert.ok(!(await f.run('browser_act', { do: 'click', target: 'e200' })).error);
 });
 
 test('browser tools: a target by ref or by text is found in a fresh read; a ref gone from the page and a text that names two are not guessed at', async () => {
@@ -235,6 +293,36 @@ test('browser tools: tabs, a dialog that holds the page, downloads said when the
   assert.ok(lines(await f.run('browser_look', {})).includes(`下载完了：${DOWNLOADS}/a.pdf`));
 });
 
+test('browser tools: open with a picture reads once, then rechecks a target on a changed page', async () => {
+  const f = fake(), url = SHOP.url;
+  f.state.turn = { in: 2, to: 'cart' };
+  const r = await f.run('browser_open', { url, image: true });
+  assert.equal(r.image.name, 'browser-page');
+  assert.match(r.text, /猫抓板/);
+  assert.equal(f.state.at, 'shop');
+  assert.ok((await f.run('browser_act', { do: 'click', target: 'e4' })).error);
+  assert.equal(f.state.at, 'cart');
+  assert.deepEqual(f.calls, [['open', url], ['settle'], ['picture']]);
+});
+
+test('browser tools: an action can return a picture of its result without repeating it', async () => {
+  const f = fake({ on: { click: 'cart' } });
+  const r = await f.run('browser_act', { do: 'click', target: '加入购物车', image: true });
+  assert.match(r.text, /购物车/);
+  assert.equal(r.image.name, 'browser-page');
+  assert.deepEqual(f.calls, [['click', 'e8'], ['settle'], ['picture']]);
+});
+
+test('browser tools: no picture by default or on failure, and a missing picture never reopens the page', async () => {
+  const f = fake({ on: { picture: () => { throw new Error('offline'); } } });
+  await f.run('browser_open', { url: SHOP.url });
+  assert.ok((await f.run('browser_open', { tab: 99, image: true })).error);
+  const r = await f.run('browser_open', { url: 'reload', image: true });
+  assert.ok(!r.error && !r.image);
+  assert.match(r.text, /猫抓板[\s\S]*没取到截图/);
+  assert.deepEqual(f.calls, [['open', SHOP.url], ['settle'], ['reload'], ['settle'], ['picture']]);
+});
+
 test('browser tools: opening — back, forward, reload, a new tab; addresses that are not pages are refused; a picture when asked', async () => {
   const f = fake();
   for (const u of ['back', 'forward', 'reload']) await f.run('browser_open', { url: u });
@@ -257,6 +345,7 @@ test('browser tools: opening — back, forward, reload, a new tab; addresses tha
 
 test('browser tools: what each call lands on — the address opened, the page\'s host and title and the element resolved now, never what is typed; looking and waiting land nowhere; registered in lands', async () => {
   const f = fake();
+  await f.run('browser_look', {});
   const L = (tool, input) => f.tools.lands(tool, input);
   assert.equal(await L('browser_open', { url: 'www.binance.com' }), '打开 https://www.binance.com/');
   assert.equal(await L('browser_open', { url: 'back' }), '后退一页', 'the page it reaches is not known before');
@@ -302,6 +391,7 @@ test('valve money rule: app ids and hosts in the line are looked at for money ap
   assert.ok(money({ input: { target: 1 }, line: '在 招商银行（cmb.pb） 里点 [1] 字「首页」(100,200)' }));
   // a browser click on 「立即支付」 is refused — the line comes from the tool's own read of the page
   const f = fake();
+  await f.run('browser_look', {});
   const line = await f.tools.lands('browser_act', { do: 'click', target: 'e9' });
   assert.deepEqual(money({ input: { do: 'click', target: 'e9' }, line }), { what: line });
   assert.equal(money({ input: { do: 'click', target: 'e8' }, line: await f.tools.lands('browser_act', { do: 'click', target: 'e8' }) }), null, 'another button on the same page passes');

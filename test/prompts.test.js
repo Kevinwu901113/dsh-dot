@@ -21,6 +21,17 @@ test('prompts: every file in src/prompts is used by the code, and every id the c
   assert.deepEqual(list().map((x) => x.id), files);
 });
 
+test('hands: only selected actions and the two looks offer optional pictures', async () => {
+  const phone = await import('../src/phone/tools.js'), browser = await import('../src/computer/browser.js');
+  const defs = [...phone.toolDefs(), ...browser.toolDefs()].filter((t) => t.parameters.properties.image);
+  assert.deepEqual(defs.map((t) => t.name), ['phone_look', 'phone_tap', 'phone_open', 'phone_wait', 'browser_open', 'browser_look', 'browser_act']);
+  for (const t of defs) {
+    assert.equal(t.parameters.properties.image.type, 'boolean');
+    assert.ok(!t.parameters.required.includes('image'));
+    assert.match(t.description, /image/);
+  }
+});
+
 test('prompts page: lists every file exactly once, and every entry renders', async () => {
   const { entries, renderEntry, full } = await import('../scripts/prompts.mjs');
   configure({ home: HOME });

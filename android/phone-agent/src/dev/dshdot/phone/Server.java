@@ -1,6 +1,5 @@
 package dev.dshdot.phone;
 
-import android.app.UiAutomation;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -32,7 +31,6 @@ import java.util.List;
 final class Server {
 
     static final class Handlers {
-        UiAutomation ua;
         Context ctx;
         Dumper dumper;
         Screenshot shot;
@@ -93,6 +91,7 @@ final class Server {
                 if ("quit".equals(head)) { writeFrame(out, utf8("bye")); System.exit(0); }
                 byte[] resp;
                 try { resp = run(head, cmd); }
+                catch (Input.Unconfirmed e) { resp = err("input-unconfirmed"); }
                 catch (Throwable t) { resp = err(head + ":" + t.getClass().getSimpleName() + ":" + t.getMessage()); }
                 writeFrame(out, resp);
             }
@@ -117,21 +116,22 @@ final class Server {
             case "settle": {
                 long waited = h.uiEvents.waits().awaitIdle(display, num(cmd, "idle_ms", 200), num(cmd, "timeout_ms", 1500));
                 String dump = h.dumper.dump(display);
-                return utf8("{\"waited\":" + waited + "," + dump.substring(1));
+                return utf8("{\"waited\":" + waited + "," + h.uiEvents.waits().scroll(display) + dump.substring(1));
             }
             case "apps":
                 return utf8(apps());
+            // A long press can outlast the quiet window. Start it at release.
             case "tap":
-                touched(); h.input.tap(xy(cmd, "x"), xy(cmd, "y")); return ok();
+                h.input.tap(xy(cmd, "x"), xy(cmd, "y")); touched(); return ok();
             case "doubletap":
-                touched(); h.input.tap(xy(cmd, "x"), xy(cmd, "y")); SystemClock.sleep(90); h.input.tap(xy(cmd, "x"), xy(cmd, "y")); return ok();
+                h.input.tap(xy(cmd, "x"), xy(cmd, "y")); SystemClock.sleep(90); h.input.tap(xy(cmd, "x"), xy(cmd, "y")); touched(); return ok();
             case "longpress":
-                touched(); h.input.pointerDown(xy(cmd, "x"), xy(cmd, "y")); SystemClock.sleep(num(cmd, "ms", 800)); h.input.pointerUp(xy(cmd, "x"), xy(cmd, "y")); return ok();
+                h.input.pointerDown(xy(cmd, "x"), xy(cmd, "y")); SystemClock.sleep(num(cmd, "ms", 800)); h.input.pointerUp(xy(cmd, "x"), xy(cmd, "y")); touched(); return ok();
+            // Keep the scroll range reported during a swipe.
             case "swipe":
                 touched(); h.input.swipe(xy(cmd, "x1"), xy(cmd, "y1"), xy(cmd, "x2"), xy(cmd, "y2"), (int) num(cmd, "ms", 300)); return ok();
             case "drag": {
                 // A drag is a long press that then moves: the press picks the thing up, the move carries it.
-                touched();
                 int x1 = xy(cmd, "x1"), y1 = xy(cmd, "y1"), x2 = xy(cmd, "x2"), y2 = xy(cmd, "y2");
                 long ms = num(cmd, "ms", 600);
                 h.input.pointerDown(x1, y1);
@@ -141,20 +141,19 @@ final class Server {
                     h.input.pointerMove(x1 + (x2 - x1) * i / 12, y1 + (y2 - y1) * i / 12);
                 }
                 h.input.pointerUp(x2, y2);
-                return ok();
+                touched(); return ok();
             }
             case "touch": {
-                touched();
                 String what = str(cmd, "do", "");
                 int x = xy(cmd, "x"), y = xy(cmd, "y");
                 if ("down".equals(what)) h.input.pointerDown(x, y);
                 else if ("move".equals(what)) h.input.pointerMove(x, y);
                 else if ("up".equals(what)) h.input.pointerUp(x, y);
                 else return err("touch:do=down|move|up");
-                return ok();
+                touched(); return ok();
             }
             case "key":
-                touched(); h.input.keyByName(str(cmd, "name", "")); return ok();
+                h.input.keyByName(str(cmd, "name", "")); touched(); return ok();
             case "text":
                 touched(); return text(new String(Base64.decode(str(cmd, "b64", ""), Base64.DEFAULT), StandardCharsets.UTF_8));
             case "submit":
@@ -167,8 +166,13 @@ final class Server {
             case "stop":
                 return h.am.forceStop(str(cmd, "pkg", ""));
             case "screenshot": {
+                if (display == 0 && num(cmd, "w", 0) > 0) {
+                    return h.shot.crop(xy(cmd, "x"), xy(cmd, "y"), xy(cmd, "w"), xy(cmd, "h"),
+                            xy(cmd, "outW"), xy(cmd, "outH"));
+                }
                 Screenshot.CaptureArgs a = new Screenshot.CaptureArgs();
                 a.longEdge = (int) num(cmd, "size", 0);
+                a.format = str(cmd, "format", a.format);
                 a.quality = (int) num(cmd, "q", a.quality);
                 return h.shot.capture(a, display);
             }
@@ -185,14 +189,16 @@ final class Server {
 
     /** Set what the focused field holds; what it holds after, or for a password field only how long it is. */
     private byte[] text(String value) {
-        byte[] r = h.nodes.setText(null, value);
-        if (r.length >= 4 && new String(r, 0, 4, StandardCharsets.UTF_8).equals("ERR:")) return r;
         AccessibilityNodeInfo f = h.nodes.findInputFocus();
-        if (f == null) return utf8("{\"ok\":true}");
-        f.refresh();
-        CharSequence now = f.getText();
-        if (f.isPassword()) return utf8("{\"ok\":true,\"password\":true,\"length\":" + (now == null ? 0 : now.length()) + "}");
-        return utf8("{\"ok\":true,\"now\":" + quote(now == null ? "" : now.toString()) + "}");
+        if (f == null) return err("no-focused-input");
+        try {
+            if (!h.nodes.setText(f, value)) return err("set_text-rejected");
+            // Read back the field that accepted the write, even when another one takes focus.
+            if (!f.refresh() || !f.isFocused()) return err("input-unconfirmed");
+            CharSequence now = f.isShowingHintText() ? "" : f.getText();
+            if (f.isPassword()) return utf8("{\"ok\":true,\"password\":true,\"length\":" + (now == null ? 0 : now.length()) + "}");
+            return utf8("{\"ok\":true,\"now\":" + quote(now == null ? "" : now.toString()) + "}");
+        } catch (RuntimeException e) { throw new Input.Unconfirmed(); }
     }
 
     private String apps() {
@@ -240,7 +246,7 @@ final class Server {
             a.quality = (int) num(cmd, "q", a.quality);
             a.fps = (int) num(cmd, "fps", 0);
             if (a.longEdge == 0) a.max = true;
-            new Streamer(h.shot.mirrorFor(a, (int) num(cmd, "display", 0)), a.quality, a.fps, out).serve();
+            new Streamer(h.shot, (int) num(cmd, "display", 0), a, out).serve();
         } catch (Throwable t) {
             try { writeFrame(out, err("stream:" + t.getMessage())); } catch (IOException ignored) {}
         }

@@ -11,6 +11,12 @@ import { dayOf } from './clock.js';
 export const HAND_TOOL = 'hand', STOP_TOOL = 'interrupt_agent';
 /** The preset her hands are made with (cordis.patch.yml). */
 export const HAND_PRESET = 'dot-hands';
+/** Only a hand's closing line decides. A missing choice never authorizes a Home press. */
+export function phoneChoice(text) {
+  const last = text.trimEnd().split('\n').at(-1).trim();
+  if (last === '手机：使用完毕') return 'home';
+  if (last === '手机：用户接手') return 'handoff';
+}
 /** The tools her preset's subagent-control package brings that are not hers: hidden from her. */
 export const NOT_HERS = ['send_message', 'wait_agent', 'list_agents', 'list_subagent_models'];
 
@@ -39,8 +45,13 @@ export function settledEvent(m, to = '', owner = '') {
   return { kind: 'result', replyTo, text: prompt('dot.trunk.result', { ...vars, said }) };
 }
 
-/** The tokens of one model call, from the host's usage: its total, or what went in and what came out. */
-export const tokensOf = (u) => Math.max(0, Number(u?.totalTokens ?? (Number(u?.inputTokens ?? 0) + Number(u?.outputTokens ?? 0))) || 0);
+/** Summaries have their own receipt, separate from the hand's ordinary model responses. */
+export const isModelResponse = (event) => event?.type === 'assistant/message' || event?.type === 'compaction/summary';
+
+/** Host inputTokens excludes cache reads and writes. Prefer its total when present. */
+export const tokensOf = (u) => Math.max(0, Number(u?.totalTokens ?? (
+  Number(u?.inputTokens ?? 0) + Number(u?.cacheReadTokens ?? 0) + Number(u?.cacheWriteTokens ?? 0) + Number(u?.outputTokens ?? 0)
+)) || 0);
 /**
  * What all her hands use in a local day, in tokens as the host counts them (most of a hand's are cached input, so
  * this is use, not money), against dot.handDayTokens (0: not held). Past it no new hand is handed over — whoever asked —

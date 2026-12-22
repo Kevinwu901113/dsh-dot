@@ -3,6 +3,7 @@ package dev.dshdot.phone;
 import android.app.UiAutomation;
 import android.os.SystemClock;
 import android.view.InputDevice;
+import android.view.InputEvent;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -90,12 +91,12 @@ final class Input {
             motion(pointerDownTime, SystemClock.uptimeMillis(),
                     MotionEvent.ACTION_UP, pointerLastX, pointerLastY);
         }
-        pointerActive = true;
         pointerDownTime = SystemClock.uptimeMillis();
         pointerLastX = x;
         pointerLastY = y;
         motion(pointerDownTime, pointerDownTime,
                 MotionEvent.ACTION_DOWN, x, y);
+        pointerActive = true;
     }
 
     synchronized void pointerMove(int x, int y) {
@@ -110,9 +111,9 @@ final class Input {
         if (!pointerActive) return;
         pointerLastX = x;
         pointerLastY = y;
+        pointerActive = false;
         motion(pointerDownTime, SystemClock.uptimeMillis(),
                 MotionEvent.ACTION_UP, x, y);
-        pointerActive = false;
     }
 
     // ---------- keys ----------
@@ -161,11 +162,21 @@ final class Input {
                     src.getScanCode(),
                     src.getFlags() | KeyEvent.FLAG_FROM_SYSTEM,
                     InputDevice.SOURCE_KEYBOARD);
-            ua.injectInputEvent(ke, true);
+            inject(ke);
         }
     }
 
     // ---------- low-level helpers ----------
+
+    // Even a rejection can be the UP of a sequence whose DOWN has already reached the app.
+    static final class Unconfirmed extends RuntimeException {}
+
+    private void inject(InputEvent event) {
+        boolean accepted;
+        try { accepted = ua.injectInputEvent(event, true); }
+        catch (RuntimeException failure) { throw new Unconfirmed(); }
+        if (!accepted) throw new Unconfirmed();
+    }
 
     private void motion(long downTime, long eventTime, int action, int x, int y) {
         // Build a full-fidelity MotionEvent so gesture detectors that check
@@ -194,7 +205,7 @@ final class Input {
                 /* source */       InputDevice.SOURCE_TOUCHSCREEN,
                 /* flags */        0);
         try {
-            ua.injectInputEvent(ev, true);
+            inject(ev);
         } finally {
             ev.recycle();
         }
@@ -205,7 +216,7 @@ final class Input {
                 downTime, eventTime, action, code, 0, 0,
                 KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
                 KeyEvent.FLAG_FROM_SYSTEM, InputDevice.SOURCE_KEYBOARD);
-        ua.injectInputEvent(ev, true);
+        inject(ev);
     }
 
     private static void sleepUntil(long uptimeMs) {

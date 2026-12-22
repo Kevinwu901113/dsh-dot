@@ -48,6 +48,8 @@ public final class Traverse {
         if (n.isChecked())         flags.append('K');
         if (n.isFocusable())       flags.append('f');
         if (n.isFocused())         flags.append('F');
+        if (n.isEditable())        flags.append('E');
+        if (n.isShowingHintText()) flags.append('h');
         if (n.isEnabled())         flags.append('e');
         if (n.isSelected())        flags.append('S');
         if (n.isPassword())        flags.append('p');

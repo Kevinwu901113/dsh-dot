@@ -1,9 +1,20 @@
-// dsh-dot/pictures: where a picture a look tool made (phone_look image or zoom, browser_look image) is kept as a file,
+// dsh-dot/pictures: where a picture a device tool made is kept as a file,
 // so that it can be named: sent by her `send` (a path there is a picture in her computer, which her QQ backend reads),
 // copied by a hand's shell (which runs in her computer too). The package that has that place registers the keeper (her
-// computer: computer/vm.js); a look tool asks keepPicture and says the path in its result. Nothing else is told about it.
+// computer: computer/vm.js); the tool asks keepPicture and says the path in its result. Nothing else is told about it.
 
 let keeper = null; // ({ data, mediaType, name }) => Promise<path>
+
+/** Add a screenshot without reading the page again. A failed extra shot cannot undo the action. */
+export async function withPicture(out, { backend, name, said, optional = false }) {
+  try {
+    const { data, mediaType } = await backend.picture();
+    return { text: `${out.text}\n${said('pictured')}`, image: { data, mediaType, name } };
+  } catch (err) {
+    if (!optional) throw err;
+    return { text: `${out.text}\n${said('picture.missing')}` };
+  }
+}
 
 /** Register `fn` as the keeper; → a function that takes it off again (only if it is still this one). */
 export function registerKeeper(fn) {
@@ -18,7 +29,7 @@ export async function keepPicture(pic) {
 }
 
 /**
- * A look tool's picture ({ data, mediaType, name }) for its result: shown through dsh's attachment store (the model
+ * A tool's picture ({ data, mediaType, name }) for its result: shown through dsh's attachment store (the model
  * sees it) and kept as a file. → { image (the attachment, or undefined), line (to add to the result's text) }.
  * `said(key, vars)` is the package's own sentences: kept {path}, kept.not {why}, kept.nowhere.
  */

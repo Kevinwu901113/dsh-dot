@@ -390,7 +390,7 @@ export function apply(ctx, config = {}, deps = {}) {
   // What each call lands on, for whoever holds calls back before they run (src/lands.js): the browser's from the page,
   // the shell's its command and the folder it runs in.
   ctx.effect?.(() => {
-    const offs = COMPUTER_TOOLS.map((n) => registerLands(n, (input) => tools.lands(n, input)));
+    const offs = COMPUTER_TOOLS.map((n) => registerLands(n, (input, session) => tools.lands(n, input, session)));
     offs.push(registerLands('bash', async (a) => bashLands(a)));
     // What comes with the shell in the hands' preset and only reads or waits or stops: its jobs. They land nowhere.
     for (const n of ['job_output', 'job_list', 'job_kill']) offs.push(registerLands(n, async () => null));
@@ -408,8 +408,8 @@ export function apply(ctx, config = {}, deps = {}) {
       scope.effect(() => scope.tools.register({
         ...def,
         output: { schema: { type: 'object', properties: { text: { type: 'string' } }, additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: String(v?.text ?? '') }, ...(v?.image ? [{ type: 'image', attachment: v.image }] : [])] },
-        async execute(args) {
-          const r = await tools.run(def.name, args);
+        async execute(args, exec) {
+          const r = await tools.run(def.name, args, exec?.agent?.session);
           const p = r.image ? await picture(r.image, { store: ctx.get?.('attachments'), said, warn: (m) => logger.warn(`browser picture: ${m}`) }) : null;
           computer.audit({ kind: 'browser-tool', tool: def.name, error: Boolean(r.error), lines: String(r.text ?? '').split('\n').length, ...(p ? { image: Boolean(p.image) } : {}) });
           return { text: p ? `${r.text}\n${p.line}` : r.text, ...(r.error ? { error: true } : {}), ...(p?.image ? { image: p.image } : {}) };

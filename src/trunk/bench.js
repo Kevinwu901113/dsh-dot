@@ -2,10 +2,10 @@
 // the dsh home: { name?, runs: [{ label, prompt, effort?, note?, reset?, expect?, steps?, times? }] }) is run one hand after another,
 // each through the host's own subagent start with her preset for hands, her conversation as the parent, and the result
 // given to the caller, not put into her conversation. Per run, a line in dsh-dot-bench.jsonl: steps, what failed,
-// tokens (in, of which cached, out), how long, how it ended, its last words. `effort` and `note` (words added to the
-// hand's opening, frozen for the run) are what a plan varies; `reset`: shell lines for her phone before the run;
+// ordinary model receipts (in uncached, cached reads, out, total tokens), summaries separately, time and outcome.
+// `effort` and `note` (words frozen into the hand's opening) are what a plan varies; `reset`: shell lines before the run;
 // `expect`: patterns its last words must all hold for the run to count as done right (`ok`; without it, not judged);
-// `steps`: the most model steps it may take to count as right (a thing that cannot be done: said so soon, not ground at);
+// `steps`: the most tool calls it may make to count as right;
 // `check`: [{ line, expect }] — shell lines for her phone after the run, each output to match: the state it left, not
 // what it said (their outputs are kept from before the reset too, `before`: what the phone was set to, and from after
 // it, `start`: what the hand found). The plan's
@@ -15,9 +15,10 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { head, oneLine } from '../cut.js';
 import { dshHome } from '../settings.js';
-import { HAND_PRESET } from './hands.js';
+import { HAND_PRESET, isModelResponse, tokensOf } from './hands.js';
 
 export const BENCH_FILE = 'dsh-dot-bench.jsonl';
+const counts = () => ({ requests: 0, unmetered: 0, in: 0, cached: 0, out: 0, tokens: 0 });
 const textOf = (blocks) => (Array.isArray(blocks) ? blocks : []).map((b) => (b?.type === 'text' ? String(b.text ?? '') : '')).join('').trim();
 
 /**
@@ -38,22 +39,29 @@ export function createBench({ subagents, parent, prepare, watch, shell, now = Da
     const before = []; for (const c of run.check ?? []) before.push(await sh(c.line));
     for (const line of run.reset ?? []) { try { await shell?.(line); } catch (err) { audit('trunk-bench-reset-failed', { line, why: head(String(err?.message ?? err), 160) }); } }
     const start = []; for (const c of run.check ?? []) start.push(await sh(c.line));
-    const m = { steps: 0, failed: 0, in: 0, cached: 0, out: 0, tools: [] }, at = now();
+    const m = { steps: 0, failed: 0, ...counts(), summary: counts(), tools: [] }, at = now();
     prepare({ effort: run.effort, note: run.note });
     let started;
     try { started = await service.startActivation({ provider: 'spawn', label: head(oneLine(run.label), 60), prompt: [{ type: 'text', text: String(run.prompt) }], parent: agent, agentPreset: HAND_PRESET, signal: AbortSignal.timeout((run.minutes ?? 10) * 60_000), delivery: 'caller' }); } finally { prepare(null); }
     watch(started.childId, (e) => {
       if (e?.type === 'tool/call') { m.steps++; m.tools.push(String(e.data?.name ?? '')); }
       if (e?.type === 'tool/result' && e.data?.message?.isError) m.failed++;
-      const u = e?.type === 'assistant/message' ? e.data?.usage : null;
-      if (u) { m.in += Number(u.inputTokens ?? 0); m.cached += Number(u.cacheReadTokens ?? 0); m.out += Number(u.outputTokens ?? 0); }
+      if (!isModelResponse(e)) return;
+      const bucket = e.type === 'compaction/summary' ? m.summary : m;
+      const u = e.data?.usage;
+      if (!u) { bucket.unmetered++; return; }
+      bucket.requests++;
+      bucket.in += Number(u.inputTokens ?? 0);
+      bucket.cached += Number(u.cacheReadTokens ?? 0);
+      bucket.out += Number(u.outputTokens ?? 0);
+      bucket.tokens += tokensOf(u);
     });
     let stop = 'error', said = '';
     try { const r = await started.result; stop = String(r?.stopReason ?? 'completed'); said = textOf(r?.output); } catch (err) { said = `(${head(String(err?.message ?? err), 200)})`; } finally { watch(started.childId, null); }
     const checked = []; for (const c of run.check ?? []) checked.push(await sh(c.line));
     const judged = Array.isArray(run.expect) || Array.isArray(run.check) || run.steps > 0;
     const right = stop === 'completed' && (!(run.steps > 0) || m.steps <= run.steps) && (run.expect ?? []).every((p) => new RegExp(p).test(said)) && (run.check ?? []).every((c, k) => new RegExp(c.expect).test(checked[k]));
-    const row = { ts: new Date(at).toISOString(), plan: plan.name ?? '', label: run.label, i, effort: run.effort ?? null, note: Boolean(run.note), hand: started.childId, stop, ok: judged ? right : null, ...(run.check ? { before, start, checked } : {}), steps: m.steps, failed: m.failed, in: m.in, cached: m.cached, out: m.out, ms: now() - at, tools: m.tools.join(' '), said: head(oneLine(said), 400) };
+    const row = { ts: new Date(at).toISOString(), plan: plan.name ?? '', label: run.label, i, effort: run.effort ?? null, note: Boolean(run.note), hand: started.childId, stop, ok: judged ? right : null, ...(run.check ? { before, start, checked } : {}), ...m, ms: now() - at, tools: m.tools.join(' '), said: head(oneLine(said), 400) };
     appendFileSync(file, `${JSON.stringify(row)}\n`);
     return row;
   }

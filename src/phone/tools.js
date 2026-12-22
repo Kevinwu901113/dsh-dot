@@ -6,24 +6,26 @@
 // `[n] kind「words」(x,y)` — x, y the element's centre in screen pixels, the one coordinate convention there is. Every
 // action answers with the screen after it (read once it has stopped changing, bounded), and says plainly when nothing
 // changed. A number counts on the screen last given; a number or a text is looked up again in a fresh read just before
-// the action (by its words and where it was), so what is pressed is what was meant, and the line a valve reads
+// the action (by window and control, or by words and position), so what is pressed is what was meant, and the line a valve reads
 // (lands) names the same element the press goes to. A failure answers with the screen as it is and one sentence.
 //
 // The phone itself is a backend (phone.js: the agent on the phone, agent.js, else adb); tests give a fake one:
-//   ready() → '' | why not          read() → { items (typing.js shape), app: { pkg, name? } | null }
+//   ready() → '' | why not          read() → { items (typing.js shape), app: { pkg, name? } | null, size?: { width, height, rotation } }
 //   size() → { width, height }      apps() → [{ pkg, name }]
 //   tap(x, y) · doubleTap(x, y) · longPress(x, y, ms) · swipe(x1, y1, x2, y2) · drag(x1, y1, x2, y2) · key(BACK | HOME |
 //   ENTER | BACKSPACE | APP_SWITCH) · gesture({ points, holdMs, moveMs, stayMs, beforeUp }) → ms it took (one touch, down at the
 //   first point, through the rest, up at the last) · launch(pkg) · stop(pkg) · openLink(url) · type(text, { clear, submit }) (typing.js)
-//   picture() → { data, mediaType }  (the whole screen, made small)   zoom({ x, y, w, h }) → { data, mediaType, scale }
+//   picture(size) → { data, mediaType }  (the whole screen)   zoom({ x, y, w, h }, size, source?) → { data, mediaType, scale }
 import { head } from '../cut.js';
+import { deviceTools } from '../lands.js';
+import { withPicture } from '../pictures.js';
 import { fill, prompt, table } from '../prompts.js';
 import { KNOWN_APPS } from './apps.js';
+import { hasCursor, isField } from './typing.js';
 
 export const LINES_MAX = 60, UNTIL_MAX = 8, WAIT_MAX_S = 60, HOLD_MAX_S = 10, MOVE_MAX_S = 20;
 const TOP = 100; // the status bar (signal, battery, clock) is not what she is looking at
-const FIELD = /EditText|TextField|TextInput|SearchView|AutoComplete/i;
-const KINDS = [['input', FIELD], ['switch', /Switch|Toggle/i], ['check', /CheckBox/i], ['radio', /RadioButton/i], ['button', /Button/i], ['image', /Image/i], ['tab', /Tab/i], ['web', /WebView/i]];
+const KINDS = [['switch', /Switch|Toggle/i], ['check', /CheckBox/i], ['radio', /RadioButton/i], ['button', /Button/i], ['image', /Image/i], ['tab', /Tab/i], ['web', /WebView/i]];
 const KEYS = { back: 'BACK', home: 'HOME', enter: 'ENTER', delete: 'BACKSPACE', recent: 'APP_SWITCH' };
 const DISTANCE = { short: 0.25, half: 0.5, long: 0.75 };
 const DIRECTIONS = ['up', 'down', 'left', 'right'];
@@ -34,25 +36,28 @@ export const said = (key, vars = {}) => { const t = table('phone.said')[key]; re
 /** The kind word of an element (phone.kinds): by the class its reader names, else 字 for words, 框 for none. */
 export function kindOf(it) {
   const k = table('phone.kinds');
+  if (isField(it)) return k.input;
   const hit = KINDS.find(([, re]) => re.test(String(it?.type ?? '')))?.[0];
   return hit ? k[hit] : it?.words ? k.text : k.other;
 }
 
-const marksOf = (it) => ['focused', 'selected', 'checked', 'disabled', 'password'].filter((k) => it[k]);
+const marksOf = (it) => ['focused', 'selected', 'checked', 'unchecked', 'disabled', 'password'].filter((k) => it[k]);
 
 /**
- * What is on the screen as she is given it: the elements inside it below the status bar, the same words at the same
+ * What is on the screen as she is given it: app content including the top edge, the same words at the same
  * place once, top to bottom then left to right, numbered from 1; at most `max` listed, what is left out counted.
  * → { all: [{ n, words, kind, x, y, w?, h?, … }], list (the first `max`), rows, more: { below, above, cap }, sig }
  */
-export function layout(items, { width = 0, height = 0, max = LINES_MAX } = {}) {
+export function layout(items, { width = 0, height = 0, max = LINES_MAX, window } = {}) {
   const all = [], seen = new Set(), more = { below: 0, above: 0, side: 0, cap: 0 };
   for (const it of items ?? []) {
-    if (height && it.y > height) { more.below++; continue; }
+    if (height && it.y >= height) { more.below++; continue; }
     if (it.y < 0) { more.above++; continue; }
-    if (it.y < TOP) continue;
-    if (width && (it.x < 0 || it.x > width)) { more.side++; continue; }
-    const key = `${it.words}@${Math.round(it.x / 20)},${Math.round(it.y / 20)}`;
+    if (it.y < TOP && (window == null || it.window !== window)) continue; // The app can extend under the status bar.
+    if (width && (it.x < 0 || it.x >= width)) { more.side++; continue; }
+    // A clickable parent and its caption can both announce the same label. A display row alone isn't a control.
+    const owner = it.words && !isField(it) && it.control?.group;
+    const key = `${it.window ?? ''}:${it.words}@${owner ? 'c' + owner : [Math.round(it.x / 20), Math.round(it.y / 20)]}`;
     if (seen.has(key)) continue;
     seen.add(key);
     all.push({ ...it, kind: kindOf(it) });
@@ -63,7 +68,7 @@ export function layout(items, { width = 0, height = 0, max = LINES_MAX } = {}) {
   more.cap = all.length - list.length;
   // Keep spatial numbers and tap targets. Only the presentation puts labels of one clickable control together.
   const rows = [...Map.groupBy(list, (i) => i.group ?? i).values()];
-  const sig = JSON.stringify(rows.map((row) => row.map((i) => [i.n, i.kind, i.words, Math.round(i.x / 10), Math.round(i.y / 10), ...marksOf(i)])));
+  const sig = JSON.stringify([more, rows.map((row) => row.map((i) => [i.n, i.window, i.kind, i.words, !!i.control, Math.round(i.x / 10), Math.round(i.y / 10), ...marksOf(i)]))]);
   return { all, list, rows, more, sig };
 }
 
@@ -71,7 +76,7 @@ export function layout(items, { width = 0, height = 0, max = LINES_MAX } = {}) {
 export function itemLine(it) {
   const words = it.words.length > 40 ? `${head(it.words, 40)}…` : it.words;
   const st = table('phone.kinds');
-  const marks = marksOf(it).map((k) => st[k]);
+  const marks = marksOf(it).map((k) => k === 'focused' && !isField(it) ? st.focus : st[k]);
   return `${it.n ? `[${it.n}] ` : ''}${it.kind}「${words}」(${it.x},${it.y})${marks.length ? ` ${marks.join(' ')}` : ''}`;
 }
 
@@ -113,23 +118,25 @@ export function findApp(apps, asked) {
 }
 
 /**
- * The seven tools over a backend. → { run(tool, input) → { text, image?, error? }, lands(tool, input) → line }.
+ * The seven tools over a backend. → { run(tool, input) → { text, image?, error?, receipt? }, lands(tool, input) → line }.
  * `sleep`/`now`: the clock (tests give their own); `settle`: how the screen is waited on after an action.
  */
-export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, settle = { firstMs: 150, gapMs: 150, maxMs: 1200, againMs: 300 }, freshMs = 1500, audit = () => {}, secret = null }) {
+export function createPhoneTools(options) {
+  return deviceTools(() => phoneView(options));
+}
+
+function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, settle = { firstMs: 150, gapMs: 150, maxMs: 1200, againMs: 300 }, audit = () => {}, secret = null }) {
+  let latest = null;
   let shown = null;  // the screen last given: its numbers are the ones a hand may use
-  let latest = null; // the last read, reused by an action within freshMs of it (the read its lands line was made from)
-  let size = null, appsCache = { at: 0, list: [] };
+  let appsCache = { at: 0, list: [] };
 
   async function apps(maxAge = 60_000) {
     if (appsCache.list.length && now() - appsCache.at < maxAge) return appsCache.list;
     try { appsCache = { at: now(), list: (await backend.apps()).filter((a) => a?.pkg).map((a) => ({ pkg: String(a.pkg), name: String(a.name || a.pkg) })) }; } catch (err) { audit({ kind: 'phone-apps-unread', error: String(err?.message ?? err).slice(0, 200) }); }
     return appsCache.list;
   }
-  /** The screen now (or the last read, when it is younger than maxAge). Never throws: an unread screen has no view. */
-  async function read(maxAge = 0) {
-    if (maxAge && latest && now() - latest.at <= maxAge) return latest;
-    size ??= (await Promise.resolve(backend.size?.()).catch(() => null)) ?? {}; // asked once; {} when it cannot be told
+  // A pre-execution check can be followed by a wait or a change on the device.
+  async function read() {
     let r;
     try { r = await backend.read(); } catch (err) { r = { items: null, app: null, error: String(err?.message ?? err) }; }
     return take(r);
@@ -138,7 +145,9 @@ export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => s
   async function take(r) {
     let app = r.app?.pkg ? { pkg: String(r.app.pkg), name: String(r.app.name ?? '') } : null;
     if (app && (!app.name || app.name === app.pkg)) app = { ...app, name: (await apps()).find((a) => a.pkg === app.pkg)?.name ?? app.pkg };
-    latest = { app, items: r.items ?? [], view: r.items ? layout(r.items, size) : null, at: now() };
+    // Agent readings include the current, rotated display bounds. Older backends only have wm size.
+    const size = r.size ?? latest?.size ?? (await Promise.resolve(backend.size?.()).catch(() => null)) ?? {};
+    latest = { app, size, window: r.window, busy: r.busy, scroll: r.scroll, items: r.items ?? [], view: r.items ? layout(r.items, { ...size, window: r.window }) : null };
     if (!r.items) audit({ kind: 'phone-screen-unread', error: r.error?.slice(0, 200) });
     return latest;
   }
@@ -147,16 +156,24 @@ export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => s
    * are short (most of an action's time was this); a screen that settles as the very one from before the action — it
    * may not have begun to change yet — is given againMs more, once, and read again.
    */
-  async function settled() {
+  async function settled({ opening } = {}) {
     const prior = sigOf(latest);
+    // Android can go quiet between windows. A link can choose its own destination.
+    const pending = (s) => opening && (!s.app || (opening.pkg && s.app.pkg !== opening.pkg));
     // A backend that can wait on the phone itself (the agent: until the screen has had no event for a moment) is
     // asked to, once; and once more when what it gives is the screen from before the action.
     if (backend.settle) {
-      size ??= (await Promise.resolve(backend.size?.()).catch(() => null)) ?? {};
       let r = await backend.settle().catch(() => null);
       if (r?.items) {
         let s = await take(r);
-        if (prior !== null && sigOf(s) === prior && settle.againMs > 0) { await sleep(settle.againMs); r = await backend.settle().catch(() => null); if (r?.items) s = await take(r); }
+        // Android may already be quiet while the opened window is still expanding.
+        const [left, top, right, bottom] = r.bounds ?? [];
+        const inset = opening && left > 0 && top > 0 && right < s.size.width && bottom < s.size.height;
+        if (!s.busy && !s.scroll && (pending(s) || inset || s.view.list.length && sigOf(s) === prior) && settle.againMs > 0) {
+          await sleep(settle.againMs);
+          r = await backend.settle().catch(() => null);
+          if (r?.items) s = await take(r);
+        }
         return s;
       }
     }
@@ -166,8 +183,8 @@ export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => s
     while (now() < end) {
       await sleep(settle.gapMs);
       const b = await read();
-      if (a.view && b.view && a.view.sig === b.view.sig && a.app?.pkg === b.app?.pkg) {
-        if (again || prior === null || sigOf(b) !== prior || !(settle.againMs > 0)) return b;
+      if (a.view && sigOf(a) === sigOf(b)) {
+        if (again || (!pending(b) && sigOf(b) !== prior) || !(settle.againMs > 0)) return b;
         again = true;
         await sleep(settle.againMs);
       }
@@ -177,53 +194,163 @@ export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => s
   }
 
   const appLine = (app) => (!app ? said('app.unknown') : app.name && app.name !== app.pkg ? said('app', { name: app.name, pkg: app.pkg }) : app.pkg);
-  const sigOf = (r) => (r?.view ? `${r.app?.pkg}\n${r.view.sig}` : null);
+  const geometry = (r) => `${r.size.width}x${r.size.height}/${r.size.rotation}`;
+  const sigOf = (r) => (r?.view ? `${r.app?.pkg}\n${r.window}\n${geometry(r)}\n${r.view.sig}` : null);
   /** A screen given to her hand: the first line, "nothing changed" when it is the one given last, the elements. */
-  function give(r, first, before = shown) {
-    const same = before && sigOf(r) !== null && before.sig === sigOf(r);
-    shown = r.view ? { all: r.view.all, sig: sigOf(r) } : shown;
-    return [first ? `${appLine(r.app)} ${first}` : appLine(r.app), ...(same ? [said('same')] : []), screenText(r.view)].join('\n');
+  function give(r, first, before = shown, image = false) {
+    if (r.view) shown = r;
+    const line = [appLine(r.app), first, r.busy && said('busy')].filter(Boolean).join(' ');
+    // Two empty trees tell us nothing about whether the pictures changed.
+    if (!r.view?.list.length) return `${line}\n${image && r.view ? said('visual') : screenText(r.view)}`;
+    const same = before && sigOf(before) === sigOf(r);
+    return [line, ...(same ? [said('same')] : []), screenText(r.view)].join('\n');
   }
-  const done = (r, first, before) => ({ text: give(r, first, before) });
+  // The same frame is used for recognition, comparison and delivery.
+  const frame = async (r) => r.frame ??= await backend.picture(r.size);
+  async function picture(out, r, optional) {
+    return withPicture(out, {
+      backend: { picture: () => frame(r) }, name: 'phone-screen', optional,
+      said: (key) => key === 'pictured' && r.size.rotation != null ? said('bounds', r.size) : said(key),
+    });
+  }
+  const done = async (r, first, before, image) => {
+    const implicit = image == null && r.view && !r.view.list.length;
+    const out = { text: give(r, first, before, image || implicit) };
+    if (!implicit && !image) return out;
+    const result = await picture(out, r, true);
+    if (result.image && before?.frame?.data.equals(result.image.data)) {
+      if (image) return { ...result, text: result.text + '\n' + said('frame.same') };
+      return { text: out.text + '\n' + said('frame.same') };
+    }
+    return result;
+  };
   const fail = (r, why, vars) => ({ error: true, text: give(r, said(why, vars), null) });
-  const failOn = (r, t) => fail(r, t.why, t.vars);
+  const failOn = async (r, t) => {
+    const out = fail(r, t.why, t.vars);
+    if (t.choices) shown = { ...r, choices: t.choices };
+    return t.why === 'rotated' || t.picture ? { ...await picture(out, r, true), error: true } : out;
+  };
 
   /** An element on the screen as she reads it, or a point. */
   // A point is "on" an element when it is on or beside it; inside something that spans a large part of the screen
   // (a page, a list) it is in that area, which is said as that and not as the thing at its far-off centre.
   const wide = (t) => t.under.w * t.under.h > 500 * 500 && Math.hypot(t.under.x - t.x, t.under.y - t.y) > 120;
-  const label = (t) => (t.item ? itemLine(t.item) : t.under ? said(wide(t) ? 'point.in' : 'point.on', { x: t.x, y: t.y, what: wide(t) ? `${kindOf(t.under)}「${head(t.under.words, 20)}」` : itemLine(t.under) }) : said('point', { x: t.x, y: t.y }));
+  const sameControl = (a, b) => b?.control && a.window === b.window && a.kind === b.kind &&
+    a.control.rid === b.control.rid && a.control.type === b.control.type &&
+    a.control.name === b.control.name && a.control.row === b.control.row;
+  const describe = (i) => i.control?.row ? `${i.control.row} · ${itemLine(i)}` : itemLine(i);
+  const label = (t) => (t.item ? describe(t.item) : t.under ? said(wide(t) ? 'point.in' : 'point.on', { x: t.x, y: t.y, what: wide(t) ? `${kindOf(t.under)}「${head(t.under.words, 20)}」` : itemLine(t.under) }) : said('point', { x: t.x, y: t.y }));
   /**
    * What `target` names in the read `r`: { x, y, item?, under? } or { why, vars } (a line of phone.said). A number is the element of
-   * that number on the screen last given, found again in `r` by its words, its kind and where it was; a text is the
-   * element whose words are it (else contain it), one only; [x, y] is that point.
+   * that number on the screen last given, found again in `r` by its words, its kind and where it was. Text must
+   * identify one element (digits require the whole label). [x, y] is that point.
    */
-  function resolve(target, r) {
+  function resolveNative(target, r) {
+    const switched = (shown?.app && r.app && shown.app.pkg !== r.app.pkg) || (shown?.window != null && shown.window !== r.window);
     if (Array.isArray(target)) {
-      const [x, y] = target.map(Number);
-      if (target.length !== 2 || !Number.isFinite(x) || !Number.isFinite(y)) return { why: 'bad.point' };
-      return { x: Math.round(x), y: Math.round(y), under: itemAt(r.view?.all ?? [], x, y) };
+      if (switched) return { why: 'switched' };
+      if (shown && geometry(shown) !== geometry(r)) return { why: 'rotated' };
+      if (target.length !== 2 || !target.every(Number.isFinite)) return { why: 'bad.point' };
+      const [x, y] = target.map(Math.round);
+      const { width, height } = r.size;
+      if (target[0] < 0 || target[1] < 0 || x >= width || y >= height) return { why: 'outside', vars: { width, height } };
+      return { x, y, under: itemAt(r.view?.all ?? [], x, y) };
     }
     if (!r.view) return { why: 'unread.target' };
     const all = r.view.all;
-    const text = typeof target === 'string' ? target.trim() : '';
-    const asNumber = typeof target === 'number' ? target : /^\d+$/.test(text) && !all.some((i) => squash(i.words) === text) ? Number(text) : null;
-    if (asNumber !== null) {
-      const was = shown?.all.find((i) => i.n === asNumber);
-      if (!was) return { why: shown ? 'no.number' : 'no.screen', vars: { n: asNumber } };
+    if (Number.isInteger(target)) {
+      const was = shown?.view.list[target - 1] ?? shown?.choices?.find((i) => i.n === target);
+      if (!was) return { why: shown ? 'no.number' : 'no.screen', vars: { n: target } };
+      if (switched) return { why: 'switched' };
       // A field is the same field whatever is typed in it now; anything else is its words.
-      const field = FIELD.test(String(was.type ?? ''));
+      const field = isField(was);
+      if (was.control) {
+        const isSame = (i) => sameControl(was, i) && (field || i.words === was.words);
+        const matches = all.filter(isSame);
+        if (matches.length !== 1 || shown.view.all.filter(isSame).length !== 1) return { why: 'uncertain', vars: { was: describe(was) } };
+        const item = matches[0];
+        return { x: item.x, y: item.y, item };
+      }
       const same = all.filter((i) => i.kind === was.kind && (field || i.words === was.words)).map((i) => ({ i, d: Math.hypot(i.x - was.x, i.y - was.y) })).sort((a, b) => a.d - b.d)[0];
       if (!same || same.d > (was.words && !field ? 300 : 80)) return { why: 'gone', vars: { was: itemLine(was) } };
       return { x: same.i.x, y: same.i.y, item: same.i };
     }
+    const text = typeof target === 'string' ? target.trim() : '';
     if (!text) return { why: 'no.target' };
     const want = squash(text);
     let hits = all.filter((i) => squash(i.words) === want);
-    if (!hits.length) hits = all.filter((i) => i.words && squash(i.words).includes(want));
+    // A digit string is a complete label, never a numbered reference or part of a different number.
+    if (!hits.length && !/^\p{Nd}+$/u.test(want)) {
+      hits = all.filter((i) => i.words && squash(i.words).includes(want));
+      if (!hits.length) hits = all.filter((i) => i.control?.row && squash(i.control.row + i.words) === want);
+    }
     if (hits.length === 1) return { x: hits[0].x, y: hits[0].y, item: hits[0] };
     if (!hits.length) return { why: 'not.found', vars: { text } };
-    return { why: 'many', vars: { text, count: hits.length, list: hits.slice(0, 8).map(itemLine).join('、') } };
+    const choices = hits.slice(0, 8);
+    return { why: 'many', choices, vars: { text, count: hits.length, list: choices.map(describe).join('、') } };
+  }
+
+  // Copy any address as printed. A bare string of digits is text, including when no label matches.
+  function address(value) {
+    if (typeof value !== 'string') return value;
+    const s = value.trim();
+    if (s.startsWith('「') && s.endsWith('」')) return s.slice(1, -1);
+    if (/^\[[1-9]\d*\]$/.test(s)) return Number(s.slice(1, -1));
+    if (/^\(.*\)$|^\[.*\]$/.test(s)) {
+      const xy = s.slice(1, -1).split(',');
+      if (xy.length === 2 && xy.every((v) => /^-?\d+(?:\.\d+)?$/.test(v.trim()))) return xy.map(Number);
+    }
+    return s;
+  }
+
+  const inside = (p, box) => box && p.x >= box.x && p.y >= box.y && p.x < box.x + box.w && p.y < box.y + box.h;
+  // A literal on a canvas is a request for that text, including any leading zeros.
+  // Keep one recognition per frame for the gate and the action. Never pick the first of several.
+  let scan;
+  async function resolve(value, r, checkPoint = false) {
+    const target = address(value);
+    // A label looking like an address may disappear between the check and the touch.
+    if (typeof value === 'string' && typeof target !== 'string' &&
+      [shown, r].some((screen) => screen?.view?.all.some((i) => squash(i.words) === squash(value)))) {
+      return { why: 'address.conflict', vars: { text: value } };
+    }
+    let t = resolveNative(target, r);
+    if (checkPoint && shown && (shown.app?.pkg !== r.app?.pkg || shown.window !== r.window)) return { why: 'switched' };
+    if (!t.why && checkPoint && Array.isArray(target) && (shown?.frame || shown?.crop) && !shown.view.list.length && r.view?.list.length) return { why: 'visual.changed', picture: true };
+    if (!r.view || r.view.list.length || t.why === 'switched' || t.why === 'rotated') return t;
+    const { width, height } = r.size;
+    if (typeof target === 'string' && squash(target) && backend.recognize && width && height) {
+      const { data } = await frame(r);
+      if (!scan?.data.equals(data)) {
+        scan = { data, lines: await backend.recognize(data) };
+        // Recognition takes time. Check the current pixels before executing a result.
+        if (checkPoint) r.frame = await backend.picture(r.size);
+      }
+      const hits = scan.lines.filter(([words]) => squash(words) === squash(target)).map(([words, l, top, w, h]) => ({
+        words, kind: table('phone.kinds').text, x: Math.round((l + w / 2) * width), y: Math.round((top + h / 2) * height),
+      }));
+      if (hits.length !== 1) return { why: hits.length ? 'visual.many' : 'visual.none', picture: true,
+        vars: { text: target, list: hits.slice(0, 8).map(itemLine).join('、') } };
+      const item = hits[0];
+      t = { x: item.x, y: item.y, item };
+    }
+    // A repeated button can be unchanged while the whole row it belongs to has moved.
+    // Include the row in the check. Positions on a swipe are deliberate physical positions.
+    if (!checkPoint || t.why || !backend.sameRegion) return t;
+    const changed = { why: 'visual.changed', picture: true };
+    const detail = inside(t, shown?.crop) && shown.crop;
+    const top = Math.min(t.y - height / 6, detail ? detail.y : t.y);
+    const bottom = Math.max(t.y + height / 6, detail ? detail.y + detail.h : t.y);
+    const band = [0, top / height, 1, (bottom - top) / height];
+    if (t.item && scan && !backend.sameRegion(scan.data, (await frame(r)).data, band)) return changed;
+    // A later crop may show a different object at the same position as an earlier overview.
+    if (detail && !detail.source) {
+      const { x, y, w, h, data } = detail;
+      return data.equals((await backend.zoom({ x, y, w, h }, r.size)).data) ? t : changed;
+    }
+    const basis = detail?.source ?? shown?.frame;
+    if (basis && !backend.sameRegion(basis.data, (await frame(r)).data, band)) return changed;
+    return t;
   }
 
   const ready = () => backend.ready?.() || '';
@@ -231,6 +358,7 @@ export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => s
   const has = (v) => v !== undefined && v !== null && v !== '';
   /** The point a swipe goes from and to, for content to come from `dir` (down: what is below — the finger moves up). */
   function stroke(dir, distance, from) {
+    const size = latest?.size;
     const W = size?.width || 1080, H = size?.height || 2400;
     const vertical = dir === 'up' || dir === 'down';
     const d = (DISTANCE[distance] ?? DISTANCE.half) * (vertical ? H : W);
@@ -241,74 +369,120 @@ export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => s
     if (vertical) return [clamp(x, 60, W - 60), clamp(y - (sign * d) / 2, H * 0.12, H * 0.88), clamp(x, 60, W - 60), clamp(y + (sign * d) / 2, H * 0.12, H * 0.88)];
     return [clamp(x - (sign * d) / 2, W * 0.08, W * 0.92), clamp(y, H * 0.12, H * 0.88), clamp(x + (sign * d) / 2, W * 0.08, W * 0.92), clamp(y, H * 0.12, H * 0.88)];
   }
-  const visible = (r, text) => Boolean(r.view?.all.some((i) => i.words && squash(i.words).includes(squash(text))));
+  const match = (r, text) => text && r?.view?.all.find((i) => i.words && squash(i.words).includes(squash(text)));
+  const sameWindow = (a, b) => a?.app?.pkg === b.app?.pkg && a?.window === b.window;
+  function scrollRange(r) {
+    const [first, last, total] = r.scroll ?? [];
+    return first >= 0 && last >= first && last < total ? { first: first + 1, last: last + 1, total } : null;
+  }
+  function found(r, line, item) {
+    // Don't make the hand search for a match beyond the display cap a second time.
+    if (!item) return line;
+    if (item.words.length > 40 && !item.password) line += '\n' + said('read.match', { text: item.words });
+    if (r.view.list.includes(item)) return line;
+    r.choices = [item];
+    return line + '\n' + itemLine(item);
+  }
 
   const tools = {
     async phone_look(a) {
       const r = await read();
-      const out = { text: give(r, '') };
-      if (has(a.zoom)) {
-        const t = resolve(a.zoom, r);
-        if (t.why) return failOn(r, t);
+      const t = has(a.zoom) ? await resolve(a.zoom, r) : null;
+      if (t?.why) return failOn(r, t);
+      const image = a.image ?? (r.view && !r.view.list.length);
+      const previous = shown;
+      const out = { text: give(r, '', shown, !!t || image) };
+      if (t) {
         const w = Math.max(360, (t.item?.w ?? 0) * 1.5), h = Math.max(360, (t.item?.h ?? 0) * 1.5);
-        const z = await backend.zoom({ x: t.x - w / 2, y: t.y - h / 2, w, h });
-        return { text: `${out.text}\n${said('zoomed', { what: label(t), scale: z.scale ?? '' })}`, image: { data: z.data, mediaType: z.mediaType, name: 'phone-zoom' } };
+        const area = { x: Math.max(0, t.x - w / 2), y: Math.max(0, t.y - h / 2), w, h };
+        const same = previous && sameWindow(previous, r) && geometry(previous) === geometry(r);
+        if (same && previous.frame) r.frame = previous.frame;
+        // On a canvas the label beside a button can change independently of the button.
+        // Cut the detail and its context from one exposure. Keep the overview for other points.
+        const canvas = r.view && !r.view.list.length && backend.sameRegion && (r.frame || r.window != null);
+        const source = canvas && await backend.picture(r.size);
+        let region = area;
+        const crop = same && previous.crop;
+        const prior = crop?.source && crop.y === area.y && crop.h === area.h ? crop.source : r.frame;
+        if (source && prior) {
+          const { width, height } = r.size;
+          const y = Math.max(0, Math.floor(area.y - height / 6));
+          const bottom = Math.min(height, Math.ceil(area.y + h + height / 6));
+          if (!backend.sameRegion(prior.data, source.data, [0, y / height, 1, (bottom - y) / height])) {
+            region = { x: 0, y, w: width, h: bottom - y };
+          }
+        }
+        const z = await backend.zoom(region, r.size.rotation == null ? null : r.size, source);
+        if (z.w) r.crop = source ? { ...area, source } : z;
+        const where = z.w ? said('crop', z) : said('zoomed', { what: label(t), scale: z.scale ?? '' });
+        return { text: `${out.text}\n${found(r, where, t.item?.n && t.item)}`, image: { data: z.data, mediaType: z.mediaType, name: 'phone-zoom' } };
       }
-      if (a.image) {
-        const p = await backend.picture();
-        return { text: `${out.text}\n${said('pictured')}`, image: { data: p.data, mediaType: p.mediaType, name: 'phone-screen' } };
-      }
-      return out;
+      return image ? picture(out, r, false) : out;
     },
     async phone_tap(a) {
-      const before = shown, r = await read(freshMs);
-      const t = resolve(a.target, r);
+      const before = shown, r = await read();
+      const t = await resolve(a.target, r, true);
       if (t.why) return failOn(r, t);
       const s = hold(a.hold);
       if (s) await backend.longPress(t.x, t.y, s * 1000);
       else if (a.twice) await backend.doubleTap(t.x, t.y);
       else await backend.tap(t.x, t.y);
-      return done(await settled(), said(s ? 'tapped.hold' : a.twice ? 'tapped.twice' : 'tapped', { what: label(t), s }), before);
+      const action = s ? 'tapped.hold' : a.twice ? 'tapped.twice' : r.view?.list.length ? 'tapped' : 'tapped.once';
+      const out = await done(await settled(), said(action, { what: label(t), s }), before, a.image);
+      // Keep the actual target, never the screen, a nearby label or a field's contents.
+      const what = t.item && !t.item.password && !isField(t.item) ? itemLine(t.item) : said('point', t);
+      return { ...out, receipt: said(action, { what, s }) };
     },
     async phone_type(a) {
       const before = shown;
-      const text = String(a.text ?? '');
       let into = null;
       if (has(a.into)) {
-        const r = await read(freshMs);
-        into = resolve(a.into, r);
-        if (into.why) return failOn(r, into);
-        await backend.tap(into.x, into.y);
-        await sleep(250);
-      }
-      // account: that app's password, typed by this tool and never shown — into a password box only.
-      if (has(a.account)) {
-        if (!secret) return fail(await read(), 'secret.none');
         const r = await read();
-        if (!r.view?.all.some((i) => i.focused && i.password)) return fail(r, 'secret.field');
-        const v = await backend.type(String(await secret(String(a.account))), { clear: true, submit: Boolean(a.enter) });
-        audit({ kind: 'account-typed', app: String(a.account).slice(0, 80) });
-        return done(await settled(), `${into ? said('typed.into', { what: label(into) }) : ''}${said('typed.secret')}${v.submitted ? said('typed.enter') : ''}`, before);
+        into = await resolve(a.into, r, true);
+        if (into.why) return failOn(r, into);
+        // Replacing the focused field needs no second touch. A point can deliberately place the caret.
+        if (a.append || !into.item?.control || !hasCursor(into.item)) {
+          await backend.tap(into.x, into.y);
+          await sleep(250);
+        }
       }
-      const v = await backend.type(text, { clear: !a.append, submit: Boolean(a.enter) });
-      const what = v.verified === false ? said('typed.not', { field: v.field ?? '' }) : v.verified === true ? said('typed', { text, field: v.field ?? '' }) : v.cleared ? said('typed.cleared') : said('typed.unread', { n: v.typed ?? 0 });
+      // Android writes to the focused field. It can change independently of the field we tapped.
+      const intended = into ? into.item ?? into.under : before?.view?.all.find(hasCursor);
+      const check = intended?.control && isField(intended);
+      const current = (check || has(a.account)) && await read();
+      if (check && !sameControl(intended, current.view?.all.find(hasCursor))) return fail(current, 'focus.changed');
+      // account: that app's password, typed by this tool and never shown — into a password box only.
+      const password = has(a.account);
+      if (password) {
+        if (!secret) return fail(await read(), 'secret.none');
+        if (!current.view?.all.some((i) => hasCursor(i) && i.password)) return fail(current, 'secret.field');
+      }
+      const text = String(a.text ?? '');
+      const v = await backend.type(password ? String(await secret(String(a.account))) : text, { clear: password || !a.append, submit: Boolean(a.enter) });
+      if (password) audit({ kind: 'account-typed', app: String(a.account).slice(0, 80) });
       const where = into ? said('typed.into', { what: label(into) }) : '';
-      const r = await settled(), line = `${where}${what}${v.submitted ? said('typed.enter') : ''}`;
-      return v.verified === false ? { error: true, text: give(r, line, null) } : done(r, line, before);
+      // An app can consume or reformat the text before readback. Only the key has a submission receipt.
+      const what = password ? said('typed.secret') : v.cleared ? said('typed.cleared')
+        : v.field != null ? said('typed', { field: v.field }) : '';
+      const enter = v.submitted ? said('typed.enter') : a.enter ? said('typed.noEnter') : '';
+      const result = password || v.verified ? what + enter
+        : [what, said('typed.unconfirmed', { enter })].filter(Boolean).join('，');
+      const out = await done(await settled(), where + result, before);
+      return v.submitted ? { ...out, receipt: said('key.enter') } : out;
     },
     async phone_swipe(a) {
       const before = shown;
-      let r = await read(freshMs);
-      const from = has(a.on) ? resolve(a.on, r) : null;
+      let r = await read();
+      const from = has(a.on) ? await resolve(a.on, r) : null;
       if (from?.why) return failOn(r, from);
       if (has(a.to)) {
         if (!from) return fail(r, 'drag.from');
-        const to = resolve(a.to, r);
+        const to = await resolve(a.to, r);
         if (to.why) return failOn(r, to);
         // A plain drag is the backend's own. With a hold before moving, points on the way, a time for the move or a
         // stay before lifting, it is one touch that stays down from the press to the release (backend.gesture).
         const via = [];
-        for (const v of [].concat(a.via ?? [])) { const p = resolve(v, r); if (p.why) return failOn(r, p); via.push(p); }
+        for (const v of [].concat(a.via ?? [])) { const p = await resolve(v, r); if (p.why) return failOn(r, p); via.push(p); }
         const sec = (v, max) => Math.min(Math.max(Number(v) || 0, 0), max);
         const hold = sec(a.hold === true ? 1 : a.hold, HOLD_MAX_S), move = sec(a.seconds, MOVE_MAX_S), stay = sec(a.stay, HOLD_MAX_S);
         if (!via.length && !hold && !move && !stay) {
@@ -329,56 +503,109 @@ export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => s
       const where = said(`dir.${dir}`);
       if (!has(a.until)) {
         await backend.swipe(...stroke(dir, a.distance, from));
-        return done(await settled(), said('swiped', { where }), before);
+        const next = await settled();
+        let line = said('swiped', { where });
+        if (sameWindow(r, next) && !next.busy && next.view?.list.length) {
+          const range = scrollRange(next);
+          if (range) line += ' ' + said('until.range', range);
+          else if (!next.scroll && sigOf(next) === sigOf(r)) line = said('swipe.still', { where });
+        }
+        return done(next, line, before);
       }
       const until = String(a.until);
       let n = 0;
-      while (!visible(r, until) && n < UNTIL_MAX) {
+      while (!match(r, until) && n < UNTIL_MAX) {
         await backend.swipe(...stroke(dir, a.distance, from));
         n++;
         const next = await settled();
-        const stuck = sigOf(next) !== null && sigOf(next) === sigOf(r);
+        if (!sameWindow(r, next)) return fail(next, 'until.moved', { where, n });
+        const same = sigOf(next) === sigOf(r);
         r = next;
-        if (stuck) return fail(r, 'until.end', { where, n, text: until });
+        if (match(r, until)) break;
+        const range = scrollRange(r);
+        if (range && (dir === 'down' && range.last === range.total || dir === 'up' && range.first === 1)) {
+          return fail(r, 'until.range', range);
+        }
+        const [, , , dx, dy] = r.scroll ?? [];
+        if (r.busy || !r.view?.list.length) return fail(r, 'until.unknown', { where, n, text: until });
+        if (same && !(dir === 'down' || dir === 'up' ? dy : dx)) return fail(r, 'until.end', { where, n, text: until });
       }
-      if (visible(r, until)) return done(r, said('until.found', { where, n, text: until }), before);
+      const item = match(r, until);
+      if (item) return done(r, found(r, said('until.found', { where, n, text: until }), item), before);
       return fail(r, 'until.not', { where, n, text: until });
     },
     async phone_key(a) {
       const before = shown, key = String(a.key ?? '');
-      if (!KEYS[key]) return fail(await read(freshMs), 'bad.key');
+      if (!KEYS[key]) return fail(await read(), 'bad.key');
       await backend.key(KEYS[key]);
-      return done(await settled(), said(`key.${key}`), before);
+      const line = said(`key.${key}`), out = await done(await settled(), line, before);
+      return key === 'enter' ? { ...out, receipt: line } : out;
     },
     async phone_open(a) {
       const before = shown;
       if (has(a.link)) {
+        if (!latest) await read();
         await backend.openLink(String(a.link));
-        return done(await settled(), said('opened.link', { link: String(a.link) }), before);
+        return done(await settled({ opening: {} }), said('opened.link', { link: String(a.link) }), before, a.image);
       }
-      if (!has(a.app)) return fail(await read(freshMs), 'open.what');
+      if (!has(a.app)) return fail(await read(), 'open.what');
       const list = await apps(0);
+      if (!list.length) return fail(await read(), 'open.unread');
       const f = findApp(list, a.app);
       if (!f.app) {
         const names = (f.many ?? list).slice(0, 80).map((x) => (x.name !== x.pkg ? `${x.name}（${x.pkg}）` : x.pkg)).join('、');
-        return fail(await read(freshMs), f.many ? 'open.many' : 'open.none', { app: String(a.app), list: names });
+        return fail(await read(), f.many ? 'open.many' : 'open.none', { app: String(a.app), list: names });
       }
       if (a.fresh) await backend.stop(f.app.pkg);
       await backend.launch(f.app.pkg);
-      return done(await settled(), said(a.fresh ? 'opened.fresh' : 'opened', { app: appLine(f.app) }), before);
+      return done(await settled({ opening: f.app }), said(a.fresh ? 'requested.fresh' : 'requested', { app: appLine(f.app) }), before, a.image);
     },
     async phone_wait(a) {
       const before = shown;
       const want = has(a.appear) ? String(a.appear) : '', gone = has(a.gone) ? String(a.gone) : '';
       const limit = Math.min(WAIT_MAX_S, Math.max(1, Number(a.seconds) > 0 ? Number(a.seconds) : want || gone ? 15 : 3));
       const start = now();
-      if (!want && !gone) { await sleep(limit * 1000); return done(await read(), said('waited', { s: limit }), before); }
-      const met = (r) => (want ? visible(r, want) : true) && (gone ? r.view && !visible(r, gone) : true);
-      let r = await read();
-      while (!met(r) && now() - start < limit * 1000) { await sleep(1000); r = await read(); }
-      const s = Math.round((now() - start) / 1000);
+      if (!want && !gone) { await sleep(limit * 1000); return done(await read(), said('waited', { s: limit }), before, a.image); }
       const what = want && gone ? said('wait.both', { appear: want, gone }) : want ? said('wait.appear', { text: want }) : said('wait.gone', { text: gone });
-      return met(r) ? done(r, said('wait.met', { what, s }), before) : fail(r, 'wait.timeout', { what, s: limit });
+      let seen = match(before, gone) && before, previous, box, lines, r;
+      const word = (text) => text && lines?.find(([w]) => squash(w).includes(squash(text)));
+      // Use the same pixels at the same resolution. A missed word in a smaller image isn't a disappearance.
+      // A brief label may already have gone by the time the next request reaches the phone.
+      if (gone && !seen && before?.frame && !before.view.list.length && backend.recognize) {
+        previous = before.frame.data;
+        lines = await backend.recognize(previous);
+        const prior = word(gone);
+        if (prior) { seen = before; box = prior.slice(1); }
+      }
+      for (;;) {
+        r = await read();
+        // Once a picture supplied evidence, keep checking it even if an unrelated native label appears.
+        const visual = r.view && (!r.view.list.length || previous != null);
+        if (visual && backend.recognize) {
+          const pixels = (await frame(r)).data;
+          if (!previous || !(backend.sameRegion?.(previous, pixels, box) ?? previous.equals(pixels))) {
+            lines = await backend.recognize(pixels);
+            previous = pixels;
+            // As long as the known word itself hasn't changed it cannot have disappeared.
+            box = word(gone)?.slice(1);
+          }
+        }
+        const find = (text) => match(r, text) || (visual && word(text)?.[0]);
+        const here = find(want), still = find(gone);
+        if (still) seen = r;
+        const readable = r.view && (!visual || lines?.length);
+        if ((!want || here) && (!gone || (seen && sameWindow(seen, r) && readable && !still))) {
+          const line = said('wait.met', { what, s: Math.round((now() - start) / 1000) });
+          return done(r, typeof here === 'string' ? line + '\n' + said('read.match', { text: here }) : found(r, line, here), before, a.image);
+        }
+        const left = limit * 1000 - (now() - start);
+        if (left <= 0 || (visual && !backend.recognize) || (seen && !sameWindow(seen, r))) break;
+        await sleep(Math.min(left, box ? 25 : backend.settle ? 140 : 1000));
+      }
+      if (!r.view?.list.length || (gone && !seen)) {
+        return { ...await done(r, said('wait.unknown', { what }), before, a.image), error: true };
+      }
+      return fail(r, 'wait.timeout', { what, s: limit });
     },
   };
 
@@ -398,14 +625,14 @@ export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => s
       return f.app ? said(a.fresh ? 'opened.fresh' : 'opened', { app: appLine(f.app) }) : said('lands.app.none', { app: String(a.app ?? '') });
     }
     const r = await read();
-    const at = (target) => { const t = resolve(target, r); return t.why ? said('lands.unresolved', { target: JSON.stringify(target), why: said(`lands.why.${t.why}`, t.vars) }) : label(t); };
+    const at = async (target) => { const t = await resolve(target, r, tool !== 'phone_swipe'); return t.why ? said('lands.unresolved', { target: JSON.stringify(target), why: said(`lands.why.${t.why}`, t.vars) }) : label(t); };
     const app = appLine(r.app);
     let what = null;
-    if (tool === 'phone_tap') { const s = hold(a.hold); what = said(s ? 'lands.hold' : a.twice ? 'lands.twice' : 'lands.tap', { what: at(a.target), s }); }
+    if (tool === 'phone_tap') { const s = hold(a.hold); what = said(s ? 'lands.hold' : a.twice ? 'lands.twice' : 'lands.tap', { what: await at(a.target), s }); }
     else if (tool === 'phone_type') {
-      const focused = r.view?.all.find((i) => i.focused);
-      what = said('lands.type', { field: has(a.into) ? at(a.into) : focused ? itemLine(focused) : said('lands.focused'), enter: a.enter ? said('typed.enter') : '' });
-    } else if (tool === 'phone_swipe') what = has(a.to) ? said('lands.drag', { from: has(a.on) ? at(a.on) : '?', to: at(a.to) }) : said('lands.swipe', { where: said(`dir.${a.direction}`) });
+      const focused = r.view?.all.find(hasCursor);
+      what = said('lands.type', { field: has(a.into) ? await at(a.into) : focused ? itemLine(focused) : said('lands.focused'), enter: a.enter ? said('lands.enter') : '' });
+    } else if (tool === 'phone_swipe') what = has(a.to) ? said('lands.drag', { from: has(a.on) ? await at(a.on) : '?', to: await at(a.to) }) : said('lands.swipe', { where: said(`dir.${a.direction}`) });
     else if (tool === 'phone_key') what = said(`lands.key.${a.key}`);
     return what === null ? null : said('lands.in', { app, what });
   }
@@ -418,7 +645,9 @@ export function createPhoneTools({ backend, sleep = (ms) => new Promise((r) => s
       const a = input && typeof input === 'object' ? input : {};
       try { return await tools[tool](a); } catch (err) {
         audit({ kind: 'phone-tool-error', tool, error: String(err?.message ?? err).slice(0, 300) });
-        return fail(await read(), 'broke', { why: String(err?.message ?? err).split('\n')[0].slice(0, 200) });
+        const r = await read(), why = String(err?.message ?? err).split('\n')[0].slice(0, 200);
+        if (err?.unknown) return { ...await done(r, why, shown, a.image), error: true, receipt: why };
+        return fail(r, 'broke', { why });
       }
     },
     lands,
@@ -431,11 +660,11 @@ export function toolDefs() {
   const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
   return [
     ['phone_look', 'phone.look-tool', obj({ image: { type: 'boolean' }, zoom: target })],
-    ['phone_tap', 'phone.tap-tool', obj({ target, hold: { anyOf: [{ type: 'number' }, { type: 'boolean' }] }, twice: { type: 'boolean' } }, ['target'])],
+    ['phone_tap', 'phone.tap-tool', obj({ target, hold: { anyOf: [{ type: 'number' }, { type: 'boolean' }] }, twice: { type: 'boolean' }, image: { type: 'boolean' } }, ['target'])],
     ['phone_type', 'phone.type-tool', obj({ text: { type: 'string' }, account: { type: 'string' }, into: target, append: { type: 'boolean' }, enter: { type: 'boolean' } })],
     ['phone_swipe', 'phone.swipe-tool', obj({ direction: { type: 'string', enum: DIRECTIONS }, distance: { type: 'string', enum: Object.keys(DISTANCE) }, on: target, until: { type: 'string' }, to: target, via: { type: 'array', items: target }, hold: { type: ['number', 'boolean'] }, seconds: { type: 'number' }, stay: { type: 'number' } })],
     ['phone_key', 'phone.key-tool', obj({ key: { type: 'string', enum: Object.keys(KEYS) } }, ['key'])],
-    ['phone_open', 'phone.open-tool', obj({ app: { type: 'string' }, link: { type: 'string' }, fresh: { type: 'boolean' } })],
-    ['phone_wait', 'phone.wait-tool', obj({ appear: { type: 'string' }, gone: { type: 'string' }, seconds: { type: 'number', minimum: 1, maximum: WAIT_MAX_S } })],
+    ['phone_open', 'phone.open-tool', obj({ app: { type: 'string' }, link: { type: 'string' }, fresh: { type: 'boolean' }, image: { type: 'boolean' } })],
+    ['phone_wait', 'phone.wait-tool', obj({ appear: { type: 'string' }, gone: { type: 'string' }, seconds: { type: 'number', minimum: 1, maximum: WAIT_MAX_S }, image: { type: 'boolean' } })],
   ].map(([name, id, parameters]) => ({ name, parameters, description: prompt(id, { lines: LINES_MAX, until: UNTIL_MAX, max: WAIT_MAX_S, hold: HOLD_MAX_S, move: MOVE_MAX_S }) }));
 }

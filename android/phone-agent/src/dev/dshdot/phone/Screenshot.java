@@ -37,11 +37,12 @@ public final class Screenshot {
     private static final int MAX_CACHED_MIRRORS = 4;
 
     private final UiAutomation ua;
-    private final Point sourceSize;     // (0,0) if lookup failed
+    private final Point sourceSize = new Point();
+    private int sourceRotation;
     private final DisplayManager displayManager;   // null if framework init failed
     private final boolean mirrorAvailable;
 
-    // Insertion-ordered cache keyed by long-edge resolution.
+    // Long edges share a cache only while the main display has the same geometry.
     // First call for a size pays ~50 ms; subsequent calls are warm.
     private final java.util.LinkedHashMap<Integer, Mirror> mirrors =
             new java.util.LinkedHashMap<Integer, Mirror>(8, 0.75f, true) {
@@ -55,14 +56,11 @@ public final class Screenshot {
                 }
             };
 
-    /** Package-private: H264Streamer reuses these to build its own
-     *  MediaCodec-backed VirtualDisplay without re-running framework init. */
     DisplayManager displayManager() { return displayManager; }
-    Point sourceSize() { return sourceSize; }
 
     public Screenshot(UiAutomation ua) {
         this.ua = ua;
-        this.sourceSize = lookupSourceSize();
+
         DisplayManager dm = null;
         try {
             dm = initDisplayManager();
@@ -74,8 +72,7 @@ public final class Screenshot {
         boolean ok = false;
         if (dm != null) {
             try {
-                Mirror m = Mirror.create(dm, sourceSize, 768);
-                mirrors.put(768, m);
+                Mirror m = mainMirror(768);
                 ok = true;
                 System.out.println("screenshot: mirror " + m.outW + "x" + m.outH
                         + " of display " + sourceSize.x + "x" + sourceSize.y);
@@ -165,7 +162,7 @@ public final class Screenshot {
         byte[] result;
         if (mirrorAvailable) {
             try {
-                result = mirrorCapture(longEdge, quality, args.format);
+                result = mainMirror(longEdge).encodeLatest(args.format, quality);
             } catch (Throwable t) {
                 System.err.println("screenshot: mirror.capture failed, falling back: " + t);
                 result = fallbackCapture(longEdge, quality, args.format);
@@ -229,16 +226,43 @@ public final class Screenshot {
         return false;
     }
 
-    private byte[] mirrorCapture(int longEdge, int quality, String format) throws Exception {
-        Mirror m;
+    // Check on demand. A rotation can keep the long edge (or both dimensions) unchanged.
+    private Mirror mainMirror(int requested) throws Exception {
         synchronized (mirrors) {
-            m = mirrors.get(longEdge);
-            if (m == null) {
-                m = Mirror.create(displayManager, sourceSize, longEdge);
-                mirrors.put(longEdge, m);
+            Display display = displayManager.getDisplay(Display.DEFAULT_DISPLAY);
+            Point size = new Point();
+            display.getRealSize(size);
+            int rotation = display.getRotation();
+            if (!sourceSize.equals(size) || sourceRotation != rotation) {
+                for (Mirror old : mirrors.values()) old.close();
+                mirrors.clear();
+                sourceSize.set(size.x, size.y);
+                sourceRotation = rotation;
             }
+            int edge = Math.min(requested, Math.max(size.x, size.y));
+            Mirror m = mirrors.get(edge);
+            if (m == null) {
+                m = Mirror.create(displayManager, size, edge);
+                mirrors.put(edge, m);
+            }
+            return m;
         }
-        return m.encodeLatest(format, quality);
+    }
+
+    /** A fresh crop in screen pixels. The preview mirror has already lost fine detail. */
+    byte[] crop(int x, int y, int w, int h, int outW, int outH) {
+        Bitmap full = ua.takeScreenshot();
+        if (full == null) throw new IllegalStateException("screenshot-null");
+        Bitmap part = null, scaled = null;
+        try {
+            part = Bitmap.createBitmap(full, x, y, w, h);
+            scaled = Bitmap.createScaledBitmap(part, outW, outH, true);
+            return encode(scaled, "png", 100);
+        } finally {
+            if (scaled != null && scaled != part) scaled.recycle();
+            if (part != null && part != full) part.recycle();
+            full.recycle();
+        }
     }
 
     private byte[] fallbackCapture(int longEdge, int quality, String format) {
@@ -288,34 +312,14 @@ public final class Screenshot {
         return Bitmap.CompressFormat.JPEG;
     }
 
-    private int resolveLongEdge(CaptureArgs args) {
-        if (args.max) return Math.max(sourceSize.x, sourceSize.y);
-        int v = args.longEdge > 0 ? args.longEdge : 768;
-        if (sourceSize.x > 0) {
-            int srcLong = Math.max(sourceSize.x, sourceSize.y);
-            if (v > srcLong) v = srcLong;
-        }
-        return v;
+    private static int resolveLongEdge(CaptureArgs args) {
+        return args.max ? Integer.MAX_VALUE : args.longEdge > 0 ? args.longEdge : 768;
     }
 
     private static int clampQuality(int q) {
         if (q <= 0) return JPEG_DEFAULT_Q;
         if (q > 100) return 100;
         return q;
-    }
-
-    private static Point lookupSourceSize() {
-        try {
-            Class<?> dmg = Class.forName("android.hardware.display.DisplayManagerGlobal");
-            Object inst = dmg.getMethod("getInstance").invoke(null);
-            Display d = (Display) dmg.getMethod("getRealDisplay", int.class)
-                    .invoke(inst, Display.DEFAULT_DISPLAY);
-            Point p = new Point();
-            d.getRealSize(p);
-            return p;
-        } catch (Throwable t) {
-            return new Point(0, 0);
-        }
     }
 
     // ---- value object ----
@@ -347,15 +351,7 @@ public final class Screenshot {
      */
     public Mirror mirrorFor(CaptureArgs args) throws Exception {
         if (!mirrorAvailable) throw new IllegalStateException("mirror unavailable");
-        int longEdge = resolveLongEdge(args);
-        synchronized (mirrors) {
-            Mirror m = mirrors.get(longEdge);
-            if (m == null) {
-                m = Mirror.create(displayManager, sourceSize, longEdge);
-                mirrors.put(longEdge, m);
-            }
-            return m;
-        }
+        return mainMirror(resolveLongEdge(args));
     }
 
     // ---- mirror pipeline ----
@@ -389,6 +385,7 @@ public final class Screenshot {
         // GPU work.
         private Bitmap cached;        // most recent stable frame at stride width
         private int cachedRowPix;
+        private byte[] png;           // lossless copy of cached, invalidated on the same swap
         private Bitmap scratch;       // owned by listener thread; swapped in & out
         private int scratchRowPix;
 
@@ -404,13 +401,6 @@ public final class Screenshot {
         static Mirror create(DisplayManager dm, Point sourceSize, int targetLongEdge)
                 throws Exception {
             int srcW = sourceSize.x, srcH = sourceSize.y;
-            if (srcW <= 0 || srcH <= 0) {
-                Display d = dm.getDisplay(Display.DEFAULT_DISPLAY);
-                Point p = new Point();
-                d.getRealSize(p);
-                srcW = p.x; srcH = p.y;
-            }
-
             int longEdge = Math.max(srcW, srcH);
             float scale = (float) targetLongEdge / longEdge;
             if (scale > 1f) scale = 1f;
@@ -497,6 +487,7 @@ public final class Screenshot {
         byte[] encodeLatest(String format, int quality) {
             synchronized (lock) {
                 if (cached == null) throw new IllegalStateException("no frame yet");
+                if (png != null && isPng(format)) return png;
                 Bitmap toEncode;
                 boolean recycle = false;
                 if (cachedRowPix == outW) {
@@ -509,14 +500,17 @@ public final class Screenshot {
                     ByteArrayOutputStream baos = new ByteArrayOutputStream(64 * 1024);
                     Bitmap.CompressFormat cf = compressFormat(format);
                     toEncode.compress(cf, cf == Bitmap.CompressFormat.PNG ? 100 : quality, baos);
-                    return baos.toByteArray();
+                    byte[] encoded = baos.toByteArray();
+                    if (cf == Bitmap.CompressFormat.PNG) png = encoded;
+                    return encoded;
                 } finally {
                     if (recycle) toEncode.recycle();
                 }
             }
         }
 
-        private void absorb(Image img) {
+        // First pull, listener and rotation teardown share the scratch bitmap.
+        private synchronized void absorb(Image img) {
             Image.Plane p = img.getPlanes()[0];
             int stride = p.getRowStride();
             int pixelStride = p.getPixelStride();
@@ -537,6 +531,7 @@ public final class Screenshot {
                 Bitmap oldCached = cached;
                 int oldRowPix = cachedRowPix;
                 cached = scratch;
+                png = null;
                 cachedRowPix = scratchRowPix;
                 scratch = oldCached;       // reuse previous cached as next scratch
                 scratchRowPix = oldRowPix;
@@ -551,12 +546,13 @@ public final class Screenshot {
             }
         }
 
-        void close() {
+        synchronized void close() {
             try { reader.setOnImageAvailableListener(null, null); } catch (Throwable ignored) {}
             try { vd.release(); } catch (Throwable ignored) {}
             try { reader.close(); } catch (Throwable ignored) {}
             try { listenerThread.quitSafely(); } catch (Throwable ignored) {}
             synchronized (lock) {
+                png = null;
                 if (cached != null) { cached.recycle(); cached = null; }
                 if (scratch != null) { scratch.recycle(); scratch = null; }
             }

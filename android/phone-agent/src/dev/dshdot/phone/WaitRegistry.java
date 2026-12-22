@@ -1,5 +1,6 @@
 package dev.dshdot.phone;
 
+import android.os.SystemClock;
 import android.util.SparseLongArray;
 import android.view.accessibility.AccessibilityEvent;
 
@@ -13,26 +14,44 @@ final class WaitRegistry {
     private final Object lock = new Object();
     private final SparseLongArray last = new SparseLongArray();
 
+    // Input is on display 0 only. Save facts from this gesture, not the events or their source nodes.
+    private String scroll = "";
+
     void onEvent(AccessibilityEvent ev) {
         int d;
         try { d = ev.getDisplayId(); } catch (Throwable t) { d = 0; }
-        touch(d < 0 ? 0 : d);
+        synchronized (lock) {
+            if (d <= 0 && ev.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+                scroll = "\"scroll\":[" + ev.getWindowId() + "," + ev.getFromIndex() + "," + ev.getToIndex()
+                        + "," + ev.getItemCount() + "," + ev.getScrollDeltaX() + "," + ev.getScrollDeltaY() + "],";
+            }
+            mark(d < 0 ? 0 : d);
+        }
+    }
+
+    String scroll(int display) {
+        synchronized (lock) { return display == 0 ? scroll : ""; }
+    }
+
+    private void mark(int display) {
+        last.put(display, SystemClock.uptimeMillis());
+        lock.notifyAll();
     }
 
     /** An action was just taken on {@code display}: quiet is measured from now, not from an older event. */
     void touch(int display) {
         synchronized (lock) {
-            last.put(display, System.currentTimeMillis());
-            lock.notifyAll();
+            if (display == 0) scroll = "";
+            mark(display);
         }
     }
 
     /** @return ms since {@code display} went quiet, or -1 when {@code timeoutMs} passed first. */
     long awaitIdle(int display, long idleMs, long timeoutMs) {
-        long deadline = System.currentTimeMillis() + timeoutMs;
+        long deadline = SystemClock.uptimeMillis() + timeoutMs;
         synchronized (lock) {
             while (true) {
-                long now = System.currentTimeMillis();
+                long now = SystemClock.uptimeMillis();
                 long since = now - last.get(display, 0L);
                 if (since >= idleMs) return since;
                 if (now >= deadline) return -1;

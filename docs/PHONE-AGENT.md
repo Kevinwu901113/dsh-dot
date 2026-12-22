@@ -46,7 +46,7 @@
 | 命令 | 做什么 | 回答 |
 |---|---|---|
 | `ping` | | `pong <版本> <源码指纹>` |
-| `dump` | 读这块屏上**所有窗口**的界面树（含输入法、弹窗），用安卓 11 起的「所有屏的窗口」接口 | JSON：`{display, windows:[{pkg, focused, root}]}`，节点字段同 Handsets（`cls pkg rid text desc hint bounds flags children`） |
+| `dump` | 读这块屏上**所有窗口**的界面树（含输入法、弹窗），用安卓 11 起的「所有屏的窗口」接口 | JSON：`{display, size:{width,height,rotation}, windows:[{id, type, pkg, focused, root}]}`，节点字段同 Handsets（`cls pkg rid text desc hint bounds flags children`） |
 | `top` | 这块屏最上面的应用 | `{pkg, activity, task}` |
 | `apps` | 桌面上能打开的应用 | `[{pkg, label}]` |
 | `tap x y` / `doubletap x y` / `longpress x y ms` | | `ok` |
@@ -57,13 +57,18 @@
 | `submit` | 按输入法的「完成／搜索」 | `ok` |
 | `start pkg=…` / `start url=…` | 打开应用、打开链接，可指定在哪块屏 | `ok` |
 | `stop pkg=…` | 结束应用 | `ok` |
-| `screenshot max=… q=…` | | JPEG |
-| `settle idle_ms ms timeout_ms ms` | 等**这块屏**连续 `idle_ms` 没有界面事件，再读一次 | 同 `dump`，加 `waited` |
+| `screenshot display=0 size=… q=…` | 按长边缩放主屏。尺寸或旋转方向变化后重建镜像 | 默认 JPEG。指定 `format=png` 返回 PNG，复用同一帧的编码 |
+| `screenshot display=0 x=… y=… w=… h=… outW=… outH=…` | 从新取的主屏原图按像素裁剪，再缩放到指定宽高 | PNG |
+| `settle idle_ms=… timeout_ms=…` | 等当前屏安静后读一次 | 同 `dump`，加 `waited` 和可选的 `scroll` |
 | `displays` | 现有的屏 | `[{id, w, h, owned}]` |
 | `display_create name w h dpi` | 建一块副屏，代理持有它，代理退出它就消失，上面的应用回主屏 | `{id}` |
 | `stream fps q` | 专用连接：这块屏的 JPEG 帧，变化时推 | 连续的帧 |
 | `watch quiet_ms` | 专用连接：这块屏的内容变了、并安静了 `quiet_ms`，推一次「和上次相比多出来的文字行」 | 连续的 JSON：`{display, ts, added:[…]}` |
 | `quit` | | `bye` |
+
+Android 14 及以上读取窗口前刷新无障碍缓存，主屏操作、主动读屏和副屏收到事件后的读取共用这个入口。旧版 Android 仍用系统返回的内容。刷新只影响读取结果，应用没有发出事件时不会额外触发监听。
+
+点按的安静时间从抬手后算。宿主请求安静 140 毫秒，最多等 1500 毫秒。返回的 `waited` 是已安静的毫秒数，`-1` 表示没等到安静。翻动前清除上次滚动范围。若主屏报告了滚动，`scroll` 给出窗口号、首末索引、总数和两个轴的位移。宿主只采用当前应用窗口的范围。
 
 两处和 Handsets 不同，都是为副屏：
 
@@ -72,7 +77,7 @@
 
 ## 6. 宿主这边改什么
 
-手机后端（`src/phone/phone.js` 的 `backend`）逐项换成代理的命令，工具层（`tools.js`）不动，只多认一个可选的 `backend.settle`：有它就由代理在手机上等静再读，一次往返，不再在宿主这边读两三次比较。
+手机后端（`src/phone/phone.js` 的 `backend`）通过代理操作。七个工具在 `tools.js` 中处理观察结果。代理支持 `settle` 时，一次往返就能等静并读屏。
 
 | 后端方法 | 现在 | 换成 |
 |---|---|---|
@@ -85,7 +90,8 @@
 | `launch` `stop` `openLink` | mobilecli `apps …` / `url` | `start` / `stop` |
 | `type` | ADB 键盘逐 3 字广播、每段等 110 毫秒 | `text`；输入框不接受（网页、游戏里自画的输入框）时退回 ADB 键盘 |
 | 密码代填 | ADB 键盘 | `text`，密码只在宿主到代理的这一段出现，不进模型、不进审计，代理回答只给长度 |
-| `picture` | mobilecli `screenshot` | `screenshot` |
+| `picture` | mobilecli `screenshot` | `screenshot`，有原屏尺寸和旋转信息时用原尺寸 PNG，旧代理保留 1280 像素 JPEG 预览 |
+| `zoom` | 宿主裁图 | 优先在手机上裁图，取不到时按相同区域裁切 adb 的原图。原屏尺寸变了就让她重新定位 |
 | 实时画面 | mobilecli `screencapture --format mjpeg` | `stream`；拿不到退回 adb 截图（现有的退路） |
 
 **拿掉**：`@mobilenext/mobile-mcp` 依赖（连带 mobilecli 的 FSL 许可二进制）；读屏「mobilecli 失败退回 `uiautomator dump`」那条路（代理在线时它必然失败）。
@@ -94,18 +100,20 @@
 
 ## 7. 代理不在时
 
+当系统无法确认某个输入事件、写入后无法重新核对焦点或写入过程抛错，代理回 `ERR:input-unconfirmed`。宿主按操作可能已发生处理，和发送后断线一样，只补看当前界面，不经 adb 重做。直接写入后，若读回的普通文本与原文不同，则把差异交还，不补回车。输入框明确拒绝直接写入时仍可用输入法。节点标记 `F` 表示焦点，`E` 表示可编辑，`h` 表示正在显示提示。核对文本时保留原始空白，忽略提示文字。
+
 代理起不来或正在重起时，工具退回 adb：读屏 `uiautomator dump`（此时 UiAutomation 空着，能用），点按 `input`，截图 `screencap`，打字 ADB 键盘。比现在慢，但她不至于用不了手机。
 
 ## 8. 副屏常驻（同在 1.1.0）
 
 - 设置 `phone.resident`：要常驻副屏的应用包名列表，默认空。空就不建副屏，行为和 1.0 一样。
 - 手机就绪后，代理为常驻应用建一块副屏（720×1600），把它们开在上面，按显示器开一个 `watch`。任务在哪块屏、挪屏（`dumpsys activity`、`am start --display`、`am display move-stack`）由宿主走 adb 做，不经代理：这几样用不着 UiAutomation，代理不在时也做得了。
-- 手这一轮结束时（现在「回主屏」的那个点），把在主屏上的常驻应用挪回副屏，主屏回桌面。
+- 手明确用完手机，常驻应用挪回副屏，主屏回桌面。明确交给用户时，保留主屏当前的前台任务，其他常驻应用照常挪回。去向未确认时不按键、不固定前台任务，常驻应用照常在闲置后归位。
 - `watch` 推来的增量，按应用合成一条（`phone.residentMergeMs`，默认 10 秒），交给和手机通知同一批监听者、同一套静音策略，所以进她对话的是同一种信封。标题为「副屏文字变化」。同一批里按到达顺序保留各行。文字可能来自别人、她自己或界面刷新，无法据此确认发送者。宿主不再按近期输入片段删行，代价是她自己的输入也可能触发提醒。
 - 实现在 `src/phone/resident.js`：每 15 秒查一次（副屏和 `watch` 还在不在、App 在不在副屏上）；代理重启后副屏没了就重建。她用 `phone_open` 打开常驻 App 时把它挪到主屏，而不是在副屏上再开一次。
 
 ## 9. 风险
 
 - **安卓 16**：有测试记录显示，安卓 16 上用 `app_process` 持有 UiAutomation 的程序会被回收（mobilecli 同样受影响）。1.1.0 把模拟器镜像锁在安卓 15（API 35），升级前先验证。
-- **他在实时画面里手动点开常驻应用**：应用会挪到主屏。手没结束这一轮就不会触发挪回，所以另加一个兜底：常驻应用在主屏上闲置 60 秒、且没有手在用手机时挪回。
+- **手动接手**　交给用户的任务只要还在主屏前台，闲置也不会被挪回。离开前台后沿用原来的闲置规则，每 15 秒检查一次，距上次使用满 60 秒再挪回。用户在实时画面里操作也算使用。交接期间该应用的主屏变化不在副屏监听范围内。
 - **他看不到副屏**：实时画面只显示主屏。要不要给一个看副屏的入口，以后再说。

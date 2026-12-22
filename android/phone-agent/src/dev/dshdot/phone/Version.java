@@ -2,7 +2,7 @@ package dev.dshdot.phone;
 
 /** Written by scripts/build-phone-agent.sh: which build this is. */
 final class Version {
-    static final String NAME = "1.2.1";
-    static final String SOURCE = "ab964241d6285f17";
+    static final String NAME = "1.3.0";
+    static final String SOURCE = "881026387583cc59";
     private Version() {}
 }

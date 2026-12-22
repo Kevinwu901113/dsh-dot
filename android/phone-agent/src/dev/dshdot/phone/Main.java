@@ -46,10 +46,9 @@ public final class Main {
 
             android.content.Context sysCtx = Binders.systemContext();
             Server.Handlers h = new Server.Handlers();
-            h.ua = ua;
             h.ctx = sysCtx;
-            h.dumper = new Dumper(ua);
             h.shot = new Screenshot(ua);
+            h.dumper = new Dumper(ua, h.shot.displayManager());
             h.input = new Input(ua);
             h.nodes = new NodeActions(ua);
             h.am = new Am(sysCtx);

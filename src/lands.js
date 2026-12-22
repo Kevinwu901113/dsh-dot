@@ -1,5 +1,5 @@
 // dsh-dot/lands: what a call would land on, said by the tool package that knows. A package registers, per tool name,
-// a function (input) → Promise<one line of plain text | null>: where this call lands (on her phone: the app in front,
+// a function (input, session) → Promise<one line of plain text | null>: where this call lands (on her phone: the app in front,
 // the element a tap or typing resolves to, the app or link being opened; for the shell, its command) and never what the
 // model writes there; null for a call that only reads or waits. The valve (trunk/gate.js) reads that line next to the
 // call's input and knows no tool of its own. A tool with no function here is judged on its input alone.
@@ -22,11 +22,26 @@ const keyOf = (tool) => (said.has(tool) ? tool : under(said.keys(), String(tool 
 export const hasLands = (tool) => keyOf(tool) !== undefined;
 
 /** The line for one call: null when `tool` has none or its function gave none. Its errors are the caller's. */
-export async function lands(tool, input) {
+export async function lands(tool, input, session) {
   const fn = said.get(keyOf(tool));
   if (!fn) return null;
-  const line = await fn(input && typeof input === 'object' ? input : {});
+  const line = await fn(input && typeof input === 'object' ? input : {}, session);
   return typeof line === 'string' && line.trim() ? line.trim() : null;
+}
+
+/** One physical device, one view of its numbers per session. The check and the action use the same view. */
+export function deviceTools(makeView) {
+  const views = new WeakMap(), local = makeView();
+  function view(session) {
+    if (!session) return local;
+    if (!views.has(session)) views.set(session, makeView());
+    return views.get(session);
+  }
+  return {
+    names: local.names,
+    run: (name, input, session) => view(session).run(name, input),
+    lands: (name, input, session) => view(session).lands(name, input),
+  };
 }
 
 /**

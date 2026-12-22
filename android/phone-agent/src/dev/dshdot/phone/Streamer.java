@@ -15,15 +15,15 @@ final class Streamer {
 
     private static final Object WAKE = new Object();
 
-    private final Screenshot.Mirror mirror;
-    private final int quality;
-    private final int fps;          // 0 = uncapped
+    private final Screenshot shot;
+    private final int display;
+    private final Screenshot.CaptureArgs args;
     private final DataOutputStream out;
 
-    Streamer(Screenshot.Mirror mirror, int quality, int fps, DataOutputStream out) {
-        this.mirror = mirror;
-        this.quality = quality;
-        this.fps = fps;
+    Streamer(Screenshot shot, int display, Screenshot.CaptureArgs args, DataOutputStream out) {
+        this.shot = shot;
+        this.display = display;
+        this.args = args;
         this.out = out;
     }
 
@@ -32,7 +32,7 @@ final class Streamer {
      *  also surfaces a closed socket within this interval. */
     private static final long IDLE_INTERVAL_MS = 500L;
 
-    void serve() {
+    void serve() throws Exception {
         // capacity 1 — multiple frame events coalesce into one wake.
         final LinkedBlockingQueue<Object> wake = new LinkedBlockingQueue<>(1);
         Screenshot.FrameListener listener = new Screenshot.FrameListener() {
@@ -40,46 +40,38 @@ final class Streamer {
                 wake.offer(WAKE);
             }
         };
-        mirror.subscribe(listener);
-        long frameIntervalNs = (fps > 0) ? 1_000_000_000L / fps : 0L;
-        long nextDeadlineNs = 0L;
-
+        Screenshot.Mirror mirror = null;
+        long interval = args.fps > 0 ? 1_000_000_000L / args.fps : 0L;
         try {
-            // Initial frame so the viewer has something to show before the
-            // listener fires for the next source-display change.
-            sendOne();
-            if (frameIntervalNs > 0) nextDeadlineNs = System.nanoTime() + frameIntervalNs;
-
             while (true) {
-                if (frameIntervalNs > 0) {
-                    long waitNs = nextDeadlineNs - System.nanoTime();
-                    if (waitNs > 0) {
-                        wake.poll(waitNs, TimeUnit.NANOSECONDS);
-                    }
-                    wake.clear();
-                    nextDeadlineNs = System.nanoTime() + frameIntervalNs;
+                Screenshot.Mirror current = shot.mirrorFor(args, display);
+                if (interval == 0 && current != mirror) {
+                    if (mirror != null) mirror.unsubscribe(listener);
+                    mirror = current;
+                    mirror.subscribe(listener);
+                }
+                long start = System.nanoTime();
+                sendOne(current);
+                if (interval > 0) {
+                    // With a requested rate, sample the latest frame once per tick.
+                    TimeUnit.NANOSECONDS.sleep(interval - (System.nanoTime() - start));
                 } else {
-                    // Bounded poll so an idle source can't wedge us — the
-                    // periodic re-send also detects a closed socket.
                     wake.poll(IDLE_INTERVAL_MS, TimeUnit.MILLISECONDS);
                 }
-                sendOne();
             }
         } catch (IOException disconnected) {
             // Normal: client closed the socket.
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
-        } catch (Throwable t) {
-            t.printStackTrace();
         } finally {
-            mirror.unsubscribe(listener);
+            if (mirror != null) mirror.unsubscribe(listener);
         }
     }
 
-    private void sendOne() throws IOException {
+    private void sendOne(Screenshot.Mirror mirror) throws IOException {
         byte[] jpeg;
         try {
-            jpeg = mirror.encodeLatest("jpeg", quality);
+            jpeg = mirror.encodeLatest("jpeg", args.quality);
         } catch (IllegalStateException noFrame) {
             // Mirror hasn't received a frame yet — skip this tick.
             return;

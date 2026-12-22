@@ -28,7 +28,7 @@ test('typing: installs the keyboard once, sends the text in pieces through it, a
   assert.equal(installed, 1);
   assert.ok(cmds.includes(`ime set ${KEYBOARD.ime}`) && cmds.at(-1) === 'input keyevent 66');
   assert.equal(cmds.filter((c) => c.startsWith('am broadcast')).length, 2, 'two pieces');
-  // nothing arrives: said so, and Enter is not pressed
+  // There is no evidence of a new insertion. Enter is not pressed.
   works = false; cmds.length = 0;
   const bad = await typing.type('再来一句', { submit: true });
   assert.deepEqual([bad.verified, bad.submitted], [false, false]);
@@ -55,14 +55,52 @@ test('typing: clear first empties the field through the input method, then types
   const typing = createTyping({ shell, install: async () => {}, sleep: async () => {} });
   assert.deepEqual(await typing.type('新的', { clear: true }), { typed: 2, verified: true, field: '新的' });
   assert.ok(cmds.indexOf('am broadcast -a ADB_CLEAR_TEXT') < cmds.findIndex((c) => c.startsWith('am broadcast -a ADB_INPUT_B64')), 'cleared before typing');
-  assert.deepEqual(await typing.type('', { clear: true }), { typed: 0, verified: null, cleared: true });
+  assert.deepEqual(await typing.type('', { clear: true }), { typed: 0, verified: true, cleared: true });
   assert.equal(field, '');
   // the agent's reader keeps an empty field to type in, and the states that hold
   assert.deepEqual(itemsFromNodes({ windows: [{ type: 1, root: { cls: 'android.widget.LinearLayout', flags: 'ev', bounds: [0, 0, 10, 10], children: [{ cls: 'android.widget.EditText', flags: 'evp', bounds: [0, 0, 10, 10] }, { cls: 'android.widget.Switch', text: '开', flags: 'vK', bounds: [0, 0, 10, 10] }] } }] }),
     [{ words: '', x: 5, y: 5, w: 10, h: 10, focused: false, password: true, type: 'android.widget.EditText' }, { words: '开', x: 5, y: 5, w: 10, h: 10, focused: false, password: false, type: 'android.widget.Switch', checked: true, disabled: true }]);
 });
 
-test('typing: no focused field in the dump (a web page) — the text newly on the screen counts; its absence claims nothing', async () => {
+test('typing: stale, partial and unrelated text do not prove a write or justify Enter', async () => {
+  const focused = words => ({ focused: true, type: 'EditText', words });
+  for (const [before, after, text, clear] of [
+    ['abc', [focused('abc')], 'abc', false],
+    ['abc', [focused('abcxyz')], 'abc', false],
+    ['a', [focused('ab')], 'bc', false],
+    ['old', [focused('old')], '', true],
+    ['old', [focused('old abc')], 'abc', true],
+    ['old', [focused('old'), { words: 'abc' }], 'abc', false],
+    ['old', [{ words: 'abc' }], 'abc', false],
+    ['old', [{ ...focused('abc'), type: 'Button' }], 'abc', true],
+  ]) {
+    const calls = [];
+    const shell = async cmd => { calls.push(cmd); return cmd.startsWith('pm list') ? KEYBOARD.pkg : KEYBOARD.ime; };
+    const read = () => calls.some(c => c.startsWith('am broadcast')) ? after : [focused(before)];
+    const result = await createTyping({ shell, read, sleep: async () => {} }).type(text, { clear, submit: true });
+    assert.notEqual(result.verified, true);
+    assert.ok(!result.cleared && !result.submitted && !calls.includes('input keyevent 66'));
+  }
+});
+
+test('typing: check the actual insertion at the caret, including spaces and a field with a hint', async () => {
+  const node = (text, flags = 'F') => itemsFromNodes({ windows: [{ root: { cls: 'EditText', text, flags: 'ev' + flags } }] });
+  for (const [first, next, text] of [
+    [node('A'), node('A  '), '  '],
+    [itemsFromXml(dump('ab')), itemsFromXml(dump('a  b')), '  '],
+    [node('Search', 'Fh'), node('abc'), 'abc'],
+    [node('ab'), node('aab'), 'a'],
+  ]) {
+    const screens = [first, next];
+    const shell = async cmd => cmd.startsWith('pm list') ? KEYBOARD.pkg : KEYBOARD.ime;
+    const typing = createTyping({ shell, read: () => screens.shift(), sleep: async () => {} });
+    const result = await typing.type(text, { submit: true });
+    assert.equal(result.verified, true);
+    assert.equal(result.submitted, true);
+  }
+});
+
+test('typing: text appearing elsewhere with no focused field is not a field readback', async () => {
   let page = '<hierarchy><node text="百度一下" focused="false" /><node text="" class="android.widget.EditText" focused="false" /></hierarchy>';
   let lands = true;
   const shell = async (cmd) => {
@@ -72,7 +110,7 @@ test('typing: no focused field in the dump (a web page) — the text newly on th
     return cmd.startsWith('uiautomator') ? page : '';
   };
   const typing = createTyping({ shell, install: async () => {}, sleep: async () => {}, chunkSize: 10 });
-  assert.equal((await typing.type('鲸鱼娘')).verified, true);
+  assert.equal((await typing.type('鲸鱼娘')).verified, null);
   lands = false;
   assert.equal((await typing.type('别的字')).verified, null);
 });

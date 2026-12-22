@@ -8,15 +8,16 @@
 // over adb (`dumpsys activity`, `am start --display`, `am display move-stack`), which needs no UiAutomation.
 //
 // An app of these that she opens comes to the main display (front); it goes back when the hand that used the phone
-// is done (putBack, from the trunk), or after the phone has been left alone a minute (the check every 15 s).
+// is done or the phone has been idle a minute, unless the user took over and still has that task in front.
 
-/** The tasks of `dumpsys activity activities`, each display's from the top: [{ display, task, pkg }]. */
+/** The standard tasks of `dumpsys activity activities`, each display's from the top. */
 export function tasksOf(text) {
   const out = [];
   const active = String(text ?? '').split('  ResumedActivity:')[0];
   const parts = active.split(/^Display #(\d+) \(activities from top to bottom\):/m);
   for (let i = 1; i < parts.length; i += 2) {
-    for (const m of parts[i + 1].matchAll(/^\s*\* Task\{\S+ #(\d+) type=standard A=\d+:([\w.]+)[\s}]/gm)) out.push({ display: Number(parts[i]), task: Number(m[1]), pkg: m[2] });
+    const top = /(?:topResumedActivity|mResumedActivity)=.*?\bt(\d+)\b/.exec(parts[i + 1])?.[1];
+    for (const m of parts[i + 1].matchAll(/^\s*\* Task\{\S+ #(\d+) type=standard A=\d+:([\w.]+)[\s}]/gm)) out.push({ display: Number(parts[i]), task: Number(m[1]), pkg: m[2], foreground: m[1] === top });
   }
   return out;
 }
@@ -29,6 +30,7 @@ export function tasksOf(text) {
  */
 export function createResident({ pkgs, shell, agent, notice, audit = () => {}, logger = {}, now = Date.now, size = { w: 720, h: 1600, dpi: 280 }, mergeMs = 10_000, idleMs = 60_000, checkMs = 15_000 }) {
   let display = null, watching = null, lastUsed = 0, timer = null, running = null;
+  let heldTask;
   let generation = 0; // stop invalidates even a check already waiting for the phone
   const pending = new Map(); let flushAt = null;
 
@@ -65,14 +67,18 @@ export function createResident({ pkgs, shell, agent, notice, audit = () => {}, l
   const resolve = async (pkg) => String(await shell(`cmd package resolve-activity --brief -c android.intent.category.LAUNCHER ${pkg}`)).trim().split('\n').pop().trim();
 
   /** Make the display if it is not there, start the apps that are not running on it, and move back those on the
-   * main display — unless the phone was used within the last minute (`force`: whatever). */
-  async function check(run, { force = false } = {}) {
+   * main display. A hand finishing skips the idle delay, leaving a handed-off task in front. */
+  async function check(run, { force = false, keep = false } = {}) {
     const want = pkgs();
     if (!want.length || run !== generation) return;
     await ensureDisplay(run);
     if (run !== generation) return;
     await ensureWatch();
     const tasks = tasksOf(await shell('dumpsys activity activities'));
+    // A handoff lasts while that task stays in front. Other resident apps can go back as usual.
+    const front = tasks.find(t => t.display === 0 && t.foreground)?.task;
+    if (keep) heldTask = front;
+    else if (force || front !== heldTask) heldTask = undefined;
     for (const pkg of want) {
       if (run !== generation) return;
       const t = tasks.find((x) => x.pkg === pkg);
@@ -82,7 +88,7 @@ export function createResident({ pkgs, shell, agent, notice, audit = () => {}, l
         if (!comp.includes('/')) continue; // not installed
         await shell(`am start --display ${display} -n ${comp}`);
         audit({ kind: 'resident-start', pkg, display });
-      } else if (t.display !== display && (force || now() - lastUsed >= idleMs)) {
+      } else if (t.task !== heldTask && t.display !== display && (force || now() - lastUsed >= idleMs)) {
         await shell(`am display move-stack ${t.task} ${display}`);
         audit({ kind: 'resident-back', pkg, from: t.display, display });
       }
@@ -112,8 +118,8 @@ export function createResident({ pkgs, shell, agent, notice, audit = () => {}, l
     },
     /** What the check every `checkMs` does: moved back only if the phone was left alone a minute. */
     check: () => safely(),
-    /** The hand that used the phone is done: back to their display now. */
-    putBack: () => safely({ force: true, report: true }),
+    /** The hand that used the phone is done. Optionally leave its foreground task for the user. */
+    putBack: ({ keep = false } = {}) => safely({ force: true, report: true, keep }),
     /** The phone is up: make it all, and check every `checkMs`. */
     start() {
       if (timer || !pkgs().length) return;

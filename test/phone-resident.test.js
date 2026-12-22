@@ -7,7 +7,7 @@ import { createResident, tasksOf } from '../src/phone/resident.js';
 const DUMP = (where) => `ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
 Display #${where.maya ?? 0} (activities from top to bottom):
   * Task{a1b2 #41 type=standard A=10123:my.maya.android U=0 visible=true mode=fullscreen translucent=false sz=1}
-    topResumedActivity=ActivityRecord{c3 u0 my.maya.android/.MainActivity t41}
+    topResumedActivity=ActivityRecord{c3 u0 ${where.home ? 'launcher/.Home t7' : 'my.maya.android/.MainActivity t41'}}
 Display #${where.maya === 0 ? 2 : 0} (activities from top to bottom):
   * Task{d4e5 #7 type=home A=10045:com.google.android.apps.nexuslauncher U=0 visible=true}
   * Task{f6a7 #39 type=standard A=10150:com.tencent.mobileqq U=0 visible=false}
@@ -15,7 +15,7 @@ Display #${where.maya === 0 ? 2 : 0} (activities from top to bottom):
 `;
 
 test('tasksOf: each display\'s standard tasks, from the top', () => {
-  assert.deepEqual(tasksOf(DUMP({ maya: 2 })), [{ display: 2, task: 41, pkg: 'my.maya.android' }, { display: 0, task: 39, pkg: 'com.tencent.mobileqq' }]);
+  assert.deepEqual(tasksOf(DUMP({ maya: 2 })), [{ display: 2, task: 41, pkg: 'my.maya.android', foreground: true }, { display: 0, task: 39, pkg: 'com.tencent.mobileqq', foreground: false }]);
 });
 
 function phone({ maya = 0, installed = true } = {}) {
@@ -57,6 +57,23 @@ test('resident: the display made once, the app started on it, watched; moved bac
   assert.equal(p.where.maya, 2);
   assert.ok(!p.cmds.some((c) => c.startsWith('display_create')), 'made already: not made again');
   assert.deepEqual(p.audits.map((e) => e.kind), ['resident-display', 'resident-start', 'resident-front', 'resident-back', 'resident-front', 'resident-back']);
+});
+
+test('resident: a handoff holds just the foreground task until the user leaves it', async () => {
+  const p = phone();
+  await p.r.putBack({ keep: true });
+  p.t += 10 * 60_000;
+  await p.r.check();
+  assert.equal(p.where.maya, 0);
+  assert.ok(!p.cmds.some(c => c.startsWith('am display move-stack')));
+  p.where.home = true;
+  await p.r.check();
+  assert.equal(p.where.maya, 2, 'normal idle return resumes when the page leaves the foreground');
+  p.where.home = false;
+  await p.r.front('my.maya.android');
+  await p.r.putBack({ keep: true });
+  await p.r.putBack();
+  assert.equal(p.where.maya, 2, 'an ordinary finish can still return the app');
 });
 
 test('resident: what shows on its display, an app\'s lines of a while as one notice; the agent gone, the display and the watch made again', async () => {

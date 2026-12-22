@@ -33,7 +33,7 @@ function phone({ have = '' } = {}) {
     spawn: (args) => { const c = Object.assign(new EventEmitter(), { kill() { c.emit('exit', 0); } }); p.spawned.push(args.join(' ')); p.child = c; return c; },
     connect: () => {
       const s = new EventEmitter(), read = frameReader();
-      s.write = (b) => { for (const f of read(b)) { const cmd = String(f); p.cmds.push(cmd); setImmediate(() => { if (!p.alive) { s.emit('close'); return; } s.emit('data', frame(cmd === 'ping' ? 'pong dsh-dot-phone src1' : cmd === 'bad' ? 'ERR:unknown command bad' : `{"echo":"${cmd}"}`)); }); } };
+      s.write = (b) => { for (const f of read(b)) { const cmd = String(f); p.cmds.push(cmd); setImmediate(() => { if (!p.alive) { s.emit('close'); return; } s.emit('data', frame(cmd === 'ping' ? 'pong dsh-dot-phone src1' : cmd === 'bad' ? 'ERR:unknown command bad' : cmd === 'partial' ? 'ERR:input-unconfirmed' : `{"echo":"${cmd}"}`)); }); } };
       s.destroy = () => { if (!s.gone) { s.gone = true; s.emit('close'); } }; s.off = s.removeListener;
       setImmediate(() => (p.alive ? s.emit('connect') : s.emit('error', new Error('ECONNREFUSED'))));
       return s;
@@ -53,6 +53,7 @@ test('phone agent: pushed once when the phone has another build, started over ad
   const [a, b] = await Promise.all([p.agent.text('tap x=1 y=2'), p.agent.text('key name=BACK')]);
   assert.deepEqual([a, b], ['{"echo":"tap x=1 y=2"}', '{"echo":"key name=BACK"}']);
   await assert.rejects(p.agent.call('bad'), /^Error: unknown command bad$/, 'its error, in its words');
+  await assert.rejects(agentOr(() => p.agent.call('partial'), () => assert.fail('would repeat a touch'), { act: true }), (err) => err.unknown);
   assert.ok(p.agent.up, 'an error answer is not a broken agent');
   // the same build already there: not pushed again
   const q = phone({ have: createHash('sha256').update('JAR').digest('hex') });
@@ -126,4 +127,3 @@ test('phone agent P1: a press the agent got and did not answer for is not presse
   assert.equal(await agentOr(() => Promise.reject(new Error('bad target')), slow('key'), { act: true }), 'adb', 'an error answer: the agent said it did not do it');
   assert.deepEqual(overAdb, ['tap', 'dump', 'key']);
 });
-

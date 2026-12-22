@@ -19,6 +19,8 @@
 //   click(ref) · fill(ref, text) → the field's value after · select(ref, text) → [chosen] · press(key, ref?) · hover(ref)
 //   scrollTo(ref) · scroll('up' | 'down') · upload(ref, paths) → [paths] · dialog(accept) · picture() → { data, mediaType }
 import { head } from '../cut.js';
+import { deviceTools } from '../lands.js';
+import { withPicture } from '../pictures.js';
 import { fill, prompt, table } from '../prompts.js';
 
 export const ACT_MAX = 40, LOOK_MAX = 150, FIND_MAX = 30, WAIT_MAX_S = 30, WORDS_MAX = 60;
@@ -111,21 +113,22 @@ export function normalUrl(raw) {
 
 /**
  * The three tools over a backend. → { names, run(tool, input) → { text, image?, error? }, lands(tool, input) → line }.
- * `sleep`/`now`: the clock (tests give their own); `freshMs`: how young a read an action may use (the read its lands line was made from).
+ * `sleep`/`now`: the clock (tests give their own).
  */
-export function createBrowserTools({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, freshMs = 1500, audit = () => {}, secret = null }) {
+export function createBrowserTools(options) {
+  return deviceTools(() => browserView(options));
+}
+
+function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, audit = () => {}, secret = null }) {
   let shown = null;  // the page last given (its sig: is the next one the same?)
-  const seen = new Map(); // ref → the node it named, on every page given since (a ref gone from the page is said to be, with what it was)
-  let latest = null; // the last read
+  const seen = new Map(); // ref → the control this session was actually shown
   const told = new Map(); // download id → the state she was last told
 
-  /** The page now (or the last read, when it is younger than maxAge). Never throws: an unread page has no view. */
-  async function read(maxAge = 0) {
-    if (maxAge && latest && now() - latest.at <= maxAge) return latest;
+  // Recheck the live document even if the caller's reference just passed the gate.
+  async function read() {
     let r;
     try { r = await backend.read(); } catch (err) { r = { error: String(err?.message ?? err) }; audit({ kind: 'browser-unread', error: r.error.slice(0, 200) }); }
-    latest = { ...r, tabs: r.tabs ?? [], downloads: r.downloads ?? [], view: r.tree ? outline(r.tree) : null, at: now() };
-    return latest;
+    return { ...r, tabs: r.tabs ?? [], downloads: r.downloads ?? [], view: r.tree ? outline(r.tree) : null };
   }
   /** After an action: the page once it has loaded what the action started (bounded by the backend). */
   async function settled() { await Promise.resolve(backend.settle?.()).catch(() => {}); return read(); }
@@ -150,19 +153,30 @@ export function createBrowserTools({ backend, sleep = (ms) => new Promise((r) =>
     if (!r.view) return;
     shown = { sig: sigOf(r) };
     if (seen.size > 5000) seen.clear();
-    for (const [ref, n] of r.view.byRef) seen.set(ref, n);
+  }
+  function offer(r, el) {
+    const n = el.states;
+    seen.set(el.ref, { url: r.url, tab: r.tab, role: n.role, href: n.url, words: wordsOf(n), label: elName(el) });
+    return elLine(el);
   }
   /** The elements to act on, the first `max`, and one line for the rest. */
-  function elements(view, max) {
+  function elements(r, max) {
+    const { view } = r;
+    // A short page fits in the action reply without pushing any controls out.
+    if (view.lines.length <= max && view.lines.some((l) => !l.el)) {
+      const page = pageLines(r, max);
+      if (page.join('\n').length <= max * WORDS_MAX) return page;
+    }
     if (!view.els.length) return [said('els.none')];
-    const list = view.els.slice(0, max).map(elLine);
+    const list = view.els.slice(0, max).map((el) => offer(r, el));
     const rest = view.els.length - list.length;
     return [said('els', { n: view.els.length }), ...list, ...(rest > 0 ? [said('els.more', { n: rest })] : [])];
   }
   /** The page in document order (elements and words), the first `max` lines. */
-  function pageLines(view, max) {
+  function pageLines(r, max) {
+    const { view } = r;
     if (!view.lines.length) return [said('empty')];
-    const list = view.lines.slice(0, max).map((l) => (l.el ? elLine(l.el) : l.text));
+    const list = view.lines.slice(0, max).map((l) => (l.el ? offer(r, l.el) : l.text));
     const rest = view.lines.length - list.length;
     return [...list, ...(rest > 0 ? [said('lines.more', { n: rest })] : [])];
   }
@@ -170,12 +184,16 @@ export function createBrowserTools({ backend, sleep = (ms) => new Promise((r) =>
   function give(r, first, { before = shown, body = 'els' } = {}) {
     const same = before && sigOf(r) !== null && before.sig === sigOf(r);
     remember(r);
-    const rest = !r.view ? [r.dialog ? said('dialog.held') : said('unread')] : body === 'page' ? pageLines(r.view, LOOK_MAX) : elements(r.view, ACT_MAX);
+    const rest = !r.view ? [r.dialog ? said('dialog.held') : said('unread')] : body === 'page' ? pageLines(r, LOOK_MAX) : elements(r, ACT_MAX);
     return [...(first ? [first] : []), ...top(r), ...(same ? [said('same')] : []), ...rest].join('\n');
   }
   const done = (r, first, before) => ({ text: give(r, first, { before }) });
   const fail = (r, why, vars) => ({ error: true, text: give(r, said(why, vars), { before: null }) });
-  const failOn = (r, t) => fail(r, t.why, t.vars);
+  const failOn = (r, t) => {
+    const out = fail(r, t.why, t.vars);
+    t.choices?.forEach((el) => offer(r, el));
+    return out;
+  };
 
   /**
    * What `target` names in the read `r`: { el } or { why, vars } (a line of computer.said). A ref is the element of that
@@ -187,19 +205,20 @@ export function createBrowserTools({ backend, sleep = (ms) => new Promise((r) =>
     const t = String(target ?? '').trim().replace(/^\[(.*)\]$/, '$1').trim();
     if (!t) return { why: 'no.target' };
     if (REF.test(t)) {
-      const n = r.view.byRef.get(t), was = seen.get(t);
-      const gone = () => ({ why: 'gone', vars: { ref: t, was: was.el ? elName(was.el) : `[${t}]` } });
-      // The same ref naming something else now (another document numbered its elements the same way) is not that element.
-      if (n && was && (n.role !== was.role || cut(wordsOf(n)) !== cut(wordsOf(was)))) return gone();
-      if (n) return { el: n.el ?? { ref: n.ref, role: n.role, kind: table('computer.roles')[n.role] ?? n.role, words: cut(wordsOf(n)), value: '', states: n } };
-      return was ? gone() : { why: 'no.ref', vars: { ref: t } };
+      const n = r.view.byRef.get(t), last = seen.get(t);
+      if (!last) return { why: n ? 'unseen' : 'no.ref', vars: { ref: t } };
+      if (!n?.el || r.tab !== last.tab || r.url !== last.url || n.role !== last.role || n.url !== last.href || wordsOf(n) !== last.words) {
+        return { why: 'gone', vars: { ref: t, was: last.label } };
+      }
+      return { el: n.el };
     }
     const want = squash(t);
     let hits = r.view.els.filter((e) => squash(e.words) === want);
     if (!hits.length) hits = r.view.els.filter((e) => e.words && squash(e.words).includes(want));
     if (hits.length === 1) return { el: hits[0] };
     if (!hits.length) return { why: 'not.found', vars: { text: t } };
-    return { why: 'many', vars: { text: t, count: hits.length, list: hits.slice(0, 8).map(elLine).join('、') } };
+    const choices = hits.slice(0, 8);
+    return { why: 'many', choices, vars: { text: t, count: hits.length, list: choices.map(elLine).join('、') } };
   }
   const label = (t) => elName(t.el);
   const has = (v) => v !== undefined && v !== null && v !== '';
@@ -317,19 +336,17 @@ export function createBrowserTools({ backend, sleep = (ms) => new Promise((r) =>
       if (has(a.find) && r.view) {
         const want = squash(a.find);
         const hits = r.view.lines.filter((l) => squash(l.el ? `${l.el.words}${l.el.value}` : l.text).includes(want));
-        const list = hits.slice(0, FIND_MAX).map((l) => (l.el ? elLine(l.el) : l.text));
         remember(r);
+        const list = hits.slice(0, FIND_MAX).map((l) => (l.el ? offer(r, l.el) : l.text));
         const found = hits.length ? [said('found', { text: String(a.find), n: hits.length }), ...list, ...(hits.length > list.length ? [said('found.more', { n: hits.length - list.length })] : [])] : [said('found.none', { text: String(a.find) })];
         return { text: [...top(r), ...found].join('\n') };
       }
       const out = { text: give(r, '', { body: 'page' }) };
-      if (!a.image) return out;
-      const p = await backend.picture();
-      return { text: `${out.text}\n${said('pictured')}`, image: { data: p.data, mediaType: p.mediaType, name: 'browser-page' } };
+      return a.image ? withPicture(out, { backend, name: 'browser-page', said }) : out;
     },
     async browser_act(a) {
       const what = String(a.do ?? '');
-      const r = await read(freshMs);
+      const r = await read();
       if (!acts[what]) return fail(r, 'bad.do');
       // A dialog holds the page: nothing else can be done until it is answered (or waited out).
       if (r.dialog && what !== 'press' && what !== 'wait') return fail(r, 'dialog.first');
@@ -390,7 +407,11 @@ export function createBrowserTools({ backend, sleep = (ms) => new Promise((r) =>
       const why = backend.ready?.() || '';
       if (why) return { error: true, text: why };
       const a = input && typeof input === 'object' ? input : {};
-      try { return await tools[tool](a); } catch (err) {
+      try {
+        const out = await tools[tool](a);
+        return tool !== 'browser_look' && a.image === true && !out.error
+          ? withPicture(out, { backend, name: 'browser-page', said, optional: true }) : out;
+      } catch (err) {
         audit({ kind: 'browser-tool-error', tool, error: String(err?.message ?? err).slice(0, 300) });
         return { error: true, text: give(await read(), explain(err), { before: null }) };
       }
@@ -403,8 +424,8 @@ export function createBrowserTools({ backend, sleep = (ms) => new Promise((r) =>
 export function toolDefs() {
   const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
   return [
-    ['browser_open', 'computer.open-tool', obj({ url: { type: 'string' }, new_tab: { type: 'boolean' }, tab: { type: 'integer', minimum: 1 } })],
+    ['browser_open', 'computer.open-tool', obj({ url: { type: 'string' }, new_tab: { type: 'boolean' }, tab: { type: 'integer', minimum: 1 }, image: { type: 'boolean' } })],
     ['browser_look', 'computer.look-tool', obj({ find: { type: 'string' }, image: { type: 'boolean' } })],
-    ['browser_act', 'computer.act-tool', obj({ do: { type: 'string', enum: DOS }, target: { type: 'string' }, text: { type: 'string' }, account: { type: 'string' }, enter: { type: 'boolean' }, gone: { type: 'string' }, files: { type: 'array', items: { type: 'string' } }, seconds: { type: 'number', minimum: 1, maximum: WAIT_MAX_S } }, ['do'])],
+    ['browser_act', 'computer.act-tool', obj({ do: { type: 'string', enum: DOS }, target: { type: 'string' }, text: { type: 'string' }, account: { type: 'string' }, enter: { type: 'boolean' }, gone: { type: 'string' }, files: { type: 'array', items: { type: 'string' } }, seconds: { type: 'number', minimum: 1, maximum: WAIT_MAX_S }, image: { type: 'boolean' } }, ['do'])],
   ].map(([name, id, parameters]) => ({ name, parameters, description: prompt(id, { act: ACT_MAX, look: LOOK_MAX, find: FIND_MAX, max: WAIT_MAX_S, downloads: DOWNLOADS, home: HOME }) }));
 }

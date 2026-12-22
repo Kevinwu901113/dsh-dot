@@ -139,10 +139,11 @@ function harness({ installed = true, license = true, bootAfter = 1, running = fa
     if (state.agentDown) throw new Error('agent not up');
     if (/^(dump|settle) /.test(cmd)) return JSON.stringify(state.dump ?? { windows: [] });
     if (state.noReply && cmd.startsWith(state.noReply)) throw Object.assign(Error('timeout'), { sent: true });
+    if (cmd.startsWith('text ') && state.readBack != null) return JSON.stringify({ now: state.readBack });
     if (cmd.startsWith('display_create')) return '{"id":2}';
     if (cmd === 'displays') return '[{"id":2,"owned":true}]';
     if (cmd === 'apps') return JSON.stringify(state.apps ?? [{ pkg: 'com.tencent.mm', label: '微信' }]);
-    if (cmd.startsWith('screenshot')) return 'jpeg';
+    if (cmd.startsWith('screenshot')) return state.picture ?? 'jpeg';
     return '{"ok":true}';
   };
   const createAgent = () => ({ get up() { return !state.agentDown; }, call: async (c) => Buffer.from(answer(c)), json: async (c) => JSON.parse(answer(c)), text: async (c) => answer(c), listen: async (cmd, send) => { if (!cmd.startsWith('watch ')) throw new Error('no stream in tests'); state.frame = send; return () => {}; }, close: async () => {}, dispose: async () => {} });
@@ -216,6 +217,20 @@ test('phone: launch is cold-boot, windowless console, own adb port; three quick 
   h.stop();
 });
 
+test('phone handoff: leave the page untouched, then send Home once on ordinary completion', async t => {
+  const h = harness({ running: true });
+  t.after(() => h.stop());
+  const phone = h.ctx.dshPhone;
+  assert.ok(await until(() => phone.isReady));
+  const start = h.execs.length;
+  const keys = () => h.execs.slice(start).map(cmd => cmd.at(-1)).filter(cmd => String(cmd).startsWith('input keyevent'));
+  await phone.handDone({ keep: true });
+  await phone.handDone({ keep: false, homePressed: true });
+  assert.deepEqual(keys(), []);
+  await phone.handDone();
+  assert.deepEqual(keys(), ['input keyevent KEYCODE_HOME']);
+});
+
 test('phone: quickBoot and adbPort 0 restore the stock behaviour', async () => {
   const h = harness({ config: { quickBoot: true, adbPort: 0 } });
   assert.ok(await until(() => h.spawned.length === 1));
@@ -281,6 +296,28 @@ async function liveView(opts = {}) {
 }
 const PIC = png(4, 4, () => [10, 200, 30, 255]);
 const PIC2 = png(4, 4, () => [200, 10, 30, 255]);
+
+test('live view maps both ends of each gesture using the current display, even after rotation', async (t) => {
+  const calls = [], sizes = [{ w: 800, h: 1280 }, { w: 1280, h: 800 }];
+  const v = await liveView({ screenshot: async () => PIC, displaySize: async () => sizes.shift(), shell: async c => calls.push(c) });
+  t.after(v.close);
+  const post = async (path, body) => {
+    const r = await fetch(v.base + path, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } });
+    assert.equal(r.status, 204);
+  };
+  await post('/tap', { x: 0.25, y: 0.5 });
+  await post('/swipe', { from: { x: 0.75, y: 0.25 }, to: { x: 0.25, y: 0.5 }, ms: 250 });
+  assert.deepEqual(calls, ['input tap 200 640', 'input swipe 960 200 320 400 250']);
+});
+
+test('live view: a native PNG already tells the rotated size when the stream is down', async (t) => {
+  const frame = png(80, 40, () => [24, 180, 20, 255]), calls = [];
+  const v = await liveView({ screenshot: async () => frame, shell: async (c) => { calls.push(c); return 'Physical size: 40x80'; } });
+  t.after(v.close);
+  await (await fetch(v.base + '/frame?after=0')).arrayBuffer();
+  await fetch(v.base + '/tap', { method: 'POST', body: '{"x":0.75,"y":0.5}', headers: { 'content-type': 'application/json' } });
+  assert.deepEqual(calls, ['input tap 60 20']);
+});
 
 test('dsh 0.3: phone display and input use the admitted Peer', async () => {
   let kind = 'guest';
@@ -586,6 +623,33 @@ test('account tool: get hands out the number or the login and never a password, 
   assert.ok(!isHers('account') && !hasLands('account'), 'taken back with the phone');
 });
 
+test('phone zoom crops on the agent and keeps the same bounds over adb if the crop is unavailable', async (t) => {
+  const h = harness();
+  t.after(h.stop);
+  const phone = h.ctx.dshPhone;
+  assert.ok(await until(() => phone.isReady));
+  h.state.dump = { display: 0, size: { width: 420, height: 240, rotation: 1 }, windows: [] };
+  const full = png(420, 240, (x, y) => [x % 256, y, 77, 255]);
+  const expected = zoomPng(full, { x: 220, y: 30, w: 360, h: 360 }).png;
+  let grabs = 0;
+  phone.screenshot = async () => { grabs++; return full; };
+  const look = () => phone.tools.run('phone_look', { zoom: [400, 210] });
+  h.state.picture = expected;
+  const crop = await look();
+  assert.equal(grabs, 0);
+  assert.deepEqual(crop.image.data, expected);
+  assert.match(crop.text, /220,30.*200×210/);
+  assert.ok(h.agentCalls.includes('screenshot display=0 x=220 y=30 w=200 h=210 outW=600 outH=630'));
+  h.state.picture = null;
+  assert.deepEqual((await look()).image.data, expected);
+  assert.equal(grabs, 1);
+  // A rotation after the reading invalidates the coordinates on the fallback screenshot.
+  phone.screenshot = async () => png(240, 420, (x, y) => [x, y % 256, 77, 255]);
+  const turned = await look();
+  assert.ok(turned.error && !turned.image);
+  assert.match(turned.text, /240×420/);
+});
+
 test('zoomPng: crops screen px (clamped), enlarges ≤ 3× (bilinear), encodes a valid PNG; decodePng reads every filter', async () => {
   const zlib = await import('node:zlib');
   const red = [255, 0, 0, 255], white = [255, 255, 255, 255];
@@ -623,7 +687,7 @@ test('phone tools through the agent on her phone: the screen read from its dump 
   assert.equal(await lands('phone_tap', { target: 2 }), '在 微信（com.tencent.mm） 里点 [2] 按钮「发送」(980,2250)');
   h.agentCalls.length = 0;
   assert.match(await text('phone_tap', { target: 2 }), /^微信（com\.tencent\.mm） 点了 \[2\] 按钮「发送」\(980,2250\)\n屏幕上读得出的字和上次一样/);
-  assert.deepEqual(h.agentCalls.slice(0, 2), ['tap x=980 y=2250', 'settle display=0 idle_ms=250 timeout_ms=1500'], 'pressed, then waited for on the phone');
+  assert.deepEqual(h.agentCalls.slice(0, 3), ['dump display=0', 'tap x=980 y=2250', 'settle display=0 idle_ms=140 timeout_ms=1500'], 'read again after the check, pressed, then waited on the phone');
   await tool('phone_key').execute({ key: 'back' });
   assert.ok(h.agentCalls.includes('key name=BACK'));
   // the agent down: the same tools over adb (uiautomator, input), the same answers
@@ -652,6 +716,11 @@ test('phone tools through the agent on her phone: the screen read from its dump 
   assert.equal(saved[0].mediaType, 'image/jpeg');
   assert.deepEqual(tool('phone_look').output.render({}, v).at(-1), { type: 'image', attachment: { id: 'att-1', mediaType: 'image/jpeg' } });
   assert.equal(JSON.stringify(v).includes('"data"'), false, 'the bytes are not in the value');
+  const tapped = await tool('phone_tap').execute({ target: 2, image: true });
+  assert.equal(saved.length, 2, 'one attachment for the look and one for the tap');
+  assert.match(tapped.text, /点了.*发送/);
+  assert.match(tapped.receipt, /点了.*发送/);
+  assert.deepEqual(tool('phone_tap').output.render({}, tapped).at(-1), { type: 'image', attachment: v.image });
   assert.match(readFileSync(join(process.env.DSH_HOME, 'dsh-phone-audit.jsonl'), 'utf8'), /"kind":"phone-tool","tool":"phone_tap"/);
   h.stop();
   assert.equal(await lands('phone_tap', { target: 2 }), null, 'gone with the phone');
@@ -781,4 +850,25 @@ test('picture rotation warns on cleanup failure but returns the saved copy', asy
   const path = await keepPictureIn({ backend }, { name: 'phone-screen', data: Buffer.of(4) }, { dir, keep: 1, warn: m => warnings.push(m) });
   assert.deepEqual(readFileSync(path), Buffer.of(4));
   assert.deepEqual(warnings, ['denied']);
+});
+
+test('phone: a replacement must match the readback. Losing the submit response cannot retype the text', async t => {
+  const h = harness();
+  t.after(() => h.stop());
+  assert.ok(await until(() => h.ctx.dshPhone.isReady));
+  const type = h.tools.find((tool) => tool.name === 'phone_type');
+  h.state.readBack = 'old abc';
+  const wrong = await type.execute({ text: 'abc', enter: true });
+  assert.match(wrong.text, /old abc/);
+  assert.match(wrong.text, /未确认.*未按回车/);
+  assert.equal(wrong.error, undefined);
+  assert.equal(wrong.receipt, undefined);
+  assert.ok(!h.agentCalls.some((c) => c.startsWith('key ')));
+  h.state.readBack = 'abc';
+  h.state.noReply = 'key ';
+  const unknown = await type.execute({ text: 'abc', enter: true });
+  assert.match(unknown.text, /可能已经做了/);
+  assert.equal(h.agentCalls.filter((c) => c.startsWith('text ')).length, 2);
+  assert.equal(h.agentCalls.filter((c) => c.startsWith('key ')).length, 1);
+  assert.ok(!h.execs.some((a) => /ADB_INPUT_B64|input keyevent 66/.test(String(a.at(-1)))));
 });

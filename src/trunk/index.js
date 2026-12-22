@@ -27,7 +27,7 @@ import { createJsonStore } from '../fsstore.js';
 import { guestDisks, doctorFor, report as doctorReport } from '../doctor.js';
 import { dshHome, sectionOf, setValues } from '../settings.js';
 import { runPendingReset, NO_BACKFILL } from '../reset.js';
-import { configure as configurePrompts, prompt } from '../prompts.js';
+import { configure as configurePrompts, prompt, table } from '../prompts.js';
 import { effortFor } from '../effort.js';
 import { buildText } from '../build.js';
 import { head, oneLine } from '../cut.js';
@@ -38,7 +38,7 @@ import { createChannel, placeKey, sendTool, typedEvent } from './channel.js';
 import { createBench } from './bench.js';
 import { hostModel } from './model.js';
 import { PHONE_TOOLS } from '../tool-prefixes.js';
-import { createSpend, handNote, handsUsage, settledEvent, tokensOf, HAND_TOOL, NOT_HERS, STOP_TOOL } from './hands.js';
+import { createSpend, handNote, handsUsage, isModelResponse, phoneChoice, settledEvent, tokensOf, HAND_TOOL, NOT_HERS, STOP_TOOL } from './hands.js';
 import { createValve } from './gate.js';
 import { hasLands, isHers, registerLands } from '../lands.js';
 import { globalToolNames, scopeTools } from '../compat/tools.js';
@@ -195,6 +195,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
 
   // Her hands now (child session ids): a hand is a subagent of her conversation, by the session header the host writes.
   const hands = new Set();
+  let phoneEnd, lastHome; // one shared screen, until the last hand using it finishes
   // A thing she sets going — a hand, a reminder — comes back later as a thing of the host's. Where a send without `to`
   // went when she called is kept by the host's own identity of that thing, never by order or by its words:
   // `asked`: the call itself, from when it runs to its result. A hand: the result names it (value.name), her
@@ -528,23 +529,40 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       if (!o.over) { o.over = true; audit('trunk-hand-over', { hand: s.id, tokens: o.tokens, limit: Number(cfg.handTaskTokens) }); }
       return deny(prompt('dot.trunk.hand.over', { used: thousands(o.tokens), limit: thousands(Number(cfg.handTaskTokens)) }));
     }
-    const why = (await valve(tool, input, s?.id)) || (hand ? memoryCheck({ who: 'hand', tool, input, exec }) : '');
+    const why = (await valve(tool, input, s)) || (hand ? memoryCheck({ who: 'hand', tool, input, exec }) : '');
     return why ? deny(why) : next();
   }, { prepend: true });
   // A call of hers that sets a thing going, as it runs (after every refusal): where a send goes now. And its result:
   // the hand's name or the reminder's id, by which that place is found again; her memory is told of a hand only now.
   // A reminder's words changed (schedule_edit with a prompt) is set going again, from wherever she is now.
   const setsGoing = (exec) => Boolean(sessionId) && exec?.agent?.session?.id === sessionId && (exec.name === HAND_TOOL || (['schedule_create', 'schedule_edit'].includes(exec.name) && typeof argsOf(exec).prompt === 'string'));
-  ctx.on('tools/execute', (exec, next) => { if (setsGoing(exec)) asked.set(exec, replyTo); return next(); });
+  ctx.on('tools/execute', (exec, next) => {
+    if (setsGoing(exec)) asked.set(exec, replyTo);
+    const hand = origins.get(exec.agent?.session?.id);
+    if (hand && PHONE_TOOLS.includes(exec.name)) hand.phone = true;
+    return next();
+  });
   ctx.on('tools/result', (exec, result) => {
+    const value = result?.value ?? result?.meta;
+    // A device can confirm an input independently of the hand's closing words.
+    const hand = origins.get(exec.agent?.session?.id);
+    if (hand && PHONE_TOOLS.includes(exec.name)) {
+      if (value?.receipt && !result?.isError) hand.receipt = value.receipt;
+      if (hand.phone && exec.name !== 'phone_look' && exec.name !== 'phone_wait') {
+        const failed = result?.isError || value?.error;
+        if (exec.name === 'phone_key' && argsOf(exec).key === 'home') lastHome = failed ? 'unknown' : 'pressed';
+        else if (!failed) lastHome = undefined;
+      }
+    }
     if (!asked.has(exec)) return;
-    const to = asked.get(exec), input = argsOf(exec), value = result?.value ?? result?.meta;
+    const to = asked.get(exec), input = argsOf(exec);
     asked.delete(exec);
     if (!result || result.isError) return;
     if (exec.name === HAND_TOOL) {
       observed({ at: now(), kind: 'task', place: 'hand', text: String(input.prompt ?? '') });
       if (typeof value?.name !== 'string') { audit('trunk-hand-unnamed', {}); return; }
-      waiting.set(value.name, { to, task: preview(oneLine(input.description || input.prompt), 80) }); bind(value.name);
+      // The short label is for the audit. The hand may have been given conditions that the label leaves out.
+      waiting.set(value.name, { to, task: preview(oneLine(input.description || input.prompt), 80), request: input.prompt }); bind(value.name);
     } else if (typeof value?.id === 'string' && value.code === undefined) {
       const set = store.get('set') ?? {};
       if (exec.name === 'schedule_create') store.set('set', Object.fromEntries(Object.entries({ ...set, [value.id]: to }).slice(-KEPT)));
@@ -558,11 +576,13 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   // hers changed (schedule), a hand's end (subagent-settled), his words typed into dsh (user).
   const fromHost = {
     schedule: (m) => scheduleEvent(m, reminderTo, qq()?.owner),
-    'subagent-settled': (m) => {
+    'subagent-settled': async (m) => {
       const id = String(m?.source?.senderSessionId ?? ''), from = origins.get(id);
       const e = settledEvent(m, from?.to, qq()?.owner);
+      const notice = await from?.phoneNotice;
+      if (notice) e.text += '\n' + table('dot.trunk.result.phone')[notice];
       if (from && !from.told) { from.told = true; audit('trunk-result', { hand: id, stop: String(m?.source?.stopReason ?? 'completed'), to: e.replyTo, task: from.task, tokens: from.tokens }); }
-      return { ...e, task: from?.task };
+      return { ...e, task: from?.request || from?.task, receipt: from?.receipt };
     },
     user: typedEvent,
   };
@@ -585,7 +605,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
           if (!unknown.has(kind)) { unknown.add(kind); audit('trunk-unknown-inbound', { kind }); }
           messages.push(m); continue;
         }
-        const e = { at, ...fromHost[kind](m) };
+        const e = { at, ...await fromHost[kind](m) };
         const recalled = e.kind === 'message' ? await recall(e) : '';
         const text = withRecall(envelope(e), recalled);
         messages.push({ ...m, content: [{ type: 'text', text }, ...(Array.isArray(m.content) ? m.content.filter((b) => b?.type === 'image') : [])] });
@@ -600,14 +620,33 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   ctx.on('session/event', (session, event) => {
     const hand = origins.get(session?.id);
     watched.get(session?.id)?.(event);
-    if (hand && event?.type === 'assistant/message') { hand.tokens += tokensOf(event.data?.usage); if (!hand.bench) spend.spent(event.data?.usage); }
-    // A hand that used her phone is done (its turn ended, however): the phone goes back to its home screen, unless
-    // another hand at work is on it — an app left open in front shows no notification for what comes into it.
-    if (hand && event?.type === 'tool/call' && PHONE_TOOLS.includes(String(event.data?.name ?? ''))) hand.phone = true;
+    const usage = hand && isModelResponse(event) && event.data?.usage;
+    if (usage) { hand.tokens += tokensOf(usage); if (!hand.bench) spend.spent(usage); }
+    // An intermediate message, a denied call or a cancelled turn cannot close the user's screen.
+    if (hand && event?.type === 'turn/start') hand.phoneNotice = hand.receipt = undefined;
+    if (hand && event?.type === 'tool/call') hand.choice = undefined;
+    if (hand?.phone && event?.type === 'assistant/message') hand.choice = phoneChoice(textOf(event.data?.message?.content));
     if (hand?.phone && event?.type === 'turn/end') {
       hand.phone = false;
+      const choice = event.data?.reason?.kind === 'completed' && hand.choice;
+      // Only an explicit handoff holds a task in front. Without a decision, leave idle return alone.
+      if (choice === 'handoff') phoneEnd = choice;
+      else if (choice !== 'home' || lastHome === 'unknown') phoneEnd ??= 'unconfirmed';
       const others = [...hands].some((id) => id !== session.id && origins.get(id)?.phone && ctx.get('agents')?.get?.(id)?.status === 'running');
-      if (!others) Promise.resolve().then(() => ctx.get('dshPhone')?.handDone?.()).then(() => audit('trunk-phone-home', { hand: session.id }), (err) => audit('trunk-phone-home', { hand: session.id, failed: head(err?.message, 160) }));
+      if (others) hand.phoneNotice = 'shared';
+      else {
+        const action = phoneEnd ?? 'home';
+        const done = { keep: action === 'handoff', homePressed: lastHome === 'pressed' };
+        phoneEnd = lastHome = undefined;
+        hand.phoneNotice = Promise.resolve().then(async () => {
+          if (action !== 'unconfirmed') await ctx.get('dshPhone').handDone(done);
+          audit('trunk-phone-' + action, { hand: session.id });
+          if (action === 'unconfirmed') return action;
+        }).catch(err => {
+          audit('trunk-phone-' + action, { hand: session.id, failed: head(err?.message, 160) });
+          return 'failed';
+        });
+      }
     }
     if (!sessionId || session?.id !== sessionId) return;
     if (event?.type === 'subagent/catalog' && event.data?.name && event.data?.childId) { named.set(String(event.data.name), String(event.data.childId)); bind(String(event.data.name)); }

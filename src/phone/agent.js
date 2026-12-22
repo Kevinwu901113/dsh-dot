@@ -20,9 +20,13 @@ const MAIN = 'dev.dshdot.phone.Main';
 
 /** Frames of a byte stream: 4-byte big-endian length, then that many bytes. `push(chunk)` → the whole frames so far. */
 export function frameReader() {
-  let buf = Buffer.alloc(0);
+  // A full-resolution screenshot can arrive in dozens of chunks. Join only at a frame boundary.
+  let parts = [], bytes = 0, need = 4;
   return (chunk) => {
-    buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
+    parts.push(chunk);
+    bytes += chunk.length;
+    if (bytes < need) return [];
+    let buf = parts.length === 1 ? chunk : Buffer.concat(parts, bytes);
     const out = [];
     while (buf.length >= 4) {
       const n = buf.readUInt32BE(0);
@@ -30,6 +34,9 @@ export function frameReader() {
       out.push(buf.subarray(4, 4 + n));
       buf = buf.subarray(4 + n);
     }
+    bytes = buf.length;
+    parts = bytes ? [buf] : [];
+    need = bytes < 4 ? 4 : 4 + buf.readUInt32BE(0);
     return out;
   };
 }
@@ -125,14 +132,17 @@ export function createAgent({ adb, spawn, connect = (port) => createConnection({
   }
 
   /** A command; its answer as a Buffer. An "ERR:" answer throws with the agent's words, a broken connection too —
-   *  that one, and no answer in time, with `sent: true`: the command went and may have run. */
+   *  a lost answer or input-unconfirmed has `sent: true`: the command may have run. */
   function call(cmd, ms) {
     const run = queue.then(async () => {
       const s = await ready();
       let b;
       // Past this point the command was written: no answer or a broken connection does not say whether it ran (`sent`).
       try { b = await ask(s, cmd, ms); } catch (err) { down(err.message); throw Object.assign(err, { sent: true }); }
-      if (isErr(b)) throw new Error(b.toString('utf8').slice(4));
+      if (isErr(b)) {
+        const why = b.toString('utf8').slice(4);
+        throw Object.assign(new Error(why), { sent: why === 'input-unconfirmed' });
+      }
       return b;
     });
     queue = run.catch(() => {});

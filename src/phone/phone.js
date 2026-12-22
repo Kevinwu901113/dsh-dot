@@ -6,6 +6,7 @@
 // watched (and operated by hand) on dsh's own pages; state (apps, logins) lives in the AVD's data partition and survives dsh restarts.
 import { PHONE_TOOLS } from '../tool-prefixes.js';
 import { KEYBOARD, createTyping, dumpUi, itemsFromNodes } from './typing.js';
+import { recognize } from './vision.js';
 import { createAgent } from './agent.js';
 import { createResident } from './resident.js';
 import { createPhoneTools, toolDefs, said as phoneSaid } from './tools.js';
@@ -294,6 +295,24 @@ export function decodePng(buf) {
   } catch { return null; }
 }
 
+// A changed clock or spinner elsewhere need not invalidate the words under the finger.
+// The box uses fractions of the image. Only the two frames under comparison are decoded.
+export function sameRegion(a, b, box) {
+  if (a.equals(b)) return true;
+  if (!box) return false;
+  const x = decodePng(a), y = decodePng(b);
+  if (!x || !y || x.width !== y.width || x.height !== y.height || x.bpp !== y.bpp) return false;
+  const [left, top, width, height] = box;
+  const l = Math.max(0, Math.floor(left * x.width)), r = Math.min(x.width, Math.ceil((left + width) * x.width));
+  const t = Math.max(0, Math.floor(top * x.height)), end = Math.min(x.height, Math.ceil((top + height) * x.height));
+  if (!(r > l && end > t)) return false;
+  for (let i = t; i < end; i++) {
+    const start = (i * x.width + l) * x.bpp, stop = (i * x.width + r) * x.bpp;
+    if (!x.pixels.subarray(start, stop).equals(y.pixels.subarray(start, stop))) return false;
+  }
+  return true;
+}
+
 const CRC = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
 const crc32 = (buf) => { let c = 0xffffffff; for (const b of buf) c = CRC[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
 /** Encode 8-bit RGB (bpp 3) or RGBA (bpp 4) rows as a PNG. */
@@ -308,18 +327,26 @@ export function encodePng({ width, height, bpp, pixels }) {
 
 export const ZOOM_MAX_SCALE = 3;
 const ZOOM_LONG_EDGE = 1200; // default output size: the long edge, unless scale says otherwise
+// The agent and the PNG fallback crop exactly the same screen pixels, including at the edges.
+function zoomBox(img, { x, y, w, h, scale }) {
+  const x0 = Math.max(0, Math.min(img.width - 1, Math.round(Number(x) || 0))), y0 = Math.max(0, Math.min(img.height - 1, Math.round(Number(y) || 0)));
+  const cw = Math.max(1, Math.min(img.width - x0, Math.round(Number(w) || 0))), ch = Math.max(1, Math.min(img.height - y0, Math.round(Number(h) || 0)));
+  const k = Math.min(ZOOM_MAX_SCALE, Math.max(1, Number(scale) > 0 ? Number(scale) : ZOOM_LONG_EDGE / Math.max(cw, ch)));
+  return { x: x0, y: y0, w: cw, h: ch, width: Math.round(cw * k), height: Math.round(ch * k), scale: k };
+}
+
 /**
  * Crop {x, y, w, h} (screen px; clamped to the image) out of a PNG and enlarge it `scale` times
  * (bilinear; ≤ ZOOM_MAX_SCALE; default: as large as fits ZOOM_LONG_EDGE, at least 1×).
  * → { png, x, y, w, h, scale, width, height } or { error }.
  */
-export function zoomPng(buf, { x, y, w, h, scale } = {}) {
+export function zoomPng(buf, region = {}, expected) {
   const img = decodePng(buf);
   if (!img) return { error: 'the screenshot is not a PNG this can read' };
-  const x0 = Math.max(0, Math.min(img.width - 1, Math.round(Number(x) || 0))), y0 = Math.max(0, Math.min(img.height - 1, Math.round(Number(y) || 0)));
-  const cw = Math.max(1, Math.min(img.width - x0, Math.round(Number(w) || 0))), ch = Math.max(1, Math.min(img.height - y0, Math.round(Number(h) || 0)));
-  const k = Math.min(ZOOM_MAX_SCALE, Math.max(1, Number(scale) > 0 ? Number(scale) : ZOOM_LONG_EDGE / Math.max(cw, ch)));
-  const ow = Math.max(1, Math.round(cw * k)), oh = Math.max(1, Math.round(ch * k)), { bpp } = img;
+  if (expected && (expected.width !== img.width || expected.height !== img.height)) {
+    return { error: `${phoneSaid('rotated')} ${phoneSaid('bounds', img)}` };
+  }
+  const { x: x0, y: y0, w: cw, h: ch, width: ow, height: oh, scale: k } = zoomBox(img, region), { bpp } = img;
   const out = Buffer.alloc(ow * oh * bpp), src = img.pixels, stride = img.width * bpp;
   for (let j = 0; j < oh; j++) {
     const sy = Math.min(ch - 1, Math.max(0, (j + 0.5) / k - 0.5)), y1 = Math.floor(sy), y2 = Math.min(ch - 1, y1 + 1), fy = sy - y1;
@@ -456,7 +483,12 @@ export function apply(ctx, config = {}, deps = {}) {
   const press = (fast, slow) => viaAgent(fast, slow, true);
   // What is on the screen, as items (typing.js): the agent's reading of the main display, else uiautomator's (it can
   // read only while the agent does not hold UiAutomation — which is when this is reached).
-  const fromDump = (d) => ({ items: itemsFromNodes(d), pkg: (d?.windows ?? []).find((w) => w?.type === 1 && w.pkg)?.pkg });
+  const fromDump = (d) => {
+    const windows = d?.windows ?? [];
+    const app = windows.find((w) => w.type === 1 && w.focused && w.pkg) ?? windows.find((w) => w.type === 1 && w.pkg);
+    const scroll = d?.scroll && d.scroll[0] === app?.id ? d.scroll.slice(1) : null;
+    return { items: itemsFromNodes(d), size: d?.size, pkg: app?.pkg, window: app?.id, bounds: app?.root?.bounds, busy: d?.waited < 0, scroll };
+  };
   phone.screenItems = async () => {
     const { items } = await viaAgent(async () => fromDump(await agent.json('dump display=0')), async () => ({ items: await dumpUi((cmd) => phone.shell(cmd)) }));
     phone.lastScreen = { items, at: Date.now() };
@@ -543,8 +575,11 @@ export function apply(ctx, config = {}, deps = {}) {
     },
   });
   phone.resident = resident;
-  /** A hand that used the phone is done: her resident apps back to their display, the main one to the home screen. */
-  phone.handDone = async () => { await resident.putBack(); await phone.shell('input keyevent KEYCODE_HOME'); };
+  /** A user taking over needs the same page on the main display. */
+  phone.handDone = async ({ keep = false, homePressed = false } = {}) => {
+    await resident.putBack({ keep });
+    if (!keep && !homePressed) await phone.shell('input keyevent KEYCODE_HOME');
+  };
   const shade = createShadeWatch({
     // Not while she is booting or down: every poll would fail and fill the log (one line per 4 s).
     readShade: async () => { if (!phone.isReady) throw Object.assign(new Error('phone not ready'), { quiet: true }); return (await phone.adbExec(['shell', 'dumpsys', 'notification', '--noredact'], { env: env(), timeout: 10_000 })).stdout; },
@@ -936,7 +971,8 @@ export function apply(ctx, config = {}, deps = {}) {
   // The live view rides on dsh's own web server and login (see src/web-auth.js): no port of its own.
   if (cfg.liveView) {
     ctx.inject(['webServer', 'connection'], (c) => c.effect(() => {
-      const view = (deps.mountLiveView ?? mountLiveView)({ webServer: c.webServer, connection: c.connection, screenshot: phone.screenshot, openStream: cfg.liveStream ? phone.openScreenStream : undefined, shell: (cmd) => { resident.used(); return phone.shell(cmd); }, ready: () => phone.isReady, logger, name: cfg.avd });
+      const displaySize = async () => agent.up ? (await agent.json('displays')).find((d) => d.id === 0) : null;
+      const view = (deps.mountLiveView ?? mountLiveView)({ webServer: c.webServer, connection: c.connection, screenshot: phone.screenshot, displaySize, openStream: cfg.liveStream ? phone.openScreenStream : undefined, shell: (cmd) => { resident.used(); return phone.shell(cmd); }, ready: () => phone.isReady, logger, name: cfg.avd });
       phone.liveViewUrl = localUrl(c.webServer, `${LIVE_VIEW_PATH}/`) || `${LIVE_VIEW_PATH}/`;
       return () => { view.close(); phone.liveViewUrl = undefined; };
     }, 'dsh-dot/phone: live view'));
@@ -949,7 +985,7 @@ export function apply(ctx, config = {}, deps = {}) {
     read: async () => {
       const d = await viaAgent(async () => fromDump(await agent.json('dump display=0')), async () => ({ items: await dumpUi((cmd) => phone.shell(cmd)), pkg: (await phone.foreground()).split('/')[0] }));
       phone.lastScreen = { items: d.items, at: Date.now() };
-      return { items: d.items, app: { pkg: d.pkg, name: (await labels())[d.pkg] } };
+      return { ...d, app: { pkg: d.pkg, name: (await labels())[d.pkg] } };
     },
     // The screen once it is quiet, waited for on the phone (one round trip): the agent counts the main display's own
     // accessibility events, so an app kept on another display does not keep it from being quiet. Without the agent
@@ -957,9 +993,9 @@ export function apply(ctx, config = {}, deps = {}) {
     settle: async () => {
       if (!phone.isReady || !agent.up) return null;
       try {
-        const d = fromDump(await agent.json('settle display=0 idle_ms=250 timeout_ms=1500', 5000));
+        const d = fromDump(await agent.json('settle display=0 idle_ms=140 timeout_ms=1500', 5000));
         phone.lastScreen = { items: d.items, at: Date.now() };
-        return { items: d.items, app: { pkg: d.pkg, name: (await labels())[d.pkg] } };
+        return { ...d, app: { pkg: d.pkg, name: (await labels())[d.pkg] } };
       } catch { return null; }
     },
     size: async () => { const m = /(\d+)x(\d+)\s*$/.exec(String(await phone.shell('wm size')).trim()); return m ? { width: Number(m[1]), height: Number(m[2]) } : null; },
@@ -999,20 +1035,45 @@ export function apply(ctx, config = {}, deps = {}) {
     type: async (text, opts = {}) => {
       // setText replaces the field. Append through the IME, never reconstruct it from display text.
       if (!opts.clear) return typing.type(text, opts);
-      if (phone.isReady) {
-        try {
-          // The words went to the field and no answer came: they may be in it, so not typed again through the input method.
-          const r = await agent.json(`text b64=${Buffer.from(String(text ?? ''), 'utf8').toString('base64')}`).catch((err) => { throw err?.sent ? unknownError(err) : err; });
-          const verified = r.password ? null : String(r.now ?? '').replace(/\s+/g, '').includes(String(text ?? '').replace(/\s+/g, ''));
-          if (opts.submit && verified !== false) await backend.key('ENTER');
-          audit({ kind: 'typed', chars: [...String(text ?? '')].length, verified, submit: Boolean(opts.submit && verified !== false), via: 'agent' });
-          return { typed: [...String(text ?? '')].length, verified, ...(!r.password && r.now ? { field: String(r.now).slice(0, 200) } : {}), ...(opts.submit ? { submitted: verified !== false } : {}), ...(opts.clear && !text ? { cleared: true } : {}) };
-        } catch (err) { if (err?.unknown) throw err; logger.debug?.(`phone agent text: ${err.message}; through the input method`); }
+      if (!phone.isReady) return typing.type(text, opts);
+      let bytes;
+      try {
+        bytes = await agent.call(`text b64=${Buffer.from(text, 'utf8').toString('base64')}`);
+      } catch (err) {
+        if (err?.sent) throw unknownError(err);
+        logger.debug?.(`phone agent text: ${err.message}; through the input method`);
+        return typing.type(text, opts);
       }
-      return typing.type(text, opts);
+      // A readback or Enter failure cannot undo the write. Never send the text again.
+      const r = JSON.parse(bytes.toString('utf8'));
+      const verified = r.password ? null : r.now === text;
+      const submitted = Boolean(opts.submit && verified !== false);
+      if (submitted) await backend.key('ENTER');
+      const typed = [...text].length;
+      audit({ kind: 'typed', chars: typed, verified, submit: submitted, via: 'agent' });
+      return { typed, verified, submitted, field: r.password ? undefined : r.now?.slice(0, 200), cleared: verified && !text };
     },
-    picture: () => viaAgent(async () => ({ data: await agent.call('screenshot display=0 size=1280 q=80', 20_000), mediaType: 'image/jpeg' }), async () => ({ data: await phone.screenshot(), mediaType: 'image/png' })),
-    zoom: async (region) => { const z = zoomPng(await phone.screenshot(), region); if (z.error) throw new Error(z.error); return { data: z.png, mediaType: 'image/png', scale: z.scale }; },
+    recognize, sameRegion,
+    picture: (size) => viaAgent(async () => {
+      // Only a rotated display reading can tell us the native dimensions.
+      if (size?.rotation == null) return { data: await agent.call('screenshot display=0 size=1280 q=80', 20_000), mediaType: 'image/jpeg' };
+      const edge = Math.max(size.width, size.height);
+      return { data: await agent.call(`screenshot display=0 size=${edge} format=png`, 20_000), mediaType: 'image/png' };
+    }, async () => ({ data: await phone.screenshot(), mediaType: 'image/png' })),
+    zoom: async (region, size, source) => {
+      const crop = async () => {
+        const z = zoomPng(source?.data ?? await phone.screenshot(), region, size);
+        if (z.error) throw new Error(z.error);
+        return { ...z, data: z.png, mediaType: 'image/png' };
+      };
+      if (source || !size) return crop();
+      return viaAgent(async () => {
+        const z = zoomBox(size, region);
+        const data = await agent.call(`screenshot display=0 x=${z.x} y=${z.y} w=${z.w} h=${z.h} outW=${z.width} outH=${z.height}`, 20_000);
+        if (pictureType(data) !== 'image/png') throw new Error('phone agent gave no crop');
+        return { ...z, scale: Math.round(z.scale * 100) / 100, data, mediaType: 'image/png' };
+      }, crop);
+    },
   };
   // The apps one can open, by package with the name a person sees (cached a minute).
   let labelCache = { at: 0, map: {} };
@@ -1045,7 +1106,7 @@ export function apply(ctx, config = {}, deps = {}) {
   const tools = createPhoneTools({ backend, audit, secret: (app) => phone.accounts.secret(app) });
   phone.tools = tools;
   // What each call lands on, for whoever holds calls back before they run (src/lands.js).
-  ctx.effect(() => { const offs = PHONE_TOOLS.map((n) => registerLands(n, (input) => tools.lands(n, input))); return () => { for (const f of offs) f(); }; }, 'dsh-dot/phone: what its calls land on');
+  ctx.effect(() => { const offs = PHONE_TOOLS.map((n) => registerLands(n, (input, session) => tools.lands(n, input, session))); return () => { for (const f of offs) f(); }; }, 'dsh-dot/phone: what its calls land on');
 
   // Her app accounts. Registered whatever the emulator's state, so her conversation and her hands both have it.
   ctx.effect(() => { const offs = [registerLands('account', async () => null), registerHers('account')]; return () => { for (const f of offs) f(); }; }, 'dsh-dot/phone: account is hers and her hands\'');
@@ -1075,11 +1136,11 @@ export function apply(ctx, config = {}, deps = {}) {
       scope.effect(() => scope.tools.register({
         ...def,
         output: { schema: { type: 'object', properties: { text: { type: 'string' } }, additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: String(v?.text ?? '') }, ...(v?.image ? [{ type: 'image', attachment: v.image }] : [])] },
-        async execute(args) {
-          const r = await tools.run(def.name, args);
+        async execute(args, exec) {
+          const r = await tools.run(def.name, args, exec?.agent?.session);
           const p = r.image ? await picture(r.image, { store: ctx.get?.('attachments'), said: phoneSaid, warn: (m) => logger.warn(`phone picture: ${m}`) }) : null;
           audit({ kind: 'phone-tool', tool: def.name, error: Boolean(r.error), lines: String(r.text ?? '').split('\n').length, ...(p ? { image: Boolean(p.image) } : {}) });
-          return { text: p ? `${r.text}\n${p.line}` : r.text, ...(r.error ? { error: true } : {}), ...(p?.image ? { image: p.image } : {}) };
+          return { text: p ? `${r.text}\n${p.line}` : r.text, ...(r.receipt ? { receipt: r.receipt } : {}), ...(r.error ? { error: true } : {}), ...(p?.image ? { image: p.image } : {}) };
         },
       }), `dsh-dot/phone: ${def.name}`);
     }

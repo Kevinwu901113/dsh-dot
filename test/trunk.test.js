@@ -176,7 +176,7 @@ test('trunk system prompt: how it works, her card exactly as on disk, her memory
   assert.ok(order.every((x, i) => x > 0 && (!i || x > order[i - 1])), `the note, then how to use hands, reminders and ask, then his card, then her memory: ${order}`);
   assert.doesNotMatch(text.slice(0, mem), /记忆（|write、edit 改/, 'the behaviour note no longer tells her about her memory');
   assert.doesNotMatch(text.slice(0, card), /可以去找他|一阵没人说话/);
-  assert.match(text, /手看不到这里的对话.*prompt.*原话、限制和已知结果/);
+  assert.match(text, /手看不到这里的对话.*prompt.*引用.*原话.*必要的背景、限制和已知结果/);
   assert.match(text, /interrupt_agent.*实际结果/);
   assert.doesNotMatch(systemText({ memory: '' }), /ask/, 'no ask set up: not mentioned');
   assert.match(systemText({ memory: '  ' }), /# 你的记忆 \[0% — 2\/3,600 字\][\s\S]*\n\n（还是空的）$/);
@@ -440,6 +440,8 @@ test('trunk wiring: a message opens her conversation with the dot-chat preset; h
   await new Promise((r) => setTimeout(r, 40));
   assert.equal(a.steered.length, 1); assert.match(a.steered[0].content[0].text, /群 777\n\[不是他 123\]（昵称：阿满）：@木槿 在不在/);
   const sendTool = a.ctx.tools.registered[0];
+  const { bubbles } = sendTool.parameters.properties;
+  assert.deepEqual([bubbles.minItems, bubbles.maxItems], [1, 3]);
   const r = await sendTool.execute({ bubbles: ['在'] });
   assert.equal(r.to, 'group:777'); assert.equal(h.qq.sent.at(-1).to, 'group:777');
   assert.match(sendTool.output.render({}, r)[0].text, /发出去了 1 条（group:777）：\n「在」/);
@@ -545,7 +547,14 @@ test('trunk preset: cordis.patch.yml declares dot-chat with only her files and c
   // one hands preset, naming none of the tools of the hands before it (done, ask_her, wait_for); none a place
   const at2 = yml.indexOf('        id: dot-hands\n');
   assert.ok(at2 > 0);
-  assert.doesNotMatch(yml.slice(at2, yml.indexOf('\n- insert:', at2)), /ask_her|wait_for|\bdone\b|dsh-dot-life/);
+  const hands = yml.slice(at2, yml.indexOf('\n- insert:', at2));
+  assert.doesNotMatch(hands, /ask_her|wait_for|\bdone\b|dsh-dot-life/);
+  assert.match(block, /thresholdRatio: 0\.1\s+retainTokens: 24000/);
+  assert.match(block, /- id: tool-result-pruner/);
+  assert.match(hands, /- id: compaction-basic/);
+  assert.doesNotMatch(hands, /modelPolicies:|thresholdRatio:|retainRatio:/, 'hands use the host compression defaults');
+  assert.match(hands, /toolResultPruner: true/);
+  assert.doesNotMatch(hands, /- id: tool-result-pruner/, 'never strip the middle of a result before the hand has read it');
   assert.doesNotMatch(yml, /dot-hands-(phone|computer|web|host)/);
 });
 
@@ -866,6 +875,7 @@ test('trunk valve: one rule, money, before every call of hers and of her hands �
   // her browser's, over a fake page on a money host
   const page = { url: 'https://pay.alipay.com/cashier', title: '收银台', tree: [{ role: 'button', name: '返回', ref: 'e1' }, { role: 'textbox', name: '备注', ref: 'e2' }], tabs: [], tab: 0, dialog: null, chooser: false, downloads: [] };
   const browser = createBrowserTools({ backend: { read: async () => ({ ...page, tree: structuredClone(page.tree) }) }, sleep: async () => {} });
+  await browser.run('browser_look', {});
   const offs = [...PHONE_TOOLS.map((n) => registerLands(n, (input) => tools.lands(n, input))), ...COMPUTER_TOOLS.map((n) => registerLands(n, (input) => browser.lands(n, input))), registerLands('boom', async () => { throw new Error('lands broke'); })];
   const webEffects = [];
   applyWeb({ effect: (fn) => webEffects.push(fn()) });
@@ -889,6 +899,7 @@ test('trunk valve: one rule, money, before every call of hers and of her hands �
   assert.match(await call('web_fetch', { url: 'weixin://dl/pay' }), /^这一步不做：打开一个付款的链接/, 'a link is a link, wherever it is');
   // inside the money app: any acting call is refused; looking, waiting, going home and back are not
   phone.at = { pkg: 'com.eg.android.AlipayGphone', name: '支付宝' };
+  await tools.run('phone_look', {});
   assert.match(await call('phone_tap', { target: 2 }), /^这一步不做：在 支付宝（com\.eg\.android\.AlipayGphone） 里点 \[2\] 按钮「安装」/);
   assert.match(await call('phone_type', { into: 1, text: '你好' }), /^这一步不做：在 支付宝（com\.eg\.android\.AlipayGphone） 里往 \[1\] 输入框「备注」\S* 打字。/);
   assert.match(await call('phone_open', { app: '支付宝' }), /^这一步不做：打开 支付宝（com\.eg\.android\.AlipayGphone）/);
@@ -1265,16 +1276,121 @@ async function startHand(h, id, name, input, { catalogFirst = true } = {}) {
   return kid;
 }
 
+test('phone handoff: only the final decision of a hand that used the phone counts', async t => {
+  const h = host(), get = h.ctx.get, actions = [];
+  h.ctx.get = n => n === 'dshPhone' ? { handDone: async ({ keep = false } = {}) => actions.push(keep) } : get(n);
+  bootNew(h, { tickMs: 1e9 });
+  t.after(() => h.stop());
+  h.qq.emit(msg({ text: '查看草稿' }));
+  await new Promise(r => setTimeout(r, 40));
+  const a = await startHand(h, 'a', 'agent-a', { prompt: '查看草稿' });
+  const b = await startHand(h, 'b', 'agent-b', { prompt: '看标题' });
+  const emit = (kid, type, data) => h.emit('session/event', kid.session, { type, data });
+  const use = async (kid, name, input = {}, value = {}) => {
+    await emit(kid, 'tool/call', { name });
+    const exec = { agent: kid, name, input };
+    await h.emit('tools/execute', exec, async () => {});
+    await h.emit('tools/result', exec, { value });
+  };
+  const say = (kid, text) => emit(kid, 'assistant/message', { message: { role: 'assistant', content: [{ type: 'text', text }] } });
+  const end = async (kid, kind = 'completed') => { await emit(kid, 'turn/end', { reason: { kind } }); await settle(); };
+  const answer = '还需要本人决定。\n手机：用户接手';
+  await use(a, 'bash'); await say(a, answer); await end(a);
+  assert.deepEqual(actions, []);
+  await use(a, 'phone_open'); await use(a, 'phone_wait'); await say(a, '已看完。\n手机：使用完毕'); await end(a);
+  await use(a, 'phone_open'); await use(a, 'phone_wait'); await say(a, answer); await end(a);
+  const [delivered] = textsOf(await stepOf(h)([settledMsg(a.id, 'completed', ['Its closing message:', answer])]));
+  assert.match(delivered, /还需要本人决定/);
+  assert.match(delivered, /手机：用户接手/);
+  await use(a, 'phone_look'); await say(a, answer); await end(a);
+  assert.deepEqual(actions, [false, true, true]);
+  await use(a, 'phone_look'); await say(a, answer); await use(a, 'phone_tap'); await say(a, '原文有「手机：用户接手」。'); await end(a);
+  const [unknown] = textsOf(await stepOf(h)([settledMsg(a.id, 'completed', ['Its closing message:', '我读到了。'])]));
+  assert.match(unknown, /去向未确认/);
+  await use(a, 'phone_tap'); await say(a, '已看完。\n手机：使用完毕'); await end(a, 'aborted');
+  assert.deepEqual(actions.slice(3), [], 'missing or interrupted decisions leave the phone to its ordinary idle policy');
+  assert.equal(h.audit.filter(e => e.event === 'trunk-phone-unconfirmed').length, 2);
+  h.agents.set(b.id, b); b.status = 'running';
+  await use(a, 'phone_open'); await use(b, 'phone_look');
+  await say(a, answer); await end(a);
+  assert.equal(actions.length, 3, 'another hand is still using the phone');
+  await say(b, '已读完\n手机：使用完毕'); await end(b);
+  await use(a, 'phone_open'); await say(a, '读完\n手机：使用完毕'); await end(a);
+  assert.deepEqual(actions.slice(3), [true, false], 'handoff survives overlap, not a later task');
+  assert.equal(h.audit.filter(e => e.event === 'trunk-phone-handoff').length, 3);
+  for (const last of ['手机：使用完毕', '手机：用户接手']) {
+    await use(a, 'phone_look'); await use(b, 'phone_look');
+    await say(a, '只读到这里'); await end(a);
+    await say(b, last); await end(b);
+  }
+  assert.deepEqual(actions.slice(5), [true], 'an undecided hand blocks Home but only an explicit handoff pins the page');
+
+  const cleanup = [];
+  h.ctx.get = n => n === 'dshPhone' ? { handDone: async opts => cleanup.push(opts) } : get(n);
+  for (const next of ['phone_look', 'phone_open']) {
+    await use(a, 'phone_key', { key: 'home' }); await use(a, next);
+    await say(a, '好了\n手机：使用完毕'); await end(a);
+  }
+  assert.deepEqual(cleanup, [{ keep: false, homePressed: true }, { keep: false, homePressed: false }]);
+  await use(a, 'phone_key', { key: 'home' }, { error: true, receipt: '未收到回执' });
+  await say(a, '结束\n手机：使用完毕'); await end(a);
+  assert.equal(cleanup.length, 2, 'a lost Home receipt causes neither another press nor a handoff');
+  await emit(a, 'turn/start', {});
+  await use(a, 'bash'); await say(a, '读完'); await end(a);
+  const [other] = textsOf(await stepOf(h)([settledMsg(a.id, 'completed', ['Its closing message:', '读完'])]));
+  assert.doesNotMatch(other, /去向未确认/);
+  h.ctx.get = n => n === 'dshPhone' ? { handDone: async () => { throw Error('disconnected'); } } : get(n);
+  await use(a, 'phone_open'); await say(a, '好了\n手机：使用完毕'); await end(a);
+  const [failed] = textsOf(await stepOf(h)([settledMsg(a.id, 'completed', ['Its closing message:', '好了\n手机：使用完毕'])]));
+  assert.match(failed, /收尾失败/);
+});
+
+test('hand return: review an actual touch without touching again, even after the hand only reports text', async t => {
+  const h = host();
+  bootNew(h, { tickMs: 1e9 });
+  t.after(() => h.stop());
+  h.qq.emit(msg({ text: '点一下，核对状态' }));
+  await new Promise(r => setTimeout(r, 40));
+  const first = await startHand(h, 'm1', 'agent-m1', { prompt: '点一下，再核对状态' });
+  const other = await startHand(h, 'm2', 'agent-m2', { prompt: '看状态' });
+  const touches = [];
+  const read = async () => ({ items: [{ words: '0037', x: 200, y: 510 }, { words: 'unrelated', x: 300, y: 600 }] });
+  const phone = createPhoneTools({ backend: {
+    read, settle: read, tap: (...point) => touches.push(point), doubleTap: (...point) => touches.push(point, point),
+  }, sleep: async () => {} });
+  const run = async (agent, name, input = {}) => {
+    const value = await phone.run(name, input, agent.session);
+    await h.emit('tools/result', { name, input, agent }, { isError: false, value });
+  };
+  await run(first, 'phone_tap', { target: '0037' });
+  await run(first, 'phone_look');
+  await run(other, 'phone_tap', { target: 'missing' });
+  await h.emit('agent/disposed', { agent: first });
+  const answer = id => settledMsg(id, 'completed', ['Its closing message:', '看到了。']);
+  const [b, a] = textsOf(await stepOf(h)([answer('m2'), answer('m1')]));
+  assert.match(a, /手机回执.*0037.*200,510/);
+  assert.doesNotMatch(a, /unrelated/);
+  assert.doesNotMatch(b, /手机回执|0037/);
+  assert.deepEqual(touches, [[200, 510]]);
+  assert.equal(h.qq.sent.length, 0);
+  const again = await startHand(h, 'm3', 'agent-m3', { prompt: '再连点两下' });
+  await run(again, 'phone_tap', { target: '0037', twice: true });
+  assert.match(textsOf(await stepOf(h)([answer('m3')]))[0], /手机回执.*连点两下/);
+  assert.equal(touches.length, 3);
+});
+
 test('hand return: a clean stop reports what was asked and what was found, without certifying the outcome', async t => {
   const h = host();
   bootNew(h, { tickMs: 1e9 });
   t.after(() => h.stop());
   h.qq.emit(msg({ text: '查两场的座位号' }));
   await new Promise(r => setTimeout(r, 40));
-  await startHand(h, 'm1', 'agent-m1', { prompt: '查两场的座位号' });
+  const prompt = '查两场的座位号。' + '附注'.repeat(40) + '只读，保留 012 和 012。';
+  await startHand(h, 'm1', 'agent-m1', { description: '查号', prompt });
   const [text] = textsOf(await stepOf(h)([settledMsg('m1', 'completed', ['Its closing message:', '只查到第一场。'])]));
   assert.doesNotMatch(text, /办完了/);
-  assert.match(text, /查两场的座位号/);
+  assert.ok(text.includes(prompt));
+  assert.doesNotMatch(JSON.stringify(h.audit.filter((e) => e.event === 'trunk-result')), /附注/);
   assert.match(text, /只查到第一场。$/);
 });
 
@@ -1303,9 +1419,9 @@ test('trunk origins: a hand and a reminder come back saying where a send went wh
   await h.emit('agent/disposed', { agent: a1 });
   // each comes back to its own place, whatever came in between and in whatever order
   let d = await step([settledMsg('c2', 'completed', ['Its closing message:', '多云'])]);
-  assert.deepEqual(textsOf(d), [`${S}委派摘要「查东莞明天天气」\n手已返回（来处：群 888）\n多云`]); assert.equal(t.replyTo(), 'group:888');
+  assert.deepEqual(textsOf(d), [`${S}当时交代「查东莞明天天气」\n以下是内部回报。需要回复时用 send。\n手已返回（来处：群 888）\n多云`]); assert.equal(t.replyTo(), 'group:888');
   d = await step([settledMsg('c1', 'completed', ['Its closing message:', '换好了'])]);
-  assert.deepEqual(textsOf(d), [`${S}委派摘要「换封面」\n手已返回（来处：群 777）\n换好了`]); assert.equal(t.replyTo(), 'group:777');
+  assert.deepEqual(textsOf(d), [`${S}当时交代「把介绍页的封面换成这张」\n以下是内部回报。需要回复时用 send。\n手已返回（来处：群 777）\n换好了`]); assert.equal(t.replyTo(), 'group:777');
   await step([settledMsg('c1', 'completed', ['Its closing message:', '换好了'])]);
   assert.deepEqual(h.audit.filter((e) => e.event === 'trunk-result').map(({ hand, stop, to, task, tokens }) => ({ hand, stop, to, task, tokens })), [{ hand: 'c2', stop: 'completed', to: 'group:888', task: '查东莞明天天气', tokens: 0 }, { hand: 'c1', stop: 'completed', to: 'group:777', task: '换封面', tokens: 1200 }], 'audited once each');
   // the reminders, the same words, due after a restart: each to the group it was set in
@@ -1406,13 +1522,16 @@ test('trunk hands\' day: what all her hands use in a local day is counted agains
   const kid = await startHand(h, 'c1', 'agent-1', { prompt: '查' });
   await h.emit('session/event', { id: 'c1' }, used(1500));
   assert.equal(hand(), undefined);
-  await h.emit('session/event', { id: 'c1' }, used(600));
+  const summary = { type: 'compaction/summary', data: { usage: { inputTokens: 50, cacheReadTokens: 500, cacheWriteTokens: 30, outputTokens: 20 } } };
+  await h.emit('session/event', { id: 'c1' }, summary);
+  await h.emit('session/event', { id: 'c1' }, { ...summary, type: 'compaction/end' });
+  await h.emit('session/event', { id: 's1' }, summary);
   await h.emit('session/event', { id: 'someone-else' }, used(9e6));
   assert.equal(hand(), '今天手已经用了 2,100 token，到了一天的上限（2,000），这件先不交给手。明天重新算；急的话跟他说一声。');
   assert.equal(h.audit.filter((e) => e.event === 'trunk-hands-over').length, 1);
   await h.emit('agent/disposed', { agent: kid });
   assert.equal(JSON.parse(readFileSync(join(h.dsh, 'dsh-dot-trunk.json'), 'utf8')).hands.tokens, 2100, 'kept when a hand ends');
-  // a hand that used her phone, done: the phone goes back to its home screen (one that did not, leaves it)
+  // A tool request that never reached execution leaves the phone alone.
   {
     const h4 = host(), keys = [];
     const get4 = h4.ctx.get; h4.ctx.get = (n) => (n === 'dshPhone' ? { handDone: async () => { keys.push('home'); } } : get4(n));
@@ -1426,8 +1545,8 @@ test('trunk hands\' day: what all her hands use in a local day is counted agains
     await h4.emit('session/event', { id: 'c1' }, { type: 'tool/call', data: { name: 'phone_tap' } });
     await h4.emit('session/event', { id: 'c1' }, { type: 'turn/end' });
     await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual(keys, ['home']);
-    assert.equal(h4.audit.filter((e) => e.event === 'trunk-phone-home').length, 1);
+    assert.deepEqual(keys, []);
+    assert.equal(h4.audit.filter((e) => e.event === 'trunk-phone-home').length, 0);
     h4.stop();
   }
   // one hand past dot.handTaskTokens: none of its calls runs any more
@@ -1438,7 +1557,7 @@ test('trunk hands\' day: what all her hands use in a local day is counted agains
     const call = () => pre({ name: 'bash', input: { command: 'ls' }, agent: k3 }, async () => 'ran');
     await h3.emit('session/event', { id: 'c1' }, used(900));
     assert.equal(await call(), 'ran');
-    await h3.emit('session/event', { id: 'c1' }, used(200));
+    await h3.emit('session/event', { id: 'c1' }, { ...used(200), type: 'compaction/summary' });
     assert.deepEqual(await call(), { kind: 'deny', reason: '这件事你已经用了 1,100 token，到了一只手的上限（1,000），工具不能再用了。现在就停：把办到哪一步、卡在哪里如实说清楚，作为你的结果。' });
     await call();
     assert.equal(h3.audit.filter((e) => e.event === 'trunk-hand-over').length, 1);
@@ -1599,6 +1718,8 @@ test('trunk bench (development): a plan of hands with a fixed input, one after a
       const w = watchers.get(childId);
       w({ type: 'tool/call', data: { name: 'phone_look' } }); w({ type: 'tool/result', data: { message: {} } }); w({ type: 'tool/call', data: { name: 'phone_swipe' } }); w({ type: 'tool/result', data: { message: { isError: true } } });
       w({ type: 'assistant/message', data: { usage: { inputTokens: 1000, cacheReadTokens: 800, outputTokens: 20 } } });
+      w({ type: 'compaction/summary', data: { usage: { inputTokens: 50, cacheReadTokens: 10, outputTokens: 12 } } });
+      w({ type: 'compaction/end' });
       ok({ stopReason: 'completed', output: [{ type: 'text', text: '电量 100\n在充电' }] });
     }, 5)) };
   } };
@@ -1611,6 +1732,9 @@ test('trunk bench (development): a plan of hands with a fixed input, one after a
   assert.equal(b.running(), '');
   const all = readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l)), rows = all.filter((r) => r.label !== 'C'), c = all.find((r) => r.label === 'C');
   assert.deepEqual([c.ok, c.before, c.start, c.checked], [true, ['300000'], ['300000'], ['300000']], 'judged by the state it left');
+  assert.equal(c.requests, 1, 'one model response with two tool calls');
+  assert.equal(c.tokens, 1820);
+  assert.deepEqual(c.summary, { requests: 1, unmetered: 0, in: 50, cached: 10, out: 12, tokens: 72 });
   assert.equal(shells.at(-1), 'settings put system screen_off_timeout 60000', 'the plan\'s after, once at the end');
   assert.deepEqual(rows.map((r) => [r.label, r.i, r.effort, r.note, r.stop, r.steps, r.failed, r.in, r.cached, r.out, r.tools, r.said]), [['A', 0, 'none', false, 'completed', 2, 1, 1000, 800, 20, 'phone_look phone_swipe', '电量 100 / 在充电'], ['B', 0, 'low', true, 'completed', 2, 1, 1000, 800, 20, 'phone_look phone_swipe', '电量 100 / 在充电'], ['A', 1, 'none', false, 'completed', 2, 1, 1000, 800, 20, 'phone_look phone_swipe', '电量 100 / 在充电'], ['B', 1, 'low', true, 'completed', 2, 1, 1000, 800, 20, 'phone_look phone_swipe', '电量 100 / 在充电']]);
   assert.deepEqual(rows.map((r) => r.ok), [true, false, true, false], 'judged by what its last words must hold');
@@ -1618,6 +1742,29 @@ test('trunk bench (development): a plan of hands with a fixed input, one after a
   assert.deepEqual(prepared, [{ effort: 'none', note: undefined }, null, { effort: 'low', note: '下拉要慢' }, null, { effort: undefined, note: undefined }, null, { effort: 'none', note: undefined }, null, { effort: 'low', note: '下拉要慢' }, null], 'set for the hand being made, and taken back at once');
   assert.deepEqual(shells.filter((l) => l.startsWith('input')), ['input keyevent KEYCODE_HOME', 'input keyevent KEYCODE_HOME']);
   assert.equal(watchers.size, 0);
+});
+
+test('trunk bench: a hand and its summary count in the run but leave the day alone', async (t) => {
+  const h = host(), trunk = bootNew(h, { tickMs: 1e9 });
+  t.after(h.stop);
+  await trunk.deliver({ kind: 'system', text: '空闲' });
+  const childId = 'bench-1', kid = asChild(child(childId));
+  const result = Promise.withResolvers();
+  her(h).ctx.get = (name) => name === 'subagents' ? { startActivation: async () => {
+    await h.emit('agent/created', { agent: kid });
+    return { childId, result: result.promise };
+  } } : undefined;
+  writeFileSync(join(h.dsh, 'bench.json'), JSON.stringify({ runs: [{ prompt: '看一眼' }] }));
+  await h.cmd().handler({ rawInput: 'trunk bench bench.json' });
+  await new Promise(setImmediate);
+  await h.emit('session/event', { id: childId }, used(500));
+  await h.emit('session/event', { id: childId }, { ...used(200), type: 'compaction/summary' });
+  await h.emit('session/event', { id: childId }, { type: 'compaction/summary', data: {} });
+  result.resolve({ stopReason: 'completed' });
+  await new Promise(setImmediate);
+  const row = JSON.parse(readFileSync(join(h.dsh, 'dsh-dot-bench.jsonl'), 'utf8'));
+  assert.deepEqual([row.tokens, row.summary.tokens, row.summary.unmetered], [500, 200, 1]);
+  assert.match(trunk.status(), /手的用量：今天 0 token/);
 });
 
 test('trunk night: a message while the diary finishes cancels compaction, even after its turn ends', async () => {

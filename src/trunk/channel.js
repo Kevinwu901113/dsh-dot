@@ -162,7 +162,7 @@ export const typedEvent = (m) => ({ kind: 'message', place: 'dsh', from: 'owner'
 export const sendTool = (ch, said) => ({
   name: 'send',
   description: prompt('dot.trunk.send-tool'),
-  parameters: { type: 'object', properties: { to: { type: 'string' }, bubbles: { type: 'array', items: { type: 'string' } }, images: { type: 'array', items: { type: 'string' } }, sticker: { type: 'string' } }, additionalProperties: false },
+  parameters: { type: 'object', properties: { to: { type: 'string' }, bubbles: { type: 'array', minItems: 1, maxItems: 3, items: { type: 'string' } }, images: { type: 'array', items: { type: 'string' } }, sticker: { type: 'string' } }, additionalProperties: false },
   output: { schema: { type: 'object', properties: { status: { type: 'string' } }, required: ['status'], additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: sentText(v) }] },
   execute: async (args) => {
     const r = await ch.send(args);

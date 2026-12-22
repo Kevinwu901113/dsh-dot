@@ -166,24 +166,27 @@ document.addEventListener('visibilitychange',()=>{if(document.hidden&&asking)ask
  * @param {() => Promise<Buffer>} o.screenshot - PNG of the screen now.
  * @param {(() => { stdout: import('node:stream').Readable, kill: () => void, on: Function }) | undefined} [o.openStream] -
  *   start the phone's own screen stream (JPEG pictures on stdout); absent = screencaps only.
+ * @param {() => Promise<{ w: number, h: number } | null | undefined>} [o.displaySize] - current main display in screen pixels.
  * @param {(cmd: string) => Promise<string>} o.shell - `adb shell <cmd>`.
  * @param {() => boolean} o.ready - whether the phone answers.
  * @param {object} o.logger
  * @param {string} [o.name]
  * @returns {{ close: () => void }}
  */
-export function mountLiveView({ webServer, connection, screenshot, openStream, shell, ready, logger, name = 'dot', timing = {} }) {
+export function mountLiveView({ webServer, connection, screenshot, openStream, displaySize, shell, ready, logger, name = 'dot', timing = {} }) {
   const waitMs = timing.waitMs ?? WAIT_MS, idleMs = timing.idleMs ?? IDLE_MS;
   const firstFrameMs = timing.firstFrameMs ?? STREAM_FIRST_FRAME_MS, streamRetryMs = timing.streamRetryMs ?? STREAM_RETRY_MS;
   const backoff = (fails) => Math.min(30_000, (timing.backoffMs ?? 1000) * 2 ** fails);
-  let size = null; // { w, h } in pixels, read once from the device
+  let size = null; // last size used for input
   const screenSize = async () => {
-    if (size) return size;
+    // A screencap is native size. wm size can still report portrait while the phone is landscape.
+    if (latest?.type === 'image/png') return { w: latest.buf.readUInt32BE(16), h: latest.buf.readUInt32BE(20) };
+    const current = await displaySize?.().catch(() => null);
+    if (current) return { w: current.w, h: current.h };
     const m = /(\d+)x(\d+)/.exec(await shell('wm size'));
-    size = m ? { w: Number(m[1]), h: Number(m[2]) } : { w: 1080, h: 2400 };
-    return size;
+    return m ? { w: Number(m[1]), h: Number(m[2]) } : { w: 1080, h: 2400 };
   };
-  const px = async ({ x, y }) => { const s = await screenSize(); return [Math.round(x * s.w), Math.round(y * s.h)]; };
+  const px = ({ x, y }) => [Math.round(x * size.w), Math.round(y * size.h)];
   const json = (req) => new Promise((resolve, reject) => {
     if (!/^application\/json\b/i.test(String(req.headers['content-type'] ?? ''))) { reject(new Error('json body required')); return; }
     let b = ''; req.on('data', (d) => { b += d; if (b.length > 65536) reject(new Error('too large')); }); req.on('end', () => { try { resolve(JSON.parse(b || '{}')); } catch (e) { reject(e); } });
@@ -327,8 +330,9 @@ export function mountLiveView({ webServer, connection, screenshot, openStream, s
       if (req.method === 'POST') {
         if (!ready()) { res.writeHead(503); return res.end('phone not ready'); }
         const body = await json(req);
-        if (sub === '/tap') { const [x, y] = await px(body); await shell(body.ms > 0 ? `input swipe ${x} ${y} ${x} ${y} ${Math.round(body.ms)}` : `input tap ${x} ${y}`); }
-        else if (sub === '/swipe') { const [x1, y1] = await px(body.from); const [x2, y2] = await px(body.to); await shell(`input swipe ${x1} ${y1} ${x2} ${y2} ${Math.round(body.ms ?? 300)}`); }
+        if (sub === '/tap' || sub === '/swipe') size = await screenSize();
+        if (sub === '/tap') { const [x, y] = px(body); await shell(body.ms > 0 ? `input swipe ${x} ${y} ${x} ${y} ${Math.round(body.ms)}` : `input tap ${x} ${y}`); }
+        else if (sub === '/swipe') { const [x1, y1] = px(body.from); const [x2, y2] = px(body.to); await shell(`input swipe ${x1} ${y1} ${x2} ${y2} ${Math.round(body.ms ?? 300)}`); }
         else if (sub === '/key') { if (!/^KEYCODE_[A-Z0-9_]+$/.test(String(body.key))) { res.writeHead(400); return res.end(); } await shell(`input keyevent ${body.key}`); }
         else if (sub === '/text') { await shell(`input text ${shellQuote(String(body.text ?? ''))}`); }
         else { res.writeHead(404); return res.end(); }

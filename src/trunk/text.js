@@ -46,9 +46,10 @@ function labelOf(e) {
 }
 /** One thing as she reads it: `[time] where`, then its text. */
 export function envelope(e) {
-  // The task was already observed at dispatch. Show its short label beside the result without recording it twice.
-  const task = e.kind === 'result' && e.task ? `委派摘要「${nameText(e.task)}」\n` : '';
-  return `[${stampOf(Number.isFinite(e.at) ? e.at : Date.now())}] ${labelOf(e)}\n${task}${e.text ?? ''}`;
+  // Keep the original assignment beside the result, out of the text that memory observes a second time.
+  const task = e.kind === 'result' && e.task ? `当时交代「${oneLine(e.task)}」\n以下是内部回报。需要回复时用 send。\n` : '';
+  const receipt = e.receipt ? `最近一条手机回执（应用结果另看） ${oneLine(e.receipt)}\n` : '';
+  return `[${stampOf(Number.isFinite(e.at) ? e.at : Date.now())}] ${labelOf(e)}\n${task}${receipt}${e.text ?? ''}`;
 }
 
 /** What her memory recalled, put under the message it was for (MEMORY-PROTOCOL.md C7). */

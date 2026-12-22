@@ -42,7 +42,8 @@ final class UiEvents {
         try {
             AccessibilityServiceInfo info = ua.getServiceInfo();
             if (info != null) {
-                info.eventTypes |= AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                info.eventTypes |= AccessibilityEvent.TYPE_VIEW_SCROLLED
+                                | AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                                 | AccessibilityEvent.TYPE_WINDOWS_CHANGED
                                 | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED;
                 ua.setServiceInfo(info);

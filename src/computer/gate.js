@@ -237,7 +237,7 @@ export function apply(ctx, config = {}) {
     const input = exec.input ?? exec.args ?? exec.arguments ?? {};
     if (cfg.mode === 'browser' && exec.name !== 'browser_look') return `dsh-computer: browser action ${exec.name}`;
     let line = '';
-    try { line = (await lands(exec.name, input)) ?? ''; } catch (err) { audit({ kind: 'lands-error', tool: exec.name, error: String(err?.message ?? err).slice(0, 200) }); }
+    try { line = (await lands(exec.name, input, exec.agent?.session)) ?? ''; } catch (err) { audit({ kind: 'lands-error', tool: exec.name, error: String(err?.message ?? err).slice(0, 200) }); }
     const g = money({ input, line });
     return g ? `dsh-computer: the browser would touch money (${g.what})` : null;
   };

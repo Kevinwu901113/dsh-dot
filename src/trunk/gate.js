@@ -49,12 +49,13 @@ export function money({ input, line = '' }) {
 export function createValve({ audit, note = () => {} }) {
   const unlanded = new Set();
   const seen = { calls: 0, refused: 0, last: null };
-  return async function valve(tool, input, session) {
+  return async function valve(tool, input, caller) {
+    const session = caller?.id;
     seen.calls++;
     let g;
     try {
       let line = '';
-      if (hasLands(tool)) line = (await lands(tool, input)) ?? '';
+      if (hasLands(tool)) line = (await lands(tool, input, caller)) ?? '';
       else if (!unlanded.has(tool)) { unlanded.add(tool); audit('trunk-gate-unlanded', { tool }); }
       g = money({ input, line });
     } catch (err) {
