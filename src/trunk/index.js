@@ -24,7 +24,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { createJsonStore } from '../fsstore.js';
-import { guestDisks, doctorFor, report as doctorReport } from '../doctor.js';
+import { compactionCheck, guestDisks, doctorFor, report as doctorReport } from '../doctor.js';
 import { dshHome, sectionOf, setValues } from '../settings.js';
 import { runPendingReset, NO_BACKFILL } from '../reset.js';
 import { configure as configurePrompts, prompt, table } from '../prompts.js';
@@ -653,7 +653,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     if (event?.type === 'assistant/message') { const u = event.data?.usage; context = (u ? Number(u.inputTokens ?? 0) + Number(u.cacheReadTokens ?? 0) + Number(u.cacheWriteTokens ?? 0) : 0) || context; } // inputTokens is the part not read from the cache
     probe.event(event);
     if (event?.type === 'user/message' && event.data?.source?.kind === 'subagent-settled') probe.note('hands.notice', head(textOf(event.data.content), 300));
-    if (event?.type === 'compaction/end') box('moment', 'opened', { how: 'compact' }); // her memory: opened again after a compaction
+    if (event?.type === 'compaction/end' && event.data?.error === undefined) box('moment', 'opened', { how: 'compact' });
     if (event?.type === 'turn/end') { probe.write(); spend.keep(); const mine = night.closing(); const t = setTimeout(() => night.ended(mine).catch((err) => logger.warn(`trunk: tidy-up: ${err.message}`)), deps.settleMs ?? 1000); t.unref?.(); }
   }, { global: true });
   // Her requests as they go to the model: what the probe reports, and the one check that tells whether the complete
@@ -709,7 +709,11 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       const arg = String(rawInput ?? '').trim();
       if (arg === 'trunk probe') { const s = probe.write(); return { kind: 'success', text: `${join(dshHome(), PROBE_FILE)}\n${JSON.stringify(s, null, 2).slice(0, 8000)}` }; }
       if (!arg || arg === 'status') return { kind: 'success', text: [status(), await diskText()].filter(Boolean).join('\n') };
-      if (arg === 'doctor') return { kind: 'success', text: doctorReport(await doctorFor({ ...devices(), compat: ctx.get('dshDotCompat'), home: dshHome() })) };
+      if (arg === 'doctor') {
+        const items = await doctorFor({ ...devices(), compat: ctx.get('dshDotCompat'), home: dshHome() });
+        items.push(compactionCheck(current?.agent, ctx.get('agentPresets')));
+        return { kind: 'success', text: doctorReport(items) };
+      }
       if (arg === 'memory' || arg.startsWith('memory ')) {
         if (typeof memory.command !== 'function') return { kind: 'success', text: '这个记忆盒子没有命令' };
         try { return { kind: 'success', text: String(await memory.command(arg.slice(6).trim()) ?? '').slice(0, 8000) || '（盒子没有回话）' }; } catch (err) { return { kind: 'success', text: `记忆盒子的命令出错：${err?.message ?? err}` }; }

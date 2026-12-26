@@ -198,6 +198,8 @@ test('trunk memory (L0): a header with the use of the limit, the limit a setting
   writeFileSync(file, '长'.repeat(50));
   for (const type of ['compaction/start', 'compaction/summary', 'compaction/prune']) await h.emit('session/event', { id: 's1' }, { type, data: {} });
   assert.match(t.systemNow(), /0% — 1\/3,600 字/, 'not on the compaction\'s other events');
+  await h.emit('session/event', { id: 's1' }, { type: 'compaction/end', data: { error: 'summary failed' } });
+  assert.match(t.systemNow(), /0% — 1\/3,600 字/, 'a failed compaction did not replace the conversation');
   await h.emit('session/event', { id: 's1' }, { type: 'compaction/end', data: {} });
   assert.match(t.systemNow(), /\[1% — 50\/3,600 字\]/, 're-read after a compaction');
   assert.match(t.status(), /记忆文件：50\/3600 字/);
@@ -549,7 +551,12 @@ test('trunk preset: cordis.patch.yml declares dot-chat with only her files and c
   assert.ok(at2 > 0);
   const hands = yml.slice(at2, yml.indexOf('\n- insert:', at2));
   assert.doesNotMatch(hands, /ask_her|wait_for|\bdone\b|dsh-dot-life/);
-  assert.match(block, /thresholdRatio: 0\.1\s+retainTokens: 24000/);
+  const expression = block.match(/- id: compaction-basic\n[^\n]+\n +config: !!js >-\n((?: {18,}[^\n]+\n)+)/)?.[1];
+  assert.ok(expression);
+  const policy = new Function('ctx', 'return ' + expression.trim());
+  const config = dict => policy({ fiber: { runtime: { Config: { dict } } } });
+  assert.deepEqual(config({}), { thresholdRatio: 0.1, retainTokens: 24000 }, 'old hosts reject even undefined new keys');
+  assert.deepEqual(config({ retainTail: {} }), { thresholdRatio: 0.125, retainTail: true, retainRatio: 0.04 });
   assert.match(block, /- id: tool-result-pruner/);
   assert.match(hands, /- id: compaction-basic/);
   assert.doesNotMatch(hands, /modelPolicies:|thresholdRatio:|retainRatio:/, 'hands use the host compression defaults');

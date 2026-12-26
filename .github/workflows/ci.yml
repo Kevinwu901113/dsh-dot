@@ -14,13 +14,14 @@ jobs:
         runtime:
           - { node: 22, dsh: 0.2.0-rc.2 }
           - { node: 24, dsh: 0.3.0-rc.4 }
+          - { node: 24, dsh: 0.4.0-alpha.2 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.runtime.node }}
-      # Install one matching set of host peers. A 0.2 semver range skips 0.3 prereleases.
+      # Install one matching set of host peers. A 0.2 semver range skips later prereleases.
       - env:
           DSH: ${{ matrix.runtime.dsh }}
         run: >-

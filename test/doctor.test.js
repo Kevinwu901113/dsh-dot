@@ -1,10 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { diagnose, report, hostDeps, noRoom, phoneNeedGb, computerNeedGb, freeBytesAt, existingDir } from '../src/doctor.js';
+import { compactionCheck, diagnose, report, hostDeps, noRoom, phoneNeedGb, computerNeedGb, freeBytesAt, existingDir } from '../src/doctor.js';
 import { progressView } from '../src/phone/phone.js';
 import DshComputerSubprocess, { notReady } from '../src/computer/subprocess.js';
 
 const GB = 1024 ** 3;
+
+test('doctor: compaction follows the mounted preset and exact model, including explicit opt-outs', () => {
+  const route = { provider: 'one', model: 'same' };
+  const agent = { ctx: {}, model: { current: () => route } };
+  const check = config => compactionCheck(agent, { composedPreset: () => 'dot-chat', serviceFor: () => ({ config }) });
+  const old = { retainTokens: 24000 };
+  const current = { retainTail: true, retainRatio: 0.04 };
+  assert.match(check(old).detail, /24000/);
+  assert.match(check(current).detail, /近期原文.*4%/);
+  assert.equal(check({ ...current, modelPolicies: [{ ...route, provider: 'two', retainTail: false }] }).level, 'ok');
+  const disabled = check({ ...current, modelPolicies: [{ ...route, retainTail: false }] });
+  assert.equal(disabled.level, 'warn');
+  assert.match(disabled.detail, /模型覆盖.*近期引用/);
+  assert.match(check({ ...old, retainTail: false, modelPolicies: [{ ...route, retainTail: true, retainRatio: 0.05 }] }).detail, /模型覆盖.*5%/);
+  assert.match(check({ ...current, modelPolicies: [{ ...route, retainTokens: 12000 }] }).detail, /12000/);
+  assert.equal(check({ ...current, auto: false }).level, 'warn');
+  assert.equal(check({ ...old, retainTail: false }).level, 'warn');
+});
+
+test('doctor: no session, missing preset and unknown settings never report a healthy default', () => {
+  assert.match(compactionCheck().detail, /尚未载入/);
+  assert.match(compactionCheck({}, { composedPreset: () => 'other' }).detail, /dot-chat/);
+  const presets = { composedPreset: () => 'dot-chat' };
+  assert.equal(compactionCheck({}, presets).level, 'warn');
+  presets.serviceFor = () => ({ config: { retainRatio: 0.04, modelPolicies: [{ provider: 'one', model: 'a' }] } });
+  assert.match(compactionCheck({}, presets).detail, /模型未确定/);
+});
+
 /** A fake Windows host: commands answered from a table (by "cmd arg0"), the rest fail. */
 function windows({ hypervisor = 'True', freeGb = 100, totalGb = 16, commitGb = 20, netstat = '', tasks = {}, curl = '200' } = {}) {
   return hostDeps({

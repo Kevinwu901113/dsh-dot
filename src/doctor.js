@@ -192,6 +192,7 @@ function checkPhoneNetwork(state) {
 /** Can the downloads be reached (through the system proxy, as the installers use it)? */
 async function checkDownloads(h, targets) {
   const out = [];
+  if (!targets.length) return out;
   const env = h.proxyEnv();
   const proxy = env.HTTPS_PROXY || env.https_proxy || '';
   for (const t of targets) {
@@ -239,6 +240,29 @@ export async function diagnose({ phone, computer, home }, deps = hostDeps()) {
     checkDownloads(h, downloads),
   ]);
   return results.flat().filter(Boolean);
+}
+
+/** Read the mounted conversation only. A user's preset can replace the bundle's entire plugin list. */
+export function compactionCheck(agent, presets) {
+  const name = '主会话自动压缩';
+  if (!agent) return item(name, 'warn', '主会话尚未载入', '与她聊过后再运行 /dot doctor');
+  if (presets?.composedPreset?.(agent.ctx) !== 'dot-chat') return item(name, 'warn', '未确认主会话已挂载 dot-chat 预设', '用 /dot status 检查预设与降级情况');
+  const config = presets.serviceFor?.(agent, 'compaction')?.config;
+  if (!config) return item(name, 'warn', '无法读取当前压缩设置');
+  if (config.auto === false) return item(name, 'warn', '已关闭');
+  const route = agent.model?.current?.();
+  if (!route?.model && config.modelPolicies?.length) return item(name, 'warn', '当前模型未确定，无法判断模型覆盖');
+  const policy = config.modelPolicies?.find(p => p.provider === route?.provider && p.model === route?.model);
+  const scope = policy ? '模型覆盖' : '预设';
+  if ((policy?.retainTail ?? config.retainTail) === false) {
+    return item(name, 'warn', scope + '使用近期引用，可能缺少转入的消息和手的回报', '若希望保留近期原文，请检查 dot-chat 自定义预设和 modelPolicies 中的 retainTail');
+  }
+  // A route can switch between an absolute count and a fraction, in either direction.
+  const rule = policy?.retainTokens != null || policy?.retainRatio != null ? policy : config;
+  const budget = rule.retainTokens ?? rule.retainRatio;
+  if (budget == null) return item(name, 'warn', '无法确定近期原文的保留量');
+  const amount = rule.retainTokens != null ? budget + ' token' : Number((budget * 100).toFixed(2)) + '%';
+  return item(name, budget > 0 ? 'ok' : 'warn', scope + '保留近期原文，目标 ' + amount);
 }
 
 const MARK = { ok: '✅', warn: '⚠️', bad: '❌' };

@@ -122,7 +122,9 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 
 记忆的块若主人写成 `us` 或 `him`，排到同主人的块后面（先 us、再 him、再 her）。块有 `title` 时第一行是 `# <title>`；`her` 的块有上限时标题后面加用量，例：`# 你的记忆 [55% — 1,973/3,600 字]`。`us` 的块超过上限不截断，记一次审计（`trunk-block-over`）；内置的由测试守着不超。
 
-记忆的块只在她的会话打开、恢复、压缩之后由盒子重读（协议 C4）；宿主对中途变化的系统提示是追加一份，不是替换。
+记忆的块只在她的会话打开、恢复或成功压缩后由盒子重读（协议 C4）。宿主会追加中途变化的系统提示。
+
+`dot-chat` 在加载预设时检查宿主压缩组件是否支持 `retainTail`。支持时设置 `thresholdRatio: 0.125`、`retainTail: true`、`retainRatio: 0.04`，让常规自动压缩保留最近一段原始消息。旧组件仍只收到 `thresholdRatio: 0.1` 和 `retainTokens: 24000`。实际触发点受模型窗口、预留空间和用户的模型配置影响。手沿用原配置。在这两版 0.4 Alpha 上，启用原文保留会关闭近期引用。夜间和手动调用的 `compactNow` 及上下文溢出路径，都按零原文预算选择压缩范围。执行 `/dot doctor` 才读取主会话的实际预设和模型覆盖。
 
 手就是她会话的子代理（会话头 `origin: subagent`，`parentSession` 是她的会话），没有地方、没有设备、同时几只都行。**一个工具到得了手里，只有一个条件：有工具包在 `src/lands.js` 登记过它的调用落在哪**（登记一个返回空的函数也算：「这个工具只看」）。别的——宿主和别的插件给所有会话的全局工具——对手藏起来，叫了也拒（兼容层）；工具包卸了，它登记的跟着走，工具也就不给手了。所以：加一个设备 = 它的工具包登记它的工具；给手加一个宿主工具 = 预设 `dot-hands` 加一行 + 一处登记。现在手拿到的：宿主的 `bash`、`job_output`、`job_list`、`job_kill`（电脑的包登记，命令行跑在她的电脑里）、`web_search`、`web_fetch`（查资料的包登记），她的手机 `phone_*`（手机的包）和电脑浏览器 `browser_*`（电脑的包），她的 `account`（手机的包）和 `qq_sticker_keep`（QQ 的包）；她自己的另外那些（记忆、`send`、交事）和 qq-bridge 的不给。手的会话开头有一段 `dot-trunk:hand`：手的说明（`dot.trunk.hand.note`，us，300 字），加上记忆对手给的块（`blocks('hand')`，main 只给 `self`，simple 给空数组）。手拿不到她的工具和她的系统提示。
 
@@ -248,7 +250,7 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。她正在�
 | `check({ who, tool, input })` | `who` 是 `her` 或 `hand`。她的调用在 guard 前三条都放行之后；手的调用在阀门放行之后（多带 `exec`） |
 | `observe(event, recalledChars)` | 主干投递一件事、改写宿主消息、确认发出 `said` 或成功交出 `task` 时调用，不等待。第二个参数是这次实际附上的自动回忆长度，超时或没附时为 0 |
 | `recall(event)` | 一条 `message` 进会话之前（`deliver`，以及他在宿主界面打的字）。等 `dot.recall.timeoutMs`（默认 400 毫秒），过时当空；结果截到 `dot.recall.maxChars`（默认 1200 字），附在消息末尾，前面一行「（记忆里翻到的，旧的，不一定准）」 |
-| `moment('opened', { how })` | 她的会话可用：`start`（刚开）、`resume`（续上），以及宿主的 `compaction/end` 之后（`compact`） |
+| `moment('opened', { how })` | 她的会话可用时通知。刚开用 `start`，续上用 `resume`，收到没有 `data.error` 的 `compaction/end` 后用 `compact` |
 | `moment('hand', { id, live })` | 她的一只手来了（`live: true`）、走了（`false`） |
 | `moment('quiet')` | 每天收拾时一次（§5.3）；返回的 `{ text }` 接在那条消息后面 |
 | `moment('beforeCompact')` | 主干自己要收对话之前（§5.3）；返回 `{ text }` 就送进她的会话，这次不收 |

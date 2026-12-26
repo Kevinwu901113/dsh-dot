@@ -59,6 +59,8 @@ The phone and the computer each have a power switch (`/phone off`, `/computer of
 
 ### Install
 
+**For DSH 0.4 Alpha 1 or Alpha 2, install `dsh-dot-life@1.3.1`, fully quit DSH and restart it.** Routine automatic compaction now keeps recent messages verbatim in Dot's main conversation, including recent corrections and results from her hands when they fit. Keep your existing conversation and memory. After chatting, run `/dot doctor` to check the active policy. Custom presets can override it. Long conversations may use more tokens. This setting disables DSH’s recent quotes. After a context overflow, manual compaction or nightly cleanup, fewer original messages may remain visible.
+
 For DSH 0.3, update Dot to 1.2.1 or later and restart DSH. To stay on 0.26, install `dsh-dot-life@legacy` for the [0.26 maintenance release](https://github.com/Kevinwu901113/dsh-dot/tree/v0.26.8).
 
 Needs dsh ≥ 0.2.2 (1.1 was verified on 0.2.2-rc.5) and hardware virtualization (Apple silicon / Intel Mac; KVM on Linux; WHPX on Windows).

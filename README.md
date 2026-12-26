@@ -78,6 +78,8 @@ QQ 跑在她的电脑里，和手机上是同一个号。同一处连着来的�
 
 ### 安装
 
+**使用 DSH 0.4 Alpha 1 或 Alpha 2 时，建议安装 `dsh-dot-life@1.3.1`，然后完全退出并重启 DSH。** 这版让主会话在常规自动压缩后保留近期原文，减少漏掉你刚改的要求和手的回报。已有会话可以继续用，无须重建或清记忆。与她聊过后用 `/dot doctor` 检查实际设置。[自定义预设、用量和夜间整理的注意事项](docs/USAGE.md#从旧版本升级)
+
 使用 DSH 0.3 时，请将 Dot 更新到 1.2.1 或更高版本，再重启 DSH。仍在使用 0.26 的用户可通过 `dsh-dot-life@legacy` 获取[同系列维护版](https://github.com/Kevinwu901113/dsh-dot/tree/v0.26.8)。
 
 需要 dsh ≥ 0.2.2（1.1 是在 0.2.2-rc.5 上验证的），以及硬件虚拟化（Apple silicon / Intel Mac；Linux 需 KVM；Windows 需 WHPX）。
