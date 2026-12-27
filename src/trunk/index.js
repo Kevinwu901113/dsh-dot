@@ -650,10 +650,10 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const unknown = new Set();
   ctx.on('agent/pre-step', async (payload, next) => {
     if (!sessionId || payload?.agent?.session?.id !== sessionId) return next();
-    const claimed = Array.isArray(payload.messages) ? payload.messages.filter(ours) : [];
+    const claimed = duplex && Array.isArray(payload.messages) ? payload.messages.filter(ours) : [];
     const decision = await next(); // a thrown hook can return its claims to the inbox
     try {
-      if (decision?.kind !== 'enter' || !Array.isArray(decision.messages)) return decision;
+      if (payload.signal?.aborted || decision?.kind !== 'enter' || !Array.isArray(decision.messages)) return decision;
       // A tool result belongs to the same turn as the decision that requested it. A new room steering the
       // next step must not silently become the recipient of that result. A fresh turn has its own scope.
       if (duplex && (!Number.isSafeInteger(payload.turn) || turnScope?.agent !== payload.agent || turnScope.turn !== payload.turn)) {
@@ -665,17 +665,15 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       if (turnScope?.unpaused === 0 && payload.messages?.length === 0 && !decision.messages.length &&
           inbox?.nextStep?.length === 0 && inbox?.nextTurn?.length === 0) return { kind: 'reject' };
       const messages = [], places = duplex ? turnScope.places : new Set(), before = places.size;
+      let destination;
       const enters = (to) => {
         if (to === undefined) return;
         places.add(duplex ? placeKey(to, qq()?.owner) || to : to);
-        reply(places.size > 1 ? '' : to);
+        destination = to;
       };
       for (const m of decision.messages) {
         const kind = String(m?.source?.kind ?? ''), at = now();
-        if (ours(m)) {
-          for (const place of channel.entered(m, turnScope)) places.add(place);
-          enters(m.source.replyTo); messages.push(m); continue;
-        }
+        if (ours(m)) { enters(m.source.replyTo); messages.push(m); continue; }
         if (AS_IS.includes(kind) || m?.role !== 'user') { messages.push(m); continue; }
         if (!Object.hasOwn(fromHost, kind)) {
           if (!unknown.has(kind)) { unknown.add(kind); audit('trunk-unknown-inbound', { kind }); }
@@ -688,6 +686,11 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
         messages.push({ ...m, content: [{ type: 'text', text }, ...(Array.isArray(m.content) ? m.content.filter((b) => b?.type === 'image') : [])] });
         enters(e.replyTo); observed(e, recalled);
       }
+      // A cancellation while waiting for recall or a hand's return may put the batch back, with its
+      // original binding. Commit the destination once, after all waits, for the whole step.
+      if (payload.signal?.aborted) return decision;
+      if (duplex) for (const m of messages) if (ours(m)) channel.entered(m, turnScope);
+      reply(places.size > 1 ? '' : destination);
       if (places.size > 1 && before !== places.size) audit('trunk-places-mixed', { places: [...places] });
       return { ...decision, messages };
     } catch (err) { audit('trunk-pre-step-error', { why: head(err?.message, 200) }); return decision; }
@@ -741,7 +744,13 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     probe.event(event);
     if (event?.type === 'user/message' && event.data?.source?.kind === 'subagent-settled') probe.note('hands.notice', head(textOf(event.data.content), 300));
     if (event?.type === 'compaction/end' && event.data?.error === undefined) box('moment', 'opened', { how: 'compact' });
-    if (event?.type === 'turn/end') { probe.write(); spend.keep(); const mine = night.closing(); const t = setTimeout(() => night.ended(mine).catch((err) => logger.warn(`trunk: tidy-up: ${err.message}`)), deps.settleMs ?? 1000); t.unref?.(); }
+    if (event?.type === 'turn/end') {
+      if (duplex) channel.settled(current?.agent?.inbox);
+      probe.write(); spend.keep();
+      const mine = night.closing();
+      const t = setTimeout(() => night.ended(mine).catch((err) => logger.warn(`trunk: tidy-up: ${err.message}`)), deps.settleMs ?? 1000);
+      t.unref?.();
+    }
   }, { global: true });
   // Her requests as they go to the model: what the probe reports, and the one check that tells whether the complete
   // section really is all of her system prompt (if not, the old way takes over from the next step).

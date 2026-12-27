@@ -2333,3 +2333,93 @@ test('duplex: a legacy owner alias without an account is not a default recipient
   assert.equal(tr.replyTo(), 'group:555');
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).set, { old: 'owner', group: 'group:555' });
 });
+
+test('duplex: a third party can interrupt across turns without moving the old owner’s draft to a new account', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const group of [true, false]) {
+    const h = host();
+    t.after(h.stop);
+    const tr = bootNew(h);
+    await tr.deliver({ kind: 'message', place: 'dsh', replyTo: 'owner', text: '开始' });
+    const agent = her(h), send = agent.ctx.tools.registered.find(tool => tool.name === 'send');
+    agent.followup = m => agent.followed.push(m);
+    const enter = async (turn, message) => {
+      const messages = [message];
+      return h.handlers['agent/pre-step'][0]({ agent, turn, messages }, async () => ({ kind: 'enter', messages }));
+    };
+    const arrive = async (m) => {
+      h.qq.emit(m);
+      t.mock.timers.tick(5);
+      await settle();
+      return agent.followed.pop();
+    };
+    const room = group ? { kind: 'group', groupId: '555' } : {};
+    await enter(1, await arrive(msg({ ...room, text: '查好后发一条' })));
+    const incoming = msg({ ...room, owner: false, userId: '77', text: '稍等' });
+    h.qq.emit(incoming);
+    assert.equal((await send.execute({ to: group ? 'group:555' : 'user:77', bubbles: ['旧稿'] })).status, 'interrupted');
+    h.qq.owner = '22222';
+    t.mock.timers.tick(5);
+    await settle();
+    await enter(2, agent.followed.pop());
+    assert.equal((await send.execute({ to: 'owner', bubbles: ['旧稿'] })).status, 'refused');
+    const check = h.handlers['tools/pre-execute'][0];
+    assert.equal((await check({ agent, name: 'hand', input: { prompt: '旧委托' } }, async () => 'ran')).kind, 'deny');
+    await enter(3, await arrive(msg({ userId: '22222', text: '新话题' })));
+    assert.equal((await send.execute({ to: 'owner', bubbles: ['新话'] })).sent, 1);
+    assert.deepEqual(h.qq.sent.map(s => [s.to, s.text]), [['user:22222', '新话']]);
+  }
+});
+
+test('duplex: cancellation after a claim retires only missing messages, preserving retries in both host queues', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = host();
+  t.after(h.stop);
+  const tr = bootNew(h);
+  await tr.deliver({ kind: 'message', place: 'dsh', replyTo: 'owner', text: '开始' });
+  const agent = her(h), send = agent.ctx.tools.registered.find(tool => tool.name === 'send');
+  agent.followup = m => agent.followed.push(m);
+  for (const queue of [null, 'nextStep', 'nextTurn']) {
+    agent.inbox = { nextStep: [], nextTurn: [] };
+    h.qq.emit(msg({ text: '即将领走' }));
+    t.mock.timers.tick(5);
+    await settle();
+    const claimed = agent.followed.pop();
+    assert.ok(claimed.id);
+    if (queue) agent.inbox[queue].push(claimed);
+    await h.emit('session/event', agent.session, { type: 'turn/end', data: { reason: { kind: 'interrupted' } } });
+    await stepOf(h)([hostMsg('user', '新一轮')]);
+    if (queue) {
+      assert.equal((await send.execute({ bubbles: ['旧稿'] })).sent, 0);
+      await stepOf(h)([agent.inbox[queue].pop()]);
+    }
+    assert.equal((await send.execute({ bubbles: ['新稿'] })).sent, 1);
+  }
+  assert.deepEqual(h.qq.sent.map(s => s.text), ['新稿', '新稿', '新稿']);
+});
+
+test('duplex: a cancelled pre-step does not unbind a claimed message returned to the inbox', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = host();
+  t.after(h.stop);
+  const tr = bootNew(h);
+  await tr.deliver({ kind: 'message', place: 'group:555', replyTo: 'group:555', text: '此前' });
+  const agent = her(h), send = agent.ctx.tools.registered.find(tool => tool.name === 'send');
+  agent.followup = m => agent.followed.push(m);
+  h.qq.emit(msg({ text: '给我原件' }));
+  t.mock.timers.tick(5);
+  await settle();
+  const messages = [agent.followed.pop()], controller = new AbortController();
+  const pre = h.handlers['agent/pre-step'][0];
+  await pre({ agent, messages, turn: 2, signal: controller.signal }, async () => {
+    controller.abort();
+    return { kind: 'enter', messages };
+  });
+  assert.equal(tr.replyTo(), 'group:555');
+  agent.inbox = { nextStep: [], nextTurn: messages };
+  await h.emit('session/event', agent.session, { type: 'turn/end', data: { reason: { kind: 'interrupted' } } });
+  h.qq.owner = '22222';
+  await stepOf(h)(messages);
+  assert.equal((await send.execute({ to: 'owner', bubbles: ['旧原件'] })).status, 'refused');
+  assert.equal(h.qq.sent.length, 0);
+});

@@ -68,16 +68,22 @@ export function createChannel({ qq, deliver, replyTo, duplex = false, scope = ()
   function discarded(message) {
     if (message?.id) drop(m => m.ticket?.id === message.id, 'not admitted');
   }
+  // Cancellation between inbox claim and pre-step can clear the claim without a discard event.
+  // At turn end the host has already returned retryable claims. Leave both queues and media in flight alone.
+  function settled(inbox) {
+    if (!unread.size || !Array.isArray(inbox?.nextTurn) || !Array.isArray(inbox.nextStep)) return;
+    const pending = new Set([...inbox.nextTurn, ...inbox.nextStep].map(m => m.id));
+    drop(m => m.ticket?.id && !pending.has(m.ticket.id), 'turn ended');
+  }
   function entered(message, turn) {
-    const places = new Set();
     if (message?.id) for (const m of unread) {
       if (m.ticket?.id !== message.id) continue;
       if (turn && m.owner) turn.speakers.add(m.owner);
+      if (turn && m.binding) turn.speakers.add(m.binding);
       if (turn?.missed) turn.missed = turn.missed.filter(x => x.owner ? x.owner !== m.owner : x.place !== m.place);
-      for (const place of m.places ?? []) places.add(place);
+      for (const place of m.places ?? []) turn?.places.add(place);
       unread.delete(m);
     }
-    return places;
   }
   // A correction can arrive at the source even when delivery is elsewhere. A private recipient can
   // interrupt too. A bystander in another group cannot speak for the person who asked.
@@ -94,9 +100,12 @@ export function createChannel({ qq, deliver, replyTo, duplex = false, scope = ()
       for (const m of unread) if (related(m)) return true;
       return false;
     }
-    // Carry only the affected places to the batch that paused this turn. No draft or permission to send.
+    // Only the interrupting batch inherits the affected places and owner binding. A different person
+    // can interrupt at the destination, but cannot transfer an old request to a newly bound account.
     function carry() {
+      if (closed || changedOwner()) return;
       for (const m of unread) if (related(m)) {
+        if (personal && owner) m.binding ??= owner;
         m.places ??= new Set(turn?.places);
         if (from) m.places.add(from);
         if (key) m.places.add(key);
@@ -256,7 +265,7 @@ export function createChannel({ qq, deliver, replyTo, duplex = false, scope = ()
   }
 
   return {
-    heard, listen, entered, discarded, pauseStart, send,
+    heard, listen, entered, discarded, settled, pauseStart, send,
     /** Places with messages waiting for their clock, and how many each. */
     pending: () => Object.fromEntries([...batches].map(([k, b]) => [k, b.items.length])),
     stop() {
