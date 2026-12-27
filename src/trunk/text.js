@@ -47,8 +47,12 @@ function labelOf(e) {
 /** One thing as she reads it: `[time] where`, then its text. */
 export function envelope(e) {
   // Keep the original assignment beside the result, out of the text that memory observes a second time.
-  const task = e.kind === 'result' && e.task ? `当时交代「${oneLine(e.task)}」\n以下是内部回报。需要回复时用 send。\n` : '';
-  const receipt = e.receipt ? `最近一条手机回执（应用结果另看） ${oneLine(e.receipt)}\n` : '';
+  let note = e.after === 'error' ? '之后报错' : e.after === 'action' ? '之后另有操作' : '';
+  if (e.earlierUnknown) note = note ? `此前未确认，${e.after === 'error' ? '后报错' : '后有操作'}` : '此前操作未确认';
+  const report = note ? '内部回报，需回复用 send。' : '以下是内部回报。需要回复时用 send。';
+  const task = e.kind === 'result' && e.task ? `当时交代「${oneLine(e.task)}」\n${report}\n` : '';
+  const label = note ? `手机（${note}，${e.earlierUnknown && e.after ? '结果未知' : '效果待核'}）` : '最近一条手机回执（应用结果另看）';
+  const receipt = e.receipt ? `${label} ${oneLine(e.receipt)}\n` : '';
   return `[${stampOf(Number.isFinite(e.at) ? e.at : Date.now())}] ${labelOf(e)}\n${task}${receipt}${e.text ?? ''}`;
 }
 
@@ -117,9 +121,10 @@ export function sentText(v) {
     items: v.unknown.map((x) => (x.startsWith('[图 ') ? x : `「${x}」`)).join('\n'), why: v.unknownWhy ?? '',
     after: v.unsent?.length ? prompt('dot.trunk.sent.unknown.after', { n: v.unsent.length, unsent: quote(v.unsent) }) : '',
   }) : '';
+  if (v?.status === 'interrupted') return [...lost, prompt('dot.trunk.sent.paused', { to: v.to, n: v.cancelled, unsent: quote(v.unsent) })].join('\n');
   if (v?.status === 'unknown') return [unknown, ...lost].join('\n');
   const out = [prompt('dot.trunk.sent', { n: v?.sent ?? 0, to: v?.to ?? '', said }), ...(unknown ? [unknown] : []), ...lost];
-  if (v?.cancelled) out.push(prompt('dot.trunk.sent.cancelled', { n: v.cancelled, unsent: quote(v.unsent ?? []) }));
+  if (v?.cancelled && !unknown) out.push(prompt('dot.trunk.sent.cancelled', { n: v.cancelled, unsent: quote(v.unsent ?? []) }));
   if (v?.failed) out.push(prompt('dot.trunk.sent.failed', { why: v.failed }));
   return out.join('\n');
 }

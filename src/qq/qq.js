@@ -421,8 +421,8 @@ export function apply(ctx, config = {}, deps = {}) {
   let WebSocketImpl = deps.WebSocket; // the `ws` package, loaded on first connect (tests inject a fake)
 
   const qq = { state: 'idle', error: undefined, connected: false, selfId: '', qq: cfg.qq, owner: cfg.owner, audit };
-  const listeners = new Set();
-  qq.onMessage = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
+  const listeners = new Map();
+  qq.onMessage = (fn, beforeImages) => { listeners.set(fn, beforeImages); return () => listeners.delete(fn); };
   // Her own messages as the backend reports them: what this plugin sent itself is known (by message id, or a send
   // to that conversation under way) and is not news; anything else went out some other way — the backend's own
   // tools, her phone — and is audited, so it is on record as said wherever it was said.
@@ -968,12 +968,14 @@ export function apply(ctx, config = {}, deps = {}) {
   let delivering = Promise.resolve(), queued = 0;
   function deliver(msg, seen = []) {
     if (!seen.length && !queued) { emit(msg); return; }
+    // The sender and place passed the ordinary filters. Seeing an attachment can wait, hearing them cannot.
+    for (const notify of listeners.values()) { try { notify?.(msg); } catch (err) { logger.warn(`qq arrival: ${err.message}`); } }
     queued++;
-    delivering = delivering.then(() => seeImages(msg, seen)).catch((err) => { logger.warn(`pictures not seen: ${err.message}`); return msg; }).then((m) => emit(m)).finally(() => { queued--; });
+    delivering = delivering.then(() => seeImages(msg, seen)).catch((err) => { logger.warn(`pictures not seen: ${err.message}`); return msg; }).then((m) => emit(m, msg)).finally(() => { queued--; });
   }
-  function emit(msg) {
+  function emit(msg, original = msg) {
     audit({ kind: 'message', ...msg, text: msg.text.slice(0, 200), ...(msg.images ? { images: msg.images.length } : {}) });
-    for (const fn of listeners) { try { fn(msg); } catch (err) { logger.warn(`qq listener: ${err.message}`); } }
+    for (const fn of listeners.keys()) { try { fn(msg, original); } catch (err) { logger.warn(`qq listener: ${err.message}`); } }
   }
   function call(action, params) {
     return new Promise((resolve, reject) => {
@@ -1060,14 +1062,14 @@ export function apply(ctx, config = {}, deps = {}) {
    */
   // Sends to one conversation go out one after another: the bubbles of two sends never interleave.
   const lanes = new Map(); // "user:<n>" / "group:<n>" → the last send to it
-  qq.send = (to, text = '', images = []) => {
+  qq.send = (to, text = '', images = [], maySend) => {
     const target = parseTarget(to, qq.owner);
     if (!target) return Promise.reject(new Error(`bad target "${to}" (user:<number> | group:<number> | owner)`));
     const key = target.group_id ? `group:${target.group_id}` : `user:${target.user_id}`;
     sendingTo.set(`${key}`, (sendingTo.get(key) ?? 0) + 1);
     const done = () => { const t = setTimeout(() => { const n = (sendingTo.get(key) ?? 1) - 1; if (n > 0) sendingTo.set(key, n); else sendingTo.delete(key); }, 3000); t.unref?.(); };
     // A send that delivered nothing is on record too, with why: the audit never has only the sends that went.
-    const mine = (lanes.get(key) ?? Promise.resolve()).then(() => sendNow(target, to, text, images)).catch((err) => {
+    const mine = (lanes.get(key) ?? Promise.resolve()).then(() => sendNow(target, to, text, images, maySend)).catch((err) => {
       audit({ kind: err?.sent ? 'send-unknown' : 'send-failed', to: target, text: String(text ?? '').slice(0, 200), images: [].concat(images ?? []).map((r) => String(r).slice(0, 80)), error: String(err.message).slice(0, 300) });
       throw err;
     }).then((r) => {
@@ -1078,7 +1080,7 @@ export function apply(ctx, config = {}, deps = {}) {
     void tail.then(() => { if (lanes.get(key) === tail) lanes.delete(key); });
     return mine;
   };
-  const sendNow = async (target, to, text, images) => {
+  const sendNow = async (target, to, text, images, maySend) => {
     const action = target.group_id ? 'send_group_msg' : 'send_private_msg';
     // What she wrote goes out as she wrote it, a line a bubble: how she sounds is her card's business, not this file's.
     // (Lines meant as one message come here joined by U+2028 — trunk/channel.js — and are one bubble.)
@@ -1089,7 +1091,15 @@ export function apply(ctx, config = {}, deps = {}) {
     if (markers.length) { parts = parts.filter((p) => !markerOf(p)); images = [...[].concat(images ?? []), ...markers.map((m) => m.image).filter(Boolean)]; }
     const refs = [].concat(images ?? []).filter(Boolean);
     const segments = [];
-    for (const ref of refs) segments.push(await imageSegment(ref));
+    // The trunk queues one bubble or picture per send. Check again after each possible wait, up to the
+    // synchronous socket write. Beyond that point only the real reply (or lack of it) can decide the outcome.
+    const stopped = () => maySend && !maySend();
+    const held = { sent: 0, imagesSent: 0, interrupted: true };
+    if (stopped()) return held;
+    for (const ref of refs) {
+      segments.push(await imageSegment(ref));
+      if (stopped()) return held;
+    }
     if (!parts.length && !segments.length && markers.length) return { sent: 0, messageIds: [], said: [], imagesSent: 0, images: [], note: '只有 [图片] 这种记录标记，没有要发的内容；发图用 images' };
     if (!parts.length && !segments.length) throw new Error('nothing to send (text and images both empty)');
     const ids = [], failed = [];

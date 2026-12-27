@@ -34,6 +34,9 @@ test('schema: every entry names a real key of its component defaults', () => {
 
 test('schema: validation coerces ints, refuses out of range, wrong enums and unknown keys', () => {
   assert.deepEqual(validatePatch({ phone: { dataGb: '32', window: false, gpu: 'swiftshader_indirect', dnsServer: ' 223.5.5.5 ' } }), { phone: { dataGb: 32, window: false, gpu: 'swiftshader_indirect', dnsServer: '223.5.5.5' } });
+  assert.equal(COMPONENT_DEFAULTS.dot.duplex, true);
+  assert.deepEqual(validatePatch({ dot: { duplex: false } }), { dot: { duplex: false } });
+  assert.throws(() => validatePatch({ dot: { duplex: 'false' } }), /true \/ false/);
   assert.throws(() => validatePatch({ phone: { dataGb: 4 } }), /不能小于 8/);
   assert.throws(() => validatePatch({ gate: { mode: 'yolo' } }), /只能是/);
   assert.throws(() => validatePatch({ phone: { api: 34 } }), /页面不能改/);

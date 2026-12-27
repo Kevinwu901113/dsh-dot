@@ -40,3 +40,13 @@ test('a state file that cannot be read nor copied aside is not written at all', 
   } finally { chmodSync(d, 0o700); }
   assert.equal(readFileSync(f, 'utf8'), 'not json');
 });
+
+test('related fields are saved together without replacing other entries', () => {
+  const f = join(dir(), 's.json'), s = createJsonStore(f);
+  s.set('session', 'kept');
+  s.update({ set: { a: 'owner' }, reminderOwners: { a: 'user:7' } });
+  const reopened = createJsonStore(f);
+  assert.equal(reopened.get('session'), 'kept');
+  assert.deepEqual(reopened.get('set'), { a: 'owner' });
+  assert.deepEqual(reopened.get('reminderOwners'), { a: 'user:7' });
+});

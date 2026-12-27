@@ -44,13 +44,16 @@ export function createJsonStore(file, { onBroken, onWriteError } = {}) {
   const data = got.value;
   const stuck = got.state === 'stuck';
   if (got.state === 'broken' || stuck) onBroken?.(got);
+  // Related keys share one atomic file replacement, including across a downgrade.
+  const update = (patch) => {
+    Object.assign(data, patch);
+    if (stuck) return;
+    try { writeJson(file, data); } catch (err) { onWriteError?.(err); }
+  };
   return {
     get: (k) => data[k],
-    set: (k, v) => {
-      data[k] = v;
-      if (stuck) return;
-      try { writeJson(file, data); } catch (err) { onWriteError?.(err); }
-    },
+    set: (k, v) => update({ [k]: v }),
+    update,
     /** 'ok' · 'missing' · 'broken' · 'stuck': how the file was when this store opened it. */
     opened: got.state,
   };

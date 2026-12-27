@@ -15,30 +15,121 @@ const shown = (p) => (p.text !== undefined ? p.text : `[图 ${p.picture}]`);
 /** "owner" / a bare number / "user:<n>" / "group:<n>" → the place key a message from there would have. */
 export function placeKey(to, owner) {
   const s = String(to ?? '').trim();
-  if (s === 'owner') return owner ? `user:${owner}` : '';
-  if (/^\d+$/.test(s)) return `user:${s}`;
-  return /^(user|group):\d+$/.test(s) ? s : '';
+  const m = /^(?:(user|group):)?(\d+)$/.exec(s === 'owner' ? String(owner ?? '') : s);
+  if (!m || !Number.isSafeInteger(Number(m[2])) || Number(m[2]) <= 0) return '';
+  return `${m[1] || 'user'}:${Number(m[2])}`;
 }
 
 /**
  * @param o.qq        () → the dshQq service (or undefined)
- * @param o.deliver   async (event) — a batch, as one `message`, goes into her conversation (the trunk's one way in)
+ * @param o.deliver   async (event, ticket) — a batch, as one `message`, goes into her conversation (the trunk's one way in)
  * @param o.replyTo   () → where a send without `to` goes ('' before anything came in)
  * @param o.store     () → the attachment store (pictures she can see), or undefined
  * @param o.quietMs / o.maxMs  the batch's clocks
+ * @param o.duplex    wait for related arrivals to enter her next decision, including while writing the first bubble
  * @param o.sleep     (ms) → Promise (tests pass a fake)
- * → { heard(msg), send(args), pending(), stop() }
+ * @param o.scope     () → the current host turn's places and verified speakers
  */
-export function createChannel({ qq, deliver, replyTo, store = () => undefined, quietMs = 2000, maxMs = 8000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), audit = () => {}, logger = {} }) {
+export function createChannel({ qq, deliver, replyTo, duplex = false, scope = () => undefined, store = () => undefined, quietMs = 2000, maxMs = 8000, sleep, audit = () => {}, logger = {} }) {
   const batches = new Map(); // place → { items, first, timer }
   const heardAt = new Map(); // place → when a message from it last came (a send to it stops for that)
-  let chain = Promise.resolve();
+  let chain = Promise.resolve(), closed = false;
 
-  function heard(msg) {
-    if (!msg?.text && !msg?.images?.length) return;
+  // One short-lived marker per accepted arrival. No copies of the words, images or history. A host may queue
+  // A, then receive B, then admit A. Neither sharing a place nor having the same timestamp makes B read.
+  const early = new WeakMap(), unread = new Set(), typing = new Set();
+  function arriving(msg, source) {
+    const mark = { place: placeKey(placeOf(msg)), owner: msg.owner ? placeKey(msg.userId) : '', source };
+    unread.add(mark);
+    if (source) early.set(msg, mark);
+    return mark;
+  }
+  function listen(endpoint, receive = heard) {
+    const source = Symbol();
+    const off = endpoint.onMessage?.(receive, duplex ? msg => { if (!closed) arriving(msg, source); } : undefined);
+    // Replacing the QQ service can strand pictures still loading on the previous subscription.
+    // A batch already handed to the trunk has its own lifetime and must survive this change.
+    return () => {
+      off?.();
+      drop(m => m.source === source && !m.ticket, 'qq detached');
+    };
+  }
+  // Rejection and replacement by the host are terminal too. Invalidate only the decision already in
+  // flight. No later turn should wait for a batch the host will never admit.
+  function drop(matches, reason) {
+    const turn = scope();
+    let count = 0;
+    for (const m of unread) if (matches(m)) {
+      unread.delete(m); count++;
+      if (turn) (turn.missed ??= []).push(m);
+    }
+    if (count) audit('trunk-unread-dropped', { count, reason });
+  }
+  function discarded(message) {
+    if (message?.id) drop(m => m.ticket?.id === message.id, 'not admitted');
+  }
+  function entered(message, turn) {
+    const places = new Set();
+    if (message?.id) for (const m of unread) {
+      if (m.ticket?.id !== message.id) continue;
+      if (turn && m.owner) turn.speakers.add(m.owner);
+      if (turn?.missed) turn.missed = turn.missed.filter(x => x.owner ? x.owner !== m.owner : x.place !== m.place);
+      for (const place of m.places ?? []) places.add(place);
+      unread.delete(m);
+    }
+    return places;
+  }
+  // A correction can arrive at the source even when delivery is elsewhere. A private recipient can
+  // interrupt too. A bystander in another group cannot speak for the person who asked.
+  function boundary(q, origin, key = '', alias = false) {
+    const from = placeKey(origin, q?.owner) || origin;
+    const turn = scope(), owner = turn?.owner ?? placeKey('owner', q?.owner);
+    const personal = alias || origin === 'owner' || turn?.speakers.size || (owner && (key === owner || from === owner || turn?.places.has(owner)));
+    const changedOwner = () => duplex && personal && (owner !== placeKey('owner', q?.owner)
+      || (turn?.speakers.size && (turn.speakers.size > 1 || !turn.speakers.has(owner))));
+    const related = m => m.place === from || turn?.places.has(m.place)
+      || (m.place === key && (!from || key.startsWith('user:'))) || (m.owner && (m.place === key || personal));
+    function blocked() {
+      if (closed || changedOwner() || turn?.missed?.some(related)) return true;
+      for (const m of unread) if (related(m)) return true;
+      return false;
+    }
+    // Carry only the affected places to the batch that paused this turn. No draft or permission to send.
+    function carry() {
+      for (const m of unread) if (related(m)) {
+        m.places ??= new Set(turn?.places);
+        if (from) m.places.add(from);
+        if (key) m.places.add(key);
+      }
+    }
+    return { blocked, changedOwner, carry };
+  }
+  function pauseStart() {
+    if (!duplex) return false;
+    const b = boundary(qq(), replyTo());
+    if (!b.blocked()) return false;
+    b.carry();
+    return true;
+  }
+  function pause(ms, blocked) {
+    if (sleep) return sleep(ms);
+    return new Promise((resolve) => {
+      const timer = setTimeout(done, ms);
+      function done() { clearTimeout(timer); typing.delete(check); resolve(); }
+      function check() { if (blocked()) done(); }
+      if (duplex) typing.add(check);
+    });
+  }
+
+  function heard(msg, original = msg) {
+    if (closed || (!msg?.text && !msg?.images?.length)) return;
     const place = placeOf(msg), now = Date.now();
-    heardAt.set(place, now);
-    const b = batches.get(place) ?? { items: [], first: now, timer: null };
+    if (!duplex) heardAt.set(place, now);
+    const b = batches.get(place) ?? { items: [], first: now, timer: null, ticket: duplex ? {} : undefined };
+    if (duplex) {
+      (early.get(original) ?? arriving(msg)).ticket = b.ticket;
+      early.delete(original);
+    }
     b.items.push(msg);
     batches.set(place, b);
     clearTimeout(b.timer);
@@ -51,7 +142,11 @@ export function createChannel({ qq, deliver, replyTo, store = () => undefined, q
     const b = batches.get(place);
     if (!b) return;
     batches.delete(place); clearTimeout(b.timer);
-    chain = chain.then(() => go(place, b.items)).catch((err) => { logger.warn?.(`trunk: a batch from ${place} did not go in: ${err.message}`); audit('trunk-batch-dropped', { place, count: b.items.length, why: String(err.message).slice(0, 200) }); });
+    chain = chain.then(() => go(place, b.items, b.ticket)).catch((err) => {
+      drop(m => m.ticket === b.ticket, 'delivery failed');
+      logger.warn?.(`trunk: a batch from ${place} did not go in: ${err.message}`);
+      audit('trunk-batch-dropped', { place, count: b.items.length, why: String(err.message).slice(0, 200) });
+    });
   }
 
   async function quoteOf(id) {
@@ -64,7 +159,8 @@ export function createChannel({ qq, deliver, replyTo, store = () => undefined, q
     } catch (err) { return { error: err.message }; }
   }
 
-  async function go(place, items) {
+  async function go(place, items, ticket) {
+    if (closed) return;
     const quotes = new Map();
     for (const id of new Set(items.map((m) => m.replyTo).filter(Boolean).map(String))) quotes.set(id, await quoteOf(id));
     const text = linesOf(items, quotes), first = items[0] ?? {}, at = Date.parse(first.at ?? '');
@@ -77,12 +173,14 @@ export function createChannel({ qq, deliver, replyTo, store = () => undefined, q
       if (!im?.ref || !im.text || images.length >= max || bytes + b > maxBytes || !text.includes(im.text)) continue;
       images.push(im); bytes += b;
     }
-    await deliver({ at: Number.isFinite(at) ? at : Date.now(), kind: 'message', place, label: whereOf(first), from: items.some((m) => m.owner) ? 'owner' : String(first.userId ?? ''), text, images, replyTo: place });
+    if (closed) return;
+    await deliver({ at: Number.isFinite(at) ? at : Date.now(), kind: 'message', place, label: whereOf(first), from: items.some((m) => m.owner) ? 'owner' : String(first.userId ?? ''), text, images, replyTo: place }, ticket);
+    for (const check of typing) check();
     audit('trunk-message', { place, count: items.length, quotes: quotes.size, images: images.length });
   }
 
   /**
-   * Her send. → { status: 'sent', to, sent, said, pictures, lost, cancelled, unsent, failed? } | { status: 'refused', why, lost? }.
+   * Her send. → { status: 'sent', to, sent, said, pictures, lost, cancelled, unsent, failed? } | { status: 'interrupted' | 'unknown' | 'refused', ... }.
    * Each bubble is one QQ message, each picture another, after the bubbles; a line break inside a bubble stays inside
    * that message. Every one either went (`said` / `pictures`) or is in `lost` with why, or was not tried (`unsent`):
    * a picture that does not go does not stop the ones after it; a bubble that fails stops the rest (`failed`).
@@ -93,8 +191,9 @@ export function createChannel({ qq, deliver, replyTo, store = () => undefined, q
     const problem = sendProblem(args);
     if (problem) return refused(problem);
     const q = qq();
-    if (!q?.connected) return refused(prompt('dot.trunk.send.offline').trim());
-    const from = placeKey(replyTo(), q.owner) || replyTo();
+    if (closed || !q?.connected) return refused(prompt('dot.trunk.send.offline').trim());
+    const origin = replyTo();
+    const from = placeKey(origin, q.owner) || origin;
     const to = String(args.to ?? '').trim() || from;
     if (!to) return refused(prompt('dot.trunk.send.nowhere').trim());
     const key = placeKey(to, q.owner);
@@ -113,23 +212,24 @@ export function createChannel({ qq, deliver, replyTo, store = () => undefined, q
     const marked = bare.map((l) => ({ item: `「${l}」`, why: prompt('dot.trunk.sent.marker').trim() }));
     if (!parts.length) return refused(marked.map((l) => prompt('dot.trunk.sent.lost', l).trim()).join('\n'), marked);
     const began = Date.now(), said = [], went = [], lost = [...marked], unknown = [];
-    let failed = '', unsent = [], unknownWhy = '';
+    let failed = '', unsent = [], unknownWhy = '', paused = false;
+    const { blocked, changedOwner, carry } = boundary(q, origin, key, to === 'owner');
+    // Resolve an alias once. A change of binding during the gap or inside QQ must not redirect the remainder.
+    const target = duplex ? key : to;
+    const maySend = duplex ? () => !blocked() : undefined;
     // QQ took it and did not answer (`sent`): not known whether it went — said so, never as "not sent".
     const notKnown = (part, err) => { unknown.push(shown(part)); unknownWhy ||= err.message; };
     for (const [i, part] of parts.entries()) {
-      if (i) {
-        await sleep(gapMs(parts[i - 1].text ?? ''));
-        // The place she is talking to said something since she began: the rest is not sent; she reads it first.
-        if ((heardAt.get(key) ?? 0) >= began) { unsent = parts.slice(i); break; }
-      }
+      if (i && !blocked()) await pause(gapMs(parts[i - 1].text ?? ''), blocked);
+      if (duplex ? blocked() : i && (heardAt.get(key) ?? 0) >= began) { paused = duplex; unsent = parts.slice(i); break; }
       try {
+        // U+2028 keeps the lines of one bubble in one socket write.
+        const r = await q.send(target, part.text?.replaceAll('\n', '\u2028') ?? '', part.picture ? [part.picture] : [], maySend);
+        if (duplex && r?.interrupted && !r.sent && !r.imagesSent) { paused = true; unsent = parts.slice(i); break; }
         if (part.text) {
-          // Lines of one bubble go to qq.send joined by U+2028, which it sends as one message with its line breaks.
-          const r = await q.send(to, part.text.replaceAll('\n', '\u2028'), []);
           if ((r?.sent ?? 0) > 0) said.push(part.text);
           else lost.push({ item: `「${part.text}」`, why: r?.note || prompt('dot.trunk.sent.nothing').trim() });
         } else {
-          const r = await q.send(to, '', [part.picture]);
           if ((r?.imagesSent ?? 0) > 0) went.push(part.picture);
           else lost.push({ item: shown(part), why: r?.failed?.[0]?.error || r?.note || prompt('dot.trunk.sent.nothing').trim() });
         }
@@ -141,17 +241,30 @@ export function createChannel({ qq, deliver, replyTo, store = () => undefined, q
         failed = err.message; unsent = parts.slice(i); break;
       }
     }
+    if (paused && (closed || changedOwner())) {
+      paused = false;
+      failed = prompt(closed ? 'dot.trunk.send.offline' : 'dot.trunk.send.rebound').trim();
+      if (!said.length && !went.length && !unknown.length) return refused(failed, lost.length ? lost : undefined);
+    }
+    if (paused) carry();
     if (!said.length && !went.length && !unknown.length && !unsent.length && lost.length) return refused(lost.map((l) => prompt('dot.trunk.sent.lost', l).trim()).join('\n'), lost);
-    const out = { status: said.length || went.length || !unknown.length ? 'sent' : 'unknown', to, sent: said.length + went.length, said, pictures: went, lost, cancelled: failed || unknown.length ? 0 : unsent.length, unsent: unsent.map(shown), ...(failed ? { failed } : {}), ...(unknown.length ? { unknown, unknownWhy } : {}) };
+    const sent = said.length + went.length;
+    const status = !sent && unknown.length ? 'unknown' : !sent && paused ? 'interrupted' : 'sent';
+    const out = { status, to: target, sent, said, pictures: went, lost, ...(paused ? { paused } : {}), cancelled: failed || (unknown.length && !paused) ? 0 : unsent.length, unsent: unsent.map(shown), ...(failed ? { failed } : {}), ...(unknown.length ? { unknown, unknownWhy } : {}) };
     audit('trunk-sent', { to: key, sent: said.length, pictures: went.length, cancelled: out.cancelled, ...(unknown.length ? { unknown: unknown.length } : {}), ...(lost.length ? { lost: lost.map(clip) } : {}), ...(failed ? { failed: failed.slice(0, 160) } : {}) });
     return out;
   }
 
   return {
-    heard, send,
+    heard, listen, entered, discarded, pauseStart, send,
     /** Places with messages waiting for their clock, and how many each. */
     pending: () => Object.fromEntries([...batches].map(([k, b]) => [k, b.items.length])),
-    stop: () => { for (const b of batches.values()) clearTimeout(b.timer); batches.clear(); },
+    stop() {
+      closed = true;
+      for (const b of batches.values()) clearTimeout(b.timer);
+      batches.clear(); unread.clear();
+      for (const check of typing) check();
+    },
   };
 }
 
@@ -159,14 +272,15 @@ export function createChannel({ qq, deliver, replyTo, store = () => undefined, q
 export const typedEvent = (m) => ({ kind: 'message', place: 'dsh', from: 'owner', label: prompt('dot.trunk.typed').trim(), text: `${markOf({ owner: true })}：${oneLine(textOf(m?.content))}`, replyTo: 'owner' });
 
 /** Her `send` (the channel's), whose sends that said something are passed to `said` (the result). */
-export const sendTool = (ch, said) => ({
+export const sendTool = (ch, said, pausedCall = () => true) => ({
   name: 'send',
   description: prompt('dot.trunk.send-tool'),
   parameters: { type: 'object', properties: { to: { type: 'string' }, bubbles: { type: 'array', minItems: 1, maxItems: 3, items: { type: 'string' } }, images: { type: 'array', items: { type: 'string' } }, sticker: { type: 'string' } }, additionalProperties: false },
   output: { schema: { type: 'object', properties: { status: { type: 'string' } }, required: ['status'], additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: sentText(v) }] },
-  execute: async (args) => {
+  execute: async (args, exec) => {
     const r = await ch.send(args);
     if (r.sent) said(r);
+    if (r.paused && pausedCall()) exec?.concludeTurn?.();
     return r;
   },
 });

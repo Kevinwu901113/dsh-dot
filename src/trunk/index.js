@@ -120,6 +120,7 @@ export const defaults = {
   // What all her hands may use in a local day, in tokens (hands.js). 0: not held.
   handDayTokens: 30_000_000,
   handTaskTokens: 5_000_000,
+  duplex: true,        // hear new QQ messages up to the last moment a send can still be stopped
   // Her memory (memory-box/): { limit } — her memory file's limit in characters (default 3600); { box } — another memory box's module.
   memory: null,
   // recall below: { timeoutMs, maxChars } — how long a part's recall is waited for (default 400) and how much of what it
@@ -171,7 +172,8 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   });
   let sessionId = store.get('session') || '';
   // Where a send without `to` goes: the replyTo of the last thing that went into her conversation.
-  let replyTo = store.get('replyTo') || '';
+  const duplex = cfg.duplex !== false;
+  let replyTo = store.get('replyTo') || '', turnScope;
   const ours = (m) => m?.source?.kind === MESSAGE_SOURCE.kind && m?.source?.form === MESSAGE_SOURCE.form;
   const probe = createProbe({ file: join(dshHome(), PROBE_FILE), ours, build: buildText(), logger });
   const qq = () => ctx.get('dshQq');
@@ -215,7 +217,26 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     Object.assign(origin(id), from);
     audit('trunk-hand-from', { hand: id, to: from.to, task: from.task });
   };
-  const reminderTo = (id) => store.get('set')?.[id];
+  // Old versions know only "set" (id → destination). Bind the verified speaker alongside it, with
+  // the same lifetime. An alias without a known account cannot name a recipient after a restart.
+  function reminderTo(id) {
+    const set = store.get('set') ?? {};
+    if (!Object.hasOwn(set, id)) return;
+    const to = set[id];
+    if (!duplex) return to;
+    const speaker = store.get('reminderOwners')?.[id];
+    if (!speaker) return to === 'owner' ? '' : to;
+    turnScope?.speakers.add(speaker);
+    return speaker === placeKey('owner', qq()?.owner) ? to : '';
+  }
+  function rememberReminder(id, to, speaker) {
+    const place = to === 'owner' && speaker ? speaker : to;
+    const set = Object.fromEntries(Object.entries({ ...store.get('set'), [id]: place }).slice(-KEPT));
+    const owners = { ...store.get('reminderOwners'), [id]: speaker };
+    const reminderOwners = Object.fromEntries(Object.keys(set).filter(k => owners[k]).map(k => [k, owners[k]]));
+    if (speaker || store.get('reminderOwners')) store.update({ set, reminderOwners });
+    else store.set('set', set);
+  }
   const spend = createSpend({ limit: cfg.handDayTokens, store, now, audit });
   const isHand = (h) => Boolean(sessionId && h?.origin === 'subagent' && h.parentSession === sessionId);
   const valve = createValve({ audit, note: probe.note });
@@ -282,7 +303,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
    * The one way in: one thing ({ at, kind, place, from, text, images, replyTo, label? }) as one message in the
    * envelope — a turn of its own when she is idle, her next step when she is in one.
    */
-  async function deliver(event) {
+  async function deliver(event, ticket) {
     const controller = ctx.get('sessionController');
     if (!controller) throw new Error('no sessionController');
     let agent = sessionId ? await live(sessionId) : null;
@@ -295,20 +316,23 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     setup(agent); // agent/created may have come before this plugin listened (a reload)
     await thinkAt(agent);
     const e = { at: now(), ...event };
+    // A phone notification has no QQ recipient, even if her previous chat was a group.
+    if (duplex && e.kind === 'notice' && e.replyTo === undefined) e.replyTo = '';
     const recalled = e.kind === 'message' ? await recall(e) : '';
     const text = withRecall(envelope(e), recalled);
     const message = createUserMessage({ content: e.images?.length ? withImages(text, e.images) : [{ type: 'text', text }], source: { ...MESSAGE_SOURCE, place: e.place ?? '', ...(e.replyTo === undefined ? {} : { replyTo: e.replyTo }) } });
+    if (ticket) ticket.id = message.id;
     if (agent.status === 'running' && typeof agent.steer === 'function') agent.steer(message); else agent.followup(message);
     observed(e, recalled);
   }
 
   // ── QQ, and the chance ──
-  const channel = createChannel({ qq, deliver, replyTo: () => replyTo, store: () => ctx.get('attachments'), quietMs: deps.quietMs ?? QUIET_MS, maxMs: deps.maxMs ?? MAX_MS, ...(deps.sleep ? { sleep: deps.sleep } : {}), audit, logger });
+  const channel = createChannel({ qq, deliver, duplex, scope: () => turnScope, replyTo: () => replyTo, store: () => ctx.get('attachments'), quietMs: deps.quietMs ?? QUIET_MS, maxMs: deps.maxMs ?? MAX_MS, ...(deps.sleep ? { sleep: deps.sleep } : {}), audit, logger });
   // What QQ itself brought in the last two minutes: the QQ app on her phone, signed in to the same account, shows a
   // notification for each of these too, and that one is not told to her a second time (flushNotices).
   const QQ_APP = 'com.tencent.mobileqq', viaQq = [];
-  const heardQq = (m) => { const text = String(m?.text ?? '').trim(); if (text) { viaQq.push({ text, at: now() }); if (viaQq.length > 40) viaQq.shift(); } return channel.heard(m); };
-  ctx.inject(['dshQq'], (c) => c.effect(() => c.dshQq.onMessage?.(heardQq) ?? (() => {}), 'dsh-dot/trunk: qq messages'));
+  const heardQq = (m, original) => { const text = String(m?.text ?? '').trim(); if (text) { viaQq.push({ text, at: now() }); if (viaQq.length > 40) viaQq.shift(); } return channel.heard(m, original); };
+  ctx.inject(['dshQq'], (c) => c.effect(() => channel.listen(c.dshQq, heardQq), 'dsh-dot/trunk: qq messages'));
   ctx.effect(() => () => channel.stop(), 'dsh-dot/trunk: batches waiting');
   // What her phone shows her (the phone says which apps count): the notifications of a second or two as one message.
   const notices = []; let noticeTimer = null;
@@ -359,7 +383,13 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   // Her own tools (send; ask when dot.ask is set; her memory's), and the host tools her preset carries for her.
   const ask = askTool({ settings: cfg.ask, store, audit });
   const said = (r) => observed({ at: now(), kind: 'said', place: placeKey(r.to, qq()?.owner), text: [...r.said, ...(r.pictures ?? []).map((p) => `[图 ${p}]`)].join('\n') });
-  const send = sendTool(channel, said), memoryTools = box('tools')?.tools ?? []; // her memory: its tools
+  // Only a wholly paused batch can yield the step. An independent tool's result may still need her.
+  function pausedCall() {
+    if (!turnScope?.unpaused) return false;
+    turnScope.unpaused--;
+    return turnScope.unpaused === 0;
+  }
+  const send = sendTool(channel, said, pausedCall), memoryTools = box('tools')?.tools ?? []; // her memory: its tools
   const tools = [send, ...(ask ? [ask] : []), ...memoryTools];
   const allowed = new Set([send.name, HAND_TOOL, STOP_TOOL, ...SCHEDULE_TOOLS, ...(ask ? [ask.name] : []), ...FILE_TOOLS, ...memoryTools.map((t) => t.name)]);
   // What her calls land on, for the valve (src/lands.js): a send, where it goes (where a send without `to` goes, as
@@ -442,6 +472,8 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       }
       try { a.tools.guard?.((exec) => refusal(exec) || undefined); } catch (err) { logger.warn(`trunk: guard: ${err.message}`); }
     } else degrade('tools', 'agent.ctx.tools.register is not a function: she has no tools of ours in this session');
+    // A message explicitly removed from this agent's inbox cannot enter a later step.
+    if (duplex) a.on?.('agent/inbox/discarded', ({ message }) => channel.discarded(message));
     // 3. Whether the host's turn-stopping hook fires at all (nothing depends on it yet).
     if (typeof a.on === 'function') { a.on('agent/turn-stopping', () => { probe.stopping(); }); probe.note('turnStopping.registered', true); }
     else probe.note('turnStopping.registered', false);
@@ -507,6 +539,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   });
   ctx.on('agent/disposed', ({ agent } = {}) => {
     if (current?.agent === agent) current = null;
+    if (turnScope?.agent === agent) turnScope = undefined;
     if (hands.delete(agent?.id)) {
       box('moment', 'hand', { id: agent.id, live: false }); spend.keep();
       // A result can arrive after disposal. Keep the last KEPT by finish order.
@@ -530,6 +563,10 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       return deny(prompt('dot.trunk.hand.over', { used: thousands(o.tokens), limit: thousands(Number(cfg.handTaskTokens)) }));
     }
     const why = (await valve(tool, input, s)) || (hand ? memoryCheck({ who: 'hand', tool, input, exec }) : '');
+    if (!why && setsGoing(exec) && channel.pauseStart()) {
+      pausedCall();
+      return deny(prompt('dot.trunk.start.paused').trim());
+    }
     return why ? deny(why) : next();
   }, { prepend: true });
   // A call of hers that sets a thing going, as it runs (after every refusal): where a send goes now. And its result:
@@ -537,7 +574,16 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   // A reminder's words changed (schedule_edit with a prompt) is set going again, from wherever she is now.
   const setsGoing = (exec) => Boolean(sessionId) && exec?.agent?.session?.id === sessionId && (exec.name === HAND_TOOL || (['schedule_create', 'schedule_edit'].includes(exec.name) && typeof argsOf(exec).prompt === 'string'));
   ctx.on('tools/execute', (exec, next) => {
-    if (setsGoing(exec)) asked.set(exec, replyTo);
+    if (setsGoing(exec)) {
+      // An approval or an earlier tool in the same batch can have taken time after pre-execute.
+      if (channel.pauseStart()) {
+        pausedCall();
+        throw new Error(prompt('dot.trunk.start.paused').trim());
+      }
+      const owner = turnScope?.owner ?? placeKey('owner', qq()?.owner);
+      const speaker = duplex && (turnScope?.speakers.size || placeKey(replyTo, qq()?.owner) === owner) ? owner : '';
+      asked.set(exec, { to: replyTo, speaker });
+    }
     const hand = origins.get(exec.agent?.session?.id);
     if (hand && PHONE_TOOLS.includes(exec.name)) hand.phone = true;
     return next();
@@ -547,28 +593,39 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     // A device can confirm an input independently of the hand's closing words.
     const hand = origins.get(exec.agent?.session?.id);
     if (hand && PHONE_TOOLS.includes(exec.name)) {
-      if (value?.receipt && !result?.isError) hand.receipt = value.receipt;
-      if (hand.phone && exec.name !== 'phone_look' && exec.name !== 'phone_wait') {
-        const failed = result?.isError || value?.error;
+      const action = exec.name !== 'phone_look' && exec.name !== 'phone_wait';
+      const failed = result?.isError || value?.error;
+      // A later action may have no receipt of its own. Keep the last actual receipt without presenting it
+      // as the last action, or treating success on another input as confirmation of an uncertain one.
+      if (value?.receipt && !result?.isError) {
+        const prior = hand.receipt;
+        hand.receipt = { text: value.receipt, uncertain: Boolean(value.error), earlier: prior?.uncertain || prior?.earlier };
+      } else if (action && hand.receipt) {
+        if (failed || !hand.receipt.after) hand.receipt.after = failed ? 'error' : 'action';
+      }
+      if (hand.phone && action) {
         if (exec.name === 'phone_key' && argsOf(exec).key === 'home') lastHome = failed ? 'unknown' : 'pressed';
         else if (!failed) lastHome = undefined;
       }
     }
     if (!asked.has(exec)) return;
-    const to = asked.get(exec), input = argsOf(exec);
+    const { to, speaker } = asked.get(exec), input = argsOf(exec);
     asked.delete(exec);
     if (!result || result.isError) return;
     if (exec.name === HAND_TOOL) {
       observed({ at: now(), kind: 'task', place: 'hand', text: String(input.prompt ?? '') });
       if (typeof value?.name !== 'string') { audit('trunk-hand-unnamed', {}); return; }
       // The short label is for the audit. The hand may have been given conditions that the label leaves out.
-      waiting.set(value.name, { to, task: preview(oneLine(input.description || input.prompt), 80), request: input.prompt }); bind(value.name);
+      waiting.set(value.name, { to, speaker, task: preview(oneLine(input.description || input.prompt), 80), request: input.prompt }); bind(value.name);
     } else if (typeof value?.id === 'string' && value.code === undefined) {
       const set = store.get('set') ?? {};
-      if (exec.name === 'schedule_create') store.set('set', Object.fromEntries(Object.entries({ ...set, [value.id]: to }).slice(-KEPT)));
+      if (exec.name === 'schedule_create') rememberReminder(value.id, to, speaker);
       // Its words changed from somewhere else than where it was set: which place it now speaks to is not known, so it
       // has none (due, she names `to`) rather than going back where it was set with words meant for here.
-      else if (Object.hasOwn(set, value.id) && set[value.id] !== to) { store.set('set', { ...set, [value.id]: '' }); audit('trunk-reminder-unplaced', { id: value.id, was: set[value.id], changedAt: to }); }
+      else if (Object.hasOwn(set, value.id) && set[value.id] !== to && !(to === 'owner' && speaker === set[value.id])) {
+        store.set('set', { ...set, [value.id]: '' });
+        audit('trunk-reminder-unplaced', { id: value.id, was: set[value.id], changedAt: to });
+      }
     }
   });
   ctx.on('tools/change', () => current?.hide?.());
@@ -578,11 +635,13 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     schedule: (m) => scheduleEvent(m, reminderTo, qq()?.owner),
     'subagent-settled': async (m) => {
       const id = String(m?.source?.senderSessionId ?? ''), from = origins.get(id);
-      const e = settledEvent(m, from?.to, qq()?.owner);
+      const rebound = from?.speaker && from.speaker !== placeKey('owner', qq()?.owner);
+      const e = settledEvent(m, rebound ? '' : from?.to, qq()?.owner);
       const notice = await from?.phoneNotice;
       if (notice) e.text += '\n' + table('dot.trunk.result.phone')[notice];
       if (from && !from.told) { from.told = true; audit('trunk-result', { hand: id, stop: String(m?.source?.stopReason ?? 'completed'), to: e.replyTo, task: from.task, tokens: from.tokens }); }
-      return { ...e, task: from?.request || from?.task, receipt: from?.receipt };
+      return { ...e, speaker: from?.speaker, task: from?.request || from?.task, receipt: from?.receipt?.text,
+        ...(duplex && from?.receipt ? { after: from.receipt.after, earlierUnknown: from.receipt.earlier } : {}) };
     },
     user: typedEvent,
   };
@@ -591,29 +650,52 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const unknown = new Set();
   ctx.on('agent/pre-step', async (payload, next) => {
     if (!sessionId || payload?.agent?.session?.id !== sessionId) return next();
-    const decision = await next();
+    const claimed = Array.isArray(payload.messages) ? payload.messages.filter(ours) : [];
+    const decision = await next(); // a thrown hook can return its claims to the inbox
     try {
       if (decision?.kind !== 'enter' || !Array.isArray(decision.messages)) return decision;
-      // Things from more than one place in one step: where a send goes is not guessed — she writes `to` (and a hand
-      // or a reminder she sets going in it comes back with no place of its own).
-      const messages = [], places = new Set(), enters = (to) => { if (to !== undefined) places.add(to); reply(to); };
+      // A tool result belongs to the same turn as the decision that requested it. A new room steering the
+      // next step must not silently become the recipient of that result. A fresh turn has its own scope.
+      if (duplex && (!Number.isSafeInteger(payload.turn) || turnScope?.agent !== payload.agent || turnScope.turn !== payload.turn)) {
+        turnScope = { agent: payload.agent, turn: payload.turn, places: new Set(), speakers: new Set(), owner: placeKey('owner', qq()?.owner) };
+      }
+      // A denied start cannot conclude a turn. Avoid asking again about the same stale inputs. If anything
+      // came in while next() ran (even after the host claimed its batch), let the driver keep draining.
+      const inbox = payload.agent.inbox;
+      if (turnScope?.unpaused === 0 && payload.messages?.length === 0 && !decision.messages.length &&
+          inbox?.nextStep?.length === 0 && inbox?.nextTurn?.length === 0) return { kind: 'reject' };
+      const messages = [], places = duplex ? turnScope.places : new Set(), before = places.size;
+      const enters = (to) => {
+        if (to === undefined) return;
+        places.add(duplex ? placeKey(to, qq()?.owner) || to : to);
+        reply(places.size > 1 ? '' : to);
+      };
       for (const m of decision.messages) {
         const kind = String(m?.source?.kind ?? ''), at = now();
-        if (ours(m)) { enters(m.source.replyTo); messages.push(m); continue; }
+        if (ours(m)) {
+          for (const place of channel.entered(m, turnScope)) places.add(place);
+          enters(m.source.replyTo); messages.push(m); continue;
+        }
         if (AS_IS.includes(kind) || m?.role !== 'user') { messages.push(m); continue; }
         if (!Object.hasOwn(fromHost, kind)) {
           if (!unknown.has(kind)) { unknown.add(kind); audit('trunk-unknown-inbound', { kind }); }
           messages.push(m); continue;
         }
-        const e = { at, ...await fromHost[kind](m) };
+        const { speaker, after, earlierUnknown, ...e } = { at, ...await fromHost[kind](m) };
+        if (duplex && speaker) turnScope.speakers.add(speaker);
         const recalled = e.kind === 'message' ? await recall(e) : '';
-        const text = withRecall(envelope(e), recalled);
+        const text = withRecall(envelope({ ...e, after, earlierUnknown }), recalled);
         messages.push({ ...m, content: [{ type: 'text', text }, ...(Array.isArray(m.content) ? m.content.filter((b) => b?.type === 'image') : [])] });
         enters(e.replyTo); observed(e, recalled);
       }
-      if (places.size > 1) { reply(''); audit('trunk-places-mixed', { places: [...places] }); }
+      if (places.size > 1 && before !== places.size) audit('trunk-places-mixed', { places: [...places] });
       return { ...decision, messages };
     } catch (err) { audit('trunk-pre-step-error', { why: head(err?.message, 200) }); return decision; }
+    finally {
+      // Anything successfully admitted was already retired by entered(). A rejected or replaced claim
+      // need not be followed by an inbox/discarded event.
+      if (!payload.signal?.aborted) for (const m of claimed) channel.discarded(m);
+    }
   }, { prepend: true });
   // Every session's events (her hands' are other sessions): what a hand's model calls cost; in hers, which session a
   // new hand's name is, and how long her conversation is.
@@ -650,7 +732,12 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     }
     if (!sessionId || session?.id !== sessionId) return;
     if (event?.type === 'subagent/catalog' && event.data?.name && event.data?.childId) { named.set(String(event.data.name), String(event.data.childId)); bind(String(event.data.name)); }
-    if (event?.type === 'assistant/message') { const u = event.data?.usage; context = (u ? Number(u.inputTokens ?? 0) + Number(u.cacheReadTokens ?? 0) + Number(u.cacheWriteTokens ?? 0) : 0) || context; } // inputTokens is the part not read from the cache
+    if (event?.type === 'assistant/message') {
+      const u = event.data?.usage, content = event.data?.message?.content;
+      context = (u ? Number(u.inputTokens ?? 0) + Number(u.cacheReadTokens ?? 0) + Number(u.cacheWriteTokens ?? 0) : 0) || context;
+      // The assistant message precedes the individual tool/call events, including in a parallel batch.
+      if (turnScope) turnScope.unpaused = Array.isArray(content) ? content.filter(b => b.type === 'tool-call').length || undefined : undefined;
+    }
     probe.event(event);
     if (event?.type === 'user/message' && event.data?.source?.kind === 'subagent-settled') probe.note('hands.notice', head(textOf(event.data.content), 300));
     if (event?.type === 'compaction/end' && event.data?.error === undefined) box('moment', 'opened', { how: 'compact' });

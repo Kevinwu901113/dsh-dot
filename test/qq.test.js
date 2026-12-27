@@ -795,3 +795,46 @@ test('qq send results: a request written and not answered (no reply in time, the
   k.stop();
 });
 
+test('qq: a queued bubble and a prepared image can still be withheld before the socket write', async (t) => {
+  const h = harness({}, { owner: '20002' });
+  t.after(h.stop);
+  h.ready(); await tick(30);
+  const sock = FakeSocket.last, q = h.ctx.dshQq;
+  const first = q.send('owner', '一');
+  let fresh = true;
+  const queued = q.send('owner', '二', [], () => fresh);
+  await tick(5);
+  assert.equal(sock.sent.length, 1);
+  fresh = false;
+  sock.emit('message', JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 1 }, echo: sock.sent[0].echo }));
+  assert.equal((await first).sent, 1);
+  assert.equal((await queued).interrupted, true);
+  let checks = 0;
+  const image = await q.send('owner', '', ['face:1'], () => ++checks === 1);
+  assert.equal(image.interrupted, true);
+  assert.equal(checks, 2);
+  assert.equal(sock.sent.length, 1);
+});
+
+test('qq: only accepted arrivals warn the trunk before attachment work, in original order', async (t) => {
+  const h = harness({}, { owner: '20002' });
+  t.after(h.stop);
+  h.ready(); await tick(30);
+  const sock = FakeSocket.last, q = h.ctx.dshQq;
+  const accepted = [], heard = [];
+  const off = q.onMessage((m, original) => heard.push([m.messageId, accepted.indexOf(original)]), m => accepted.push(m));
+  const packet = (id, group) => sock.emit('message', JSON.stringify({
+    post_type: 'message', message_type: group ? 'group' : 'private', self_id: 10001, user_id: 20002,
+    group_id: group, message_id: id, message: [{ type: 'image', data: { file: 'pic.gif', url: 'https://example.com/image.gif' } }],
+  }));
+  packet(1, 777); // no mention
+  packet(2);
+  packet(3);
+  assert.deepEqual(accepted.map(m => m.messageId), [2, 3]);
+  assert.deepEqual(heard, []);
+  await tick(5);
+  assert.deepEqual(heard, [[2, 0], [3, 1]]);
+  off();
+  packet(4);
+  assert.equal(accepted.length, 2);
+});

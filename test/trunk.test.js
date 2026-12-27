@@ -1233,6 +1233,7 @@ test('trunk: her phone\'s notifications of a few seconds go into her conversatio
   await new Promise((r) => setTimeout(r, 80));
   const a = her(h);
   assert.equal(a.followed.length, 1, 'one message for the three');
+  assert.equal(a.followed[0].source.replyTo, '', 'a notification has no default audience');
   const [first, ...body] = a.followed[0].content[0].text.split('\n');
   const { prompt } = await import('../src/prompts.js');
   assert.ok(first.endsWith(prompt('dot.trunk.notice.label').trim()), first);
@@ -1856,4 +1857,479 @@ test('patch 111 T3: a failed chance does not consume quota or restart the clock'
   const before = store.get('chance');
   await assert.rejects(chance.chance(true), /offline/);
   assert.deepEqual(store.get('chance'), before);
+});
+
+test('duplex: the first bubble waits for admission, even with two batches in the host and another send in the same step', async (t) => {
+  const h = host();
+  t.after(h.stop);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const tr = bootNew(h);
+  await tr.deliver({ kind: 'message', place: 'user:' + HIM, replyTo: 'owner', from: 'owner', text: '开头' });
+  const a = her(h);
+  const enter = (m) => h.handlers['agent/pre-step'][0]({ agent: a }, async () => ({ kind: 'enter', messages: [m] }));
+  await enter(a.followed.shift());
+  // This time leave host batches queued until the test admits them.
+  a.followup = m => a.followed.push(m);
+  const sent = a.ctx.tools.registered.find((tool) => tool.name === 'send');
+  let ends = 0;
+  const say = async () => {
+    await h.emit('session/event', a.session, { type: 'assistant/message', data: { message: { content: [{ type: 'tool-call', name: 'send' }] } } });
+    return sent.execute({ bubbles: ['甲', '乙'], images: ['face:1'] }, { concludeTurn: () => { ends++; } });
+  };
+  h.qq.emit(msg({ text: '第一批' }));
+  const first = await say();
+  assert.equal(first.status, 'interrupted');
+  assert.deepEqual(first.unsent, ['甲', '乙', '[图 face:1]']);
+  assert.doesNotMatch(sentText(first), /发出去了 0 条/);
+  assert.match(sentText(first), /不曾发/);
+  for (let i = 0; i < 2; i++) {
+    if (i) h.qq.emit(msg({ text: '第二批' }));
+    t.mock.timers.tick(5);
+    await settle();
+    assert.equal(a.followed.length, i + 1);
+  }
+  assert.equal((await say()).sent, 0, 'enqueued is not read');
+  await enter(a.followed[0]);
+  assert.equal((await say()).sent, 0, 'admitting A does not release B');
+  assert.equal(h.qq.sent.length, 0);
+  await enter(a.followed[1]);
+  assert.equal((await say()).sent, 3);
+  assert.equal(ends, 3);
+  h.qq.emit(msg({ text: '下一批' }));
+  t.mock.timers.tick(5);
+  await settle();
+  a.ctx.handlers['agent/inbox/discarded'][0]({ message: a.followed[2] });
+  assert.equal((await say()).sent, 0, 'discarding unheard words does not validate an old draft');
+  await enter(a.followed[1]);
+  assert.equal((await say()).sent, 3, 'a discarded message cannot block later decisions forever');
+});
+
+test('duplex: the origin, verified speaker and destination matter, a bystander does not own the request', async (t) => {
+  const qq = fakeQq();
+  const send = async (person, to, duplex = true) => {
+    const ch = createChannel({ qq: () => qq, replyTo: () => 'owner', duplex, sleep: async () => {} });
+    t.after(() => ch.stop());
+    ch.heard(person);
+    return (await ch.send({ to, bubbles: ['甲'] })).sent;
+  };
+  const owner = msg({ text: '好' });
+  const group = { ...owner, kind: 'group', groupId: '555' };
+  const peer = { ...group, userId: '7', owner: false };
+  assert.equal(await send(owner, 'group:555'), 0);
+  assert.equal(await send(group, 'owner'), 0);
+  assert.equal(await send(group, 'group:555'), 0);
+  assert.equal(await send(peer, 'group:555'), 1);
+  assert.equal(await send(peer, 'owner'), 1);
+  assert.equal(await send(owner, 'owner', false), 1);
+});
+
+test('duplex: an admitted interruption ends a long typing gap and keeps the exact acknowledged prefix', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  const qq = fakeQq();
+  const ch = createChannel({ qq: () => qq, replyTo: () => 'owner', duplex: true, quietMs: 20, deliver: async (_, ticket) => { ticket.id = 'b'; } });
+  t.after(() => ch.stop());
+  const long = '木'.repeat(100);
+  const p = ch.send({ bubbles: [long, '未发'] });
+  await settle();
+  ch.heard(msg({ text: '这件交给我' }));
+  t.mock.timers.tick(20);
+  await settle();
+  assert.equal(qq.sent.length, 1);
+  const r = await Promise.race([p, settle().then(() => null)]);
+  assert.ok(r, 'no need to complete four seconds of typing once the batch is queued');
+  assert.deepEqual([r.sent, r.said, r.unsent], [1, [long], ['未发']]);
+  assert.match(sentText(r), /发出去了 1 条/);
+  ch.entered({ id: 'b' });
+  assert.equal((await ch.send({ bubbles: ['新答复'] })).sent, 1);
+});
+
+test('duplex: an unanswered write stays unknown, only subsequent unattempted pictures are withheld', async (t) => {
+  const qq = fakeQq();
+  const ch = createChannel({ qq: () => qq, replyTo: () => 'owner', duplex: true });
+  t.after(() => ch.stop());
+  qq.send = async () => { ch.heard(msg({ text: '新话' })); throw Object.assign(new Error('timeout'), { sent: true }); };
+  const v = await ch.send({ images: ['face:1', 'face:2'] });
+  assert.equal(v.status, 'unknown');
+  assert.deepEqual(v.unknown, ['[图 face:1]']);
+  assert.deepEqual(v.unsent, ['[图 face:2]']);
+  assert.equal(v.cancelled, 1);
+  const text = sentText(v);
+  assert.match(text, /timeout/);
+  assert.equal(text.split('face:1').length, 2);
+  assert.equal(text.split('face:2').length, 2);
+});
+
+test('duplex: different spellings of a QQ number share one destination and a rebinding never redirects pending parts', async (t) => {
+  const qq = fakeQq();
+  const ch = createChannel({ qq: () => qq, replyTo: () => 'owner', duplex: true, sleep: async () => { qq.owner = '22222'; } });
+  t.after(() => ch.stop());
+  assert.equal(placeKey('user:00012345'), 'user:12345');
+  assert.equal(placeKey('group:00012345'), 'group:12345');
+  assert.equal(placeKey('9007199254740993'), '');
+  const result = await ch.send({ to: 'owner', bubbles: ['一', '二'] });
+  assert.equal(result.sent, 1);
+  assert.deepEqual(result.unsent, ['二']);
+  assert.match(result.failed, /绑定/);
+  assert.equal(result.to, 'user:' + HIM);
+  assert.deepEqual(qq.sent.map(s => s.to), ['user:' + HIM]);
+});
+
+test('duplex: a private result and a group steering a later step need an explicit destination, without losing who can interrupt', async (t) => {
+  const h = host();
+  t.after(h.stop);
+  const tr = bootNew(h, { quietMs: 60_000, maxMs: 60_000 });
+  await tr.deliver({ kind: 'message', place: 'user:' + HIM, replyTo: 'owner', text: '查一条旧记录' });
+  const a = her(h);
+  const send = a.ctx.tools.registered.find(tool => tool.name === 'send');
+  const step = (turn, ...origins) => h.handlers['agent/pre-step'][0]({ agent: a, turn }, async () => ({
+    kind: 'enter', messages: origins.map(to => ({ role: 'user', source: { ...MESSAGE_SOURCE, replyTo: to } })),
+  }));
+  await step(1, 'owner');
+  await step(1, 'user:' + HIM);
+  assert.equal(tr.replyTo(), 'user:' + HIM);
+  await step(1, 'group:55555');
+  assert.equal(tr.replyTo(), '');
+  assert.equal((await send.execute({ bubbles: ['私聊里的原件'] })).status, 'refused');
+  await step(1);
+  assert.equal(tr.replyTo(), '');
+  assert.equal((await send.execute({ to: 'owner', bubbles: ['单独给你'] })).sent, 1);
+  h.qq.emit(msg({ text: '先停下来' }));
+  assert.equal((await send.execute({ to: 'group:55555', bubbles: ['旧稿'] })).status, 'interrupted');
+  assert.deepEqual(h.qq.sent.map(s => s.to), ['user:' + HIM]);
+  await step(2, 'group:77777');
+  assert.equal(tr.replyTo(), 'group:77777');
+  assert.equal((await send.execute({ bubbles: ['新的独立话题'] })).sent, 1);
+});
+
+test('duplex: stopping the channel during typing cancels the rest without undoing the first write', async () => {
+  const qq = fakeQq();
+  const ch = createChannel({ qq: () => qq, replyTo: () => 'owner', duplex: true });
+  const sending = ch.send({ bubbles: ['甲', '乙'] });
+  await settle();
+  ch.stop();
+  const r = await sending;
+  assert.deepEqual(r.said, ['甲']);
+  assert.deepEqual(r.unsent, ['乙']);
+  assert.equal(qq.sent.length, 1);
+});
+
+test('duplex: the interrupted decision keeps its places across a turn boundary, only for the batch that interrupted it', async (t) => {
+  const h = host();
+  t.after(h.stop);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const tr = bootNew(h, { quietMs: 5 });
+  await tr.deliver({ kind: 'message', place: 'user:' + HIM, replyTo: 'owner', text: '原件' });
+  const a = her(h), send = a.ctx.tools.registered.find(tool => tool.name === 'send');
+  const step = (turn, messages) => h.handlers['agent/pre-step'][0]({ agent: a, turn }, async () => ({ kind: 'enter', messages }));
+  const group = { role: 'user', source: { ...MESSAGE_SOURCE, place: 'group:55555', replyTo: 'group:55555' } };
+  await step(1, [a.followed.shift()]);
+  await step(1, [group]);
+  const batch = new Promise(resolve => { a.followup = resolve; });
+  // The production batch timer is unref'd. Advance a fake clock instead of sleeping.
+  h.qq.emit(msg({ kind: 'group', groupId: '55555', userId: '77', owner: false, text: '后来的一句' }));
+  const r = await send.execute({ to: 'group:55555', bubbles: ['旧答'] });
+  assert.equal(r.status, 'interrupted');
+  t.mock.timers.tick(5);
+  await step(2, [await batch]);
+  assert.equal((await send.execute({ bubbles: ['原件'] })).status, 'refused');
+  assert.equal((await send.execute({ to: 'owner', bubbles: ['原件'] })).sent, 1);
+  await step(3, [group]);
+  assert.equal((await send.execute({ bubbles: ['群里新话'] })).sent, 1);
+  assert.deepEqual(h.qq.sent.map(s => s.to), ['user:' + HIM, 'group:55555']);
+});
+
+test('duplex: the actual private recipient can interrupt a delivery even if someone else requested it', async (t) => {
+  for (const peer of ['22222', '33333']) {
+    const qq = fakeQq();
+    const ch = createChannel({ qq: () => qq, duplex: true, replyTo: () => 'owner',
+      sleep: async () => ch.heard(msg({ userId: peer, owner: false, text: '听我说' })) });
+    t.after(() => ch.stop());
+    const r = await ch.send({ to: '22222', bubbles: ['甲', '乙'] });
+    assert.equal(r.sent, peer === '22222' ? 1 : 2);
+  }
+});
+
+test('duplex: a verified owner can change rooms without a nickname gaining that right', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const owner of [true, false]) {
+    const h = host();
+    t.after(h.stop);
+    bootNew(h);
+    h.qq.emit(msg({ kind: 'group', groupId: '55555', userId: owner ? HIM : '77', owner, text: '群里的问题' }));
+    t.mock.timers.tick(5);
+    await settle();
+    const send = her(h).ctx.tools.registered.find(tool => tool.name === 'send');
+    h.qq.emit(msg({ text: '新话' }));
+    const r = await send.execute({ bubbles: ['旧稿'] });
+    assert.equal(r.sent, owner ? 0 : 1);
+  }
+});
+
+test('duplex: rebinding after arrival or while a hand works cannot route an old request to the new owner', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const before = host();
+  t.after(before.stop);
+  bootNew(before);
+  before.qq.emit(msg({ text: '旧账号' }));
+  before.qq.owner = '22222';
+  t.mock.timers.tick(5);
+  await settle();
+  const tool = her(before).ctx.tools.registered.find(t => t.name === 'send');
+  assert.equal((await tool.execute({ to: 'owner', bubbles: ['原件'] })).status, 'refused');
+  assert.equal(before.qq.sent.length, 0);
+  const h = host();
+  t.after(h.stop);
+  const tr = bootNew(h);
+  await tr.deliver({ kind: 'message', place: 'dsh', replyTo: 'owner', text: '请查' });
+  const a = await startHand(h, 'a', 'agent-a', { prompt: '请查' });
+  h.qq.owner = '33333';
+  await stepOf(h)([settledMsg(a.id, 'completed', ['Its closing message:', '查过了'])]);
+  const send = her(h).ctx.tools.registered.find(t => t.name === 'send');
+  for (const to of [undefined, 'owner']) assert.equal((await send.execute({ to, bubbles: ['原件'] })).status, 'refused');
+  assert.equal(h.qq.sent.length, 0);
+});
+
+test('duplex: a hand finishing keeps an older phone receipt distinct from the later action or failure', async (t) => {
+  const h = host();
+  t.after(h.stop);
+  const tr = bootNew(h);
+  await tr.deliver({ kind: 'message', place: 'dsh', replyTo: 'owner', text: '请查' });
+  const a = await startHand(h, 'a', 'agent-a', { prompt: '办理' });
+  const use = async (name, value, isError = false) => {
+    const exec = { agent: a, name, input: {} };
+    await h.emit('tools/execute', exec, async () => {});
+    await h.emit('tools/result', exec, { value, isError });
+  };
+  const report = async () => textsOf(await stepOf(h)([settledMsg(a.id, 'completed', ['Its closing message:', '停在这里'])]))[0];
+  await use('phone_tap', { receipt: '点击甲' });
+  const first = await report();
+  assert.match(first, /手机回执.*点击甲/);
+  await use('phone_look', {});
+  assert.equal((await report()).split('\n').slice(1).join('\n'), first.split('\n').slice(1).join('\n'));
+  await use('phone_swipe', {});
+  assert.match(await report(), /之后另有操作.*点击甲/);
+  await use('phone_open', {}, true);
+  assert.match(await report(), /之后报错.*点击甲/);
+  await use('phone_key', {});
+  assert.match(await report(), /之后报错.*点击甲/, 'another unreceipted key does not hide the error');
+  await use('phone_key', { error: true, receipt: '结果不明，先别重做' });
+  assert.match(await report(), /结果不明，先别重做/);
+  await use('phone_tap', { receipt: '点击乙' });
+  assert.match(await report(), /此前操作未确认.*点击乙/);
+  await use('phone_swipe', {});
+  assert.match(await report(), /此前未确认，后有操作，结果未知.*点击乙/);
+  await use('phone_key', {}, true);
+  assert.match(await report(), /此前未确认，后报错，结果未知.*点击乙/);
+  await h.emit('session/event', a.session, { type: 'turn/start', data: {} });
+  assert.doesNotMatch(await report(), /点击甲|点击乙|此前.*未确认/);
+});
+
+test('duplex: a private notice cannot silently inherit a group, and a fresh group question can still be answered', async (t) => {
+  const h = host();
+  t.after(h.stop);
+  const tr = bootNew(h);
+  const group = { kind: 'message', place: 'group:55555', replyTo: 'group:55555', text: '群聊' };
+  await tr.deliver(group);
+  const send = her(h).ctx.tools.registered.find(tool => tool.name === 'send');
+  await tr.deliver({ kind: 'notice', text: '个人通知' });
+  assert.equal((await send.execute({ bubbles: ['通知原文'] })).status, 'refused');
+  await tr.deliver(group);
+  assert.equal((await send.execute({ bubbles: ['回答'] })).sent, 1);
+  assert.deepEqual(h.qq.sent.map(s => [s.to, s.text]), [['group:55555', '回答']]);
+});
+
+test('duplex: a claimed message is retired on rejection or replacement, and survives a throwing hook', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = host();
+  t.after(h.stop);
+  const tr = bootNew(h);
+  await tr.deliver({ kind: 'message', place: 'dsh', replyTo: 'owner', text: '开始' });
+  const agent = her(h), send = agent.ctx.tools.registered.find(tool => tool.name === 'send');
+  const pre = h.handlers['agent/pre-step'][0];
+  const say = async () => (await send.execute({ to: 'owner', bubbles: ['回复'] })).sent;
+  agent.followup = m => agent.followed.push(m);
+  for (const how of ['reject', 'filter', 'throw']) {
+    h.qq.emit(msg({ text: '变更' }));
+    t.mock.timers.tick(5);
+    await settle();
+    const messages = [agent.followed.pop()];
+    assert.ok(messages[0].id);
+    if (how === 'throw') {
+      await assert.rejects(pre({ agent, messages }, async () => { throw Error('retry'); }), /retry/);
+      await stepOf(h)([]);
+      assert.equal(await say(), 0, 'a thrown hook can put its claims back');
+      await stepOf(h)(messages);
+    } else {
+      await pre({ agent, messages }, async () => ({ kind: how === 'filter' ? 'enter' : 'reject', messages: [] }));
+      assert.equal(await say(), 0, 'this decision never saw the words');
+      await stepOf(h)([hostMsg('user', '下一轮')]);
+    }
+    assert.equal(await say(), 1);
+  }
+});
+
+test('duplex: old hand results and new owner input do not authorize each other in either order', async (t) => {
+  const h = host();
+  t.after(h.stop);
+  const tr = bootNew(h);
+  await tr.deliver({ kind: 'message', place: 'dsh', replyTo: 'owner', text: '旧账号' });
+  const hand = await startHand(h, 'b', 'agent-b', { prompt: '请查一件事' });
+  const send = her(h).ctx.tools.registered.find(tool => tool.name === 'send');
+  const old = settledMsg(hand.id, 'completed', ['Its closing message:', '原件']);
+  const fresh = hostMsg('user', '绑定已变');
+  h.qq.owner = '22222';
+  for (const batch of [[old, fresh], [fresh, old]]) {
+    await stepOf(h)(batch);
+    assert.equal((await send.execute({ to: 'owner', bubbles: ['原件'] })).status, 'refused');
+  }
+  await stepOf(h)([fresh]);
+  assert.equal((await send.execute({ bubbles: ['你好'] })).sent, 1);
+  assert.deepEqual(h.qq.sent.map(s => [s.to, s.text]), [['user:22222', '你好']]);
+});
+
+test('duplex: an owner reminder keeps its origin through a restart and never follows a changed binding', async (t) => {
+  const h = host();
+  t.after(h.stop);
+  const tr = bootNew(h);
+  await tr.deliver({ kind: 'message', place: 'dsh', replyTo: 'owner', text: '提醒我' });
+  const id = 'dated';
+  const result = { isError: false, value: { id } };
+  await call(h, 'schedule_create', { prompt: '原件', target: 'this_session' }, result);
+  await call(h, 'schedule_edit', { prompt: '原件二', id, action: 'update' }, result);
+  const data = JSON.parse(readFileSync(join(h.dsh, 'dsh-dot-trunk.json'), 'utf8'));
+  assert.deepEqual(data.set, { dated: 'user:' + HIM });
+  assert.deepEqual(data.reminderOwners, { dated: 'user:' + HIM });
+  h.stop();
+  const restarted = bootNew(h);
+  await restarted.deliver({ kind: 'message', place: 'dsh', replyTo: 'owner', text: '重开' });
+  const send = her(h).ctx.tools.registered.filter(t => t.name === 'send').at(-1);
+  const fresh = hostMsg('user', '新来话'), notice = hostMsg('schedule', due(id, '原件二'));
+  await stepOf(h)([notice]);
+  assert.equal(restarted.replyTo(), 'user:' + HIM);
+  assert.equal((await send.execute({ bubbles: ['原件二'] })).sent, 1);
+  h.qq.owner = '22222';
+  for (const batch of [[notice], [notice, fresh], [fresh, notice]]) {
+    await stepOf(h)(batch);
+    assert.equal(restarted.replyTo(), '');
+    for (const to of [undefined, 'owner']) assert.equal((await send.execute({ to, bubbles: ['原件二'] })).status, 'refused');
+  }
+  assert.deepEqual(h.qq.sent.map(s => s.to), ['user:' + HIM]);
+});
+
+test('duplex: stop only stale new work and end only a wholly paused step with empty queues', async (t) => {
+  const h = host();
+  t.after(h.stop);
+  const tr = bootNew(h, { quietMs: 60_000, maxMs: 60_000 });
+  await tr.deliver({ kind: 'message', place: 'dsh', replyTo: 'owner', text: '请查' });
+  const agent = her(h), turn = 4;
+  agent.inbox = { nextStep: [], nextTurn: [] };
+  const pre = h.handlers['agent/pre-step'][0];
+  const enter = (messages = []) => pre({ agent, turn, messages }, async () => ({ kind: 'enter', messages }));
+  const calls = (...names) => h.emit('session/event', agent.session, {
+    type: 'assistant/message', data: { message: { content: names.map(name => ({ type: 'tool-call', name })) } },
+  });
+  const check = h.handlers['tools/pre-execute'][0];
+  const start = (name, input = { prompt: '核对' }) => check({ agent, name, input }, async () => 'ran');
+  await enter([agent.followed[0]]);
+  await calls('hand');
+  assert.equal(await start('hand'), 'ran');
+  h.qq.emit(msg({ text: '先停' }));
+  const late = () => h.emit('tools/execute', { agent, name: 'hand', input: { prompt: '审批后' } }, async () => assert.fail('late start'));
+  await assert.rejects(late(), /没有启动/);
+  assert.equal((await enter()).kind, 'reject');
+  for (const name of ['hand', 'schedule_create', 'schedule_edit']) {
+    await calls(name);
+    assert.equal((await start(name)).kind, 'deny');
+    assert.equal((await enter()).kind, 'reject');
+    for (const queue of [agent.inbox.nextStep, agent.inbox.nextTurn]) {
+      queue.push(hostMsg('user', '同时投递'));
+      assert.equal((await enter()).kind, 'enter');
+      queue.pop();
+    }
+  }
+  await calls('read', 'hand', 'send');
+  assert.equal((await start('hand')).kind, 'deny');
+  const send = agent.ctx.tools.registered.find(tool => tool.name === 'send');
+  const old = await send.execute({ bubbles: ['旧稿'] }, { concludeTurn: () => assert.fail('read has a result') });
+  assert.equal(old.status, 'interrupted');
+  assert.equal((await enter()).kind, 'enter');
+  assert.equal(await start('schedule_edit', { id: 'one', action: 'pause' }), 'ran');
+  assert.equal(await start('interrupt_agent', { name: 'old' }), 'ran');
+  assert.equal(h.qq.sent.length, 0);
+});
+
+test('duplex off: keep the legacy first send, hand and stored reminder alias', async (t) => {
+  const h = host();
+  t.after(h.stop);
+  const tr = applyTrunk(h.ctx, { duplex: false, home: h.home }, { logger: h.ctx.logger() });
+  await tr.deliver({ kind: 'message', place: 'dsh', replyTo: 'owner', text: '请查' });
+  const agent = her(h);
+  h.qq.emit(msg({ text: '新来话' }));
+  const start = h.handlers['tools/pre-execute'][0];
+  assert.equal(await start({ agent, name: 'hand', input: { prompt: '旧稿' } }, async () => 'ran'), 'ran');
+  const send = agent.ctx.tools.registered.find(tool => tool.name === 'send');
+  assert.equal((await send.execute({ bubbles: ['旧稿'] })).sent, 1);
+  const id = 'legacy';
+  await call(h, 'schedule_create', { prompt: '提醒' }, { isError: false, value: { id } });
+  const state = JSON.parse(readFileSync(join(h.dsh, 'dsh-dot-trunk.json'), 'utf8'));
+  assert.deepEqual(state.set, { legacy: 'owner' });
+  assert.equal(state.reminderOwners, undefined);
+  await stepOf(h)([hostMsg('schedule', due(id, '提醒'))]);
+  assert.equal(tr.replyTo(), 'owner');
+});
+
+test('duplex: replacing QQ retires only the old listener’s unfinished attachments, not a batch already received', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const qq = fakeQq(), person = 'user:' + HIM;
+  const turn = { owner: person, places: new Set([person]), speakers: new Set([person]) };
+  const ids = [], drops = [];
+  const ch = createChannel({ qq: () => qq, replyTo: () => 'owner', scope: () => turn, duplex: true,
+    quietMs: 5, deliver: async (_, ticket) => { ticket.id = 'b' + ids.length; ids.push(ticket.id); },
+    audit: (event, data) => { if (event === 'trunk-unread-dropped') drops.push(data.count); } });
+  t.after(() => ch.stop());
+  const attach = () => {
+    const source = { onMessage(fn, before) {
+      this.accept = before;
+      this.receive = fn;
+      return () => { this.detached = true; };
+    } };
+    source.off = ch.listen(source);
+    return source;
+  };
+  const old = attach();
+  const ready = msg({ text: '已有消息' }), picture = msg({ kind: 'group', groupId: '555', text: '加载中' });
+  old.accept(ready);
+  old.receive({ ...ready }, ready);
+  old.accept(picture);
+  const next = attach(), other = msg({ text: '新连接的图片' });
+  next.accept(other);
+  old.off();
+  assert.equal(old.detached, true);
+  assert.deepEqual(drops, [1]);
+  t.mock.timers.tick(5);
+  await settle();
+  assert.deepEqual(ids, ['b0']);
+  ch.entered({ id: 'b0' }, turn);
+  assert.equal((await ch.send({ bubbles: ['旧话'] })).sent, 0, 'new attachment is still unread');
+  next.receive({ ...other }, other);
+  t.mock.timers.tick(5);
+  await settle();
+  ch.entered({ id: 'b1' }, turn);
+  assert.equal((await ch.send({ bubbles: ['新回复'] })).sent, 1);
+  next.off();
+  assert.deepEqual(drops, [1]);
+});
+
+test('duplex: a legacy owner alias without an account is not a default recipient, concrete groups are preserved', async (t) => {
+  const h = host();
+  t.after(h.stop);
+  const file = join(h.dsh, 'dsh-dot-trunk.json');
+  writeFileSync(file, JSON.stringify({ set: { old: 'owner', group: 'group:555' } }));
+  const tr = bootNew(h);
+  await tr.deliver({ kind: 'message', place: 'dsh', replyTo: 'owner', text: '新消息' });
+  await stepOf(h)([hostMsg('schedule', due('old', '旧内容'))]);
+  assert.equal(tr.replyTo(), '');
+  await stepOf(h)([hostMsg('schedule', due('group', '群内容'))]);
+  assert.equal(tr.replyTo(), 'group:555');
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).set, { old: 'owner', group: 'group:555' });
 });
