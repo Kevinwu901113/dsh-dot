@@ -94,6 +94,7 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。`dot.duplex
 | 工具 | 谁的 | 说明文字 |
 |---|---|---|
 | `send` | 主干（`channel.js`） | 我们的中文 |
+| `quiet` | 主干（`channel.js`），只在 `dot.duplex` 开启时有 | 我们的中文 |
 | `hand`、`interrupt_agent` | 宿主的子代理工具（`hand` 的预设只有一个 `dot-hands`，是默认也是唯一允许的，她不用填） | 宿主的英文 |
 | `schedule_create`、`schedule_list`、`schedule_view`、`schedule_edit` | 宿主的定时工具 | 宿主的英文 |
 | `ask` | 主干（`ask.js`），`dot.ask` 设了才有 | 我们的中文 |
@@ -101,7 +102,7 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。`dot.duplex
 | 记忆盒子的工具 | 记忆（`tools()`；自带的盒子没有） | 盒子的 |
 | `account`、`qq_sticker_keep` | 手机、QQ 组件注册给所有会话的全局工具；工具包 `registerHers` 说是她的，也登记了「落在哪」，所以她和她的手都有（兼容层不给别的会话） | 我们的中文 |
 
-`send`、`ask` 和记忆的工具只挂在她的会话上（`agent.ctx`）。全局的工具从她的会话里藏起来（`isHers` 为真的除外：工具包用 `registerHers(tool)` 说是她的，她的会话里不藏也不拒，收回时一起收回）；她预设里子代理控制包带进来、但不给她的 `send_message`、`wait_agent`、`list_agents`、`list_subagent_models` 也藏起来。
+`send`、`quiet`、`ask` 和记忆的工具只挂在她的会话上（`agent.ctx`）。全局的工具从她的会话里藏起来（`isHers` 为真的除外：工具包用 `registerHers(tool)` 说是她的，她的会话里不藏也不拒，收回时一起收回）；她预设里子代理控制包带进来、但不给她的 `send_message`、`wait_agent`、`list_agents`、`list_subagent_models` 也藏起来。
 
 她只通过 `send` 说话：一次一到三个气泡，一个气泡是一条 QQ 消息，按长度隔开发；不写 `to` 就发到 `replyTo`；发到别处或带图，走 QQ 自己的发送闸。一张图一次 QQ 调用，事先不查：QQ 说发了就列在结果里（`[图 …]`）；QQ 报了错，就照 QQ 的原话说这张没发出去，图是路径时附一句路径是在她的电脑里读的。她写的纯文字不外发。
 
@@ -115,6 +116,8 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。`dot.duplex
 | `refused` | 当前无法发送。检查目标、绑定、连接或失败原因 |
 
 新话可以是撤回、补充或附和。怎么接话、哪些还要办，由读到原话后的模型判断。没有自动重发或自动中止正在工作的手。
+
+开启 `dot.duplex` 时，她可以自己结束这一轮。单独调用 `quiet({})` 时不发话。单独调用 `send` 时可设 `end_turn: true`，全部发出并确认后就结束，回执仍在。省略或填 `false` 沿用原来的做法。这里的「单独」按同一步原生工具调用的名字和 id 核对，同批其它调用即使被拦也算。部分发出、失败、暂停或有 `unknown` 都不能凭 `end_turn` 结束。整批暂停仍按 §4.2 处理。关掉开关后没有 `quiet` 和 `end_turn`。
 
 宿主工具的英文说明改不了；怎么用写在她系统提示里我们的用法段里。
 
@@ -204,6 +207,8 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。`dot.duplex
 
 设置 `dot.chance`（`quietMin` 90、`everyMin` 120 ±30%、`perDay` 3、`hours` [9, 23]、`off`），状态存在 `dsh-dot-trunk.json` 的 `chance`。他说话（任何地方）、她在他私聊里发了话，安静重新算。她在一轮里、有手在办事、手的日额度用尽、QQ 没连上或没设主人时不自动送。`/dot trunk chance` 立刻送一次（照样计数）。
 
+开启 `dot.duplex` 时，未读来话也挡住自动送出的机会。自然到点的那条单独进入时，若双方 QQ 号仍相同、期间没有更新的来话或发送结果，主干可把近期一段连续完整的纯文字私聊附在这条后面。只看上次机会以来、最近一次未知送达之后的记录。图片、引用、换号或缺来源会断开这段。原文仍在当前上下文里或手动送机会时不补。没有额外唤醒，是否接着做或补交由她判断。
+
 ### 5.1 她发起、之后才回来的事：来处
 
 手和提醒是她发起、过后才由宿主送回来的。回来时该回到她发起时 `send` 会去的地方。这个地方按宿主自己给的身份记，不靠先后顺序，也不靠文字：
@@ -269,6 +274,7 @@ QQ 同一个地方连着来的，静 2 秒或满 8 秒合成一条。`dot.duplex
 | `check({ who, tool, input })` | `who` 是 `her` 或 `hand`。她的调用在 guard 前三条都放行之后；手的调用在阀门放行之后（多带 `exec`） |
 | `observe(event, recalledChars)` | 主干投递一件事、改写宿主消息、确认发出 `said` 或成功交出 `task` 时调用，不等待。第二个参数是这次实际附上的自动回忆长度，超时或没附时为 0 |
 | `recall(event)` | 一条 `message` 进会话之前（`deliver`，以及他在宿主界面打的字）。等 `dot.recall.timeoutMs`（默认 400 毫秒），过时当空；结果截到 `dot.recall.maxChars`（默认 1200 字），附在消息末尾，前面一行「（记忆里翻到的，旧的，不一定准）」 |
+| `recentPrivate({ self, place, since, at, maxChars, visible })`（可选） | §5 的自然机会进入时同步读取。以当前 `deriveMessages()` 里的消息 id 和工具结果的 `toolCallId` 核对，缺少这份上下文时跳过。见 [记忆协议](MEMORY-PROTOCOL.md) |
 | `moment('opened', { how })` | 她的会话可用时通知。刚开用 `start`，续上用 `resume`，收到没有 `data.error` 的 `compaction/end` 后用 `compact` |
 | `moment('hand', { id, live })` | 她的一只手来了（`live: true`）、走了（`false`） |
 | `moment('quiet')` | 每天收拾时一次（§5.3）；返回的 `{ text }` 接在那条消息后面 |

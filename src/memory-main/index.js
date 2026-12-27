@@ -584,6 +584,23 @@ export function createMemory(options = {}) {
     if (e.kind === 'reminder') return { ...at, session, who: 'schedule', text: String(e.text ?? '') };
     return null; // task (the result tells what came of it), system (the trunk's own words)
   }
+  // A contiguous piece of an actual conversation, from the existing transcript. Never
+  // select individual "unfinished" lines or cut off a later correction to fit the window.
+  function recentPrivate({ self, place, since, at, maxChars, visible }) {
+    if (!self || !place || !Number.isFinite(since)) return '';
+    const rows = [];
+    let remaining = maxChars;
+    for (let i = lines.length - 1; i >= 0; --i) {
+      const l = lines[i], source = l.chat;
+      if (l.at < since || !source?.id || source.self !== self || source.place !== place) break;
+      if (l.at > at || visible.has(source.id) || rejectReason(l.text) === 'secret') return '';
+      const line = `[${l.who === 'owner' ? '他' : '你'}]：${oneLine(l.text)}`;
+      remaining -= line.length + (rows.length ? 1 : 0);
+      if (remaining < 0) break;
+      rows.push(line);
+    }
+    return rows.reverse().join('\n');
+  }
   /** What she said reached a place: counted on its card, a group by the messages that reached it. */
   function sentTo(place, times) {
     const m = /^(user|group):(\d+)$/.exec(String(place ?? ''));
@@ -601,6 +618,9 @@ export function createMemory(options = {}) {
     }
     if (e.kind === 'message') heardHim(e);
     const l = lineOf(e);
+    // Keep only provenance on complete rows. No shadow transcript, no guesses for old aliases.
+    if (l && e.chat?.id && e.place === e.chat.place && /^user:\d+$/.test(e.place) &&
+        l.text.length <= 2000 && (l.who === 'owner' || l.who === 'her')) l.chat = e.chat;
     if (l) record(l);
     if (e.kind === 'said') {
       lastSaidAt = Date.now();
@@ -747,6 +767,7 @@ export function createMemory(options = {}) {
     observe: safe('observe', observe, undefined),
     // 5 recall: what goes under a message that is about to reach her.
     recall: safe('recall', recallFor, null),
+    recentPrivate: safe('recentPrivate', recentPrivate, ''),
     // 6 moment: her conversation opened (started, resumed, compacted): her block is made again. In the quiet of the
     // night: the things not yet done, as they are now (her block is from when her conversation was opened), for her
     // to go over before her conversation is folded.

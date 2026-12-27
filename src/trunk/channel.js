@@ -38,15 +38,15 @@ export function createChannel({ qq, deliver, replyTo, duplex = false, scope = ()
   // One short-lived marker per accepted arrival. No copies of the words, images or history. A host may queue
   // A, then receive B, then admit A. Neither sharing a place nor having the same timestamp makes B read.
   const early = new WeakMap(), unread = new Set(), typing = new Set();
-  function arriving(msg, source) {
-    const mark = { place: placeKey(placeOf(msg)), owner: msg.owner ? placeKey(msg.userId) : '', source };
+  function arriving(msg, source, self = qq()?.selfId) {
+    const mark = { place: placeKey(placeOf(msg)), owner: msg.owner ? placeKey(msg.userId) : '', source, self };
     unread.add(mark);
     if (source) early.set(msg, mark);
     return mark;
   }
   function listen(endpoint, receive = heard) {
     const source = Symbol();
-    const off = endpoint.onMessage?.(receive, duplex ? msg => { if (!closed) arriving(msg, source); } : undefined);
+    const off = endpoint.onMessage?.(receive, duplex ? msg => { if (!closed) arriving(msg, source, endpoint.selfId); } : undefined);
     // Replacing the QQ service can strand pictures still loading on the previous subscription.
     // A batch already handed to the trunk has its own lifetime and must survive this change.
     return () => {
@@ -91,8 +91,9 @@ export function createChannel({ qq, deliver, replyTo, duplex = false, scope = ()
     const from = placeKey(origin, q?.owner) || origin;
     const turn = scope(), owner = turn?.owner ?? placeKey('owner', q?.owner);
     const personal = alias || origin === 'owner' || turn?.speakers.size || (owner && (key === owner || from === owner || turn?.places.has(owner)));
-    const changedOwner = () => duplex && personal && (owner !== placeKey('owner', q?.owner)
-      || (turn?.speakers.size && (turn.speakers.size > 1 || !turn.speakers.has(owner))));
+    const changedOwner = () => duplex && ((turn?.self && (turn.self !== q?.selfId || q !== qq())) ||
+      (personal && (owner !== placeKey('owner', q?.owner)
+        || (turn?.speakers.size && (turn.speakers.size > 1 || !turn.speakers.has(owner))))));
     const related = m => m.place === from || turn?.places.has(m.place)
       || (m.place === key && (!from || key.startsWith('user:'))) || (m.owner && (m.place === key || personal));
     function blocked() {
@@ -134,9 +135,11 @@ export function createChannel({ qq, deliver, replyTo, duplex = false, scope = ()
     if (closed || (!msg?.text && !msg?.images?.length)) return;
     const place = placeOf(msg), now = Date.now();
     if (!duplex) heardAt.set(place, now);
-    const b = batches.get(place) ?? { items: [], first: now, timer: null, ticket: duplex ? {} : undefined };
+    const b = batches.get(place) ?? { items: [], first: now, timer: null, ticket: duplex ? { self: qq()?.selfId } : undefined };
     if (duplex) {
-      (early.get(original) ?? arriving(msg)).ticket = b.ticket;
+      const mark = early.get(original) ?? arriving(msg);
+      if (b.ticket.self !== mark.self) b.ticket.self = undefined;
+      mark.ticket = b.ticket;
       early.delete(original);
     }
     b.items.push(msg);
@@ -183,6 +186,8 @@ export function createChannel({ qq, deliver, replyTo, duplex = false, scope = ()
       images.push(im); bytes += b;
     }
     if (closed) return;
+    // A text-only transcript cannot reproduce a picture or the context of a quotation.
+    if (ticket && (quotes.size || items.some(m => m.images?.length))) ticket.self = undefined;
     await deliver({ at: Number.isFinite(at) ? at : Date.now(), kind: 'message', place, label: whereOf(first), from: items.some((m) => m.owner) ? 'owner' : String(first.userId ?? ''), text, images, replyTo: place }, ticket);
     for (const check of typing) check();
     audit('trunk-message', { place, count: items.length, quotes: quotes.size, images: images.length });
@@ -266,6 +271,7 @@ export function createChannel({ qq, deliver, replyTo, duplex = false, scope = ()
 
   return {
     heard, listen, entered, discarded, settled, pauseStart, send,
+    hasUnread: () => unread.size > 0,
     /** Places with messages waiting for their clock, and how many each. */
     pending: () => Object.fromEntries([...batches].map(([k, b]) => [k, b.items.length])),
     stop() {
@@ -281,15 +287,37 @@ export function createChannel({ qq, deliver, replyTo, duplex = false, scope = ()
 export const typedEvent = (m) => ({ kind: 'message', place: 'dsh', from: 'owner', label: prompt('dot.trunk.typed').trim(), text: `${markOf({ owner: true })}：${oneLine(textOf(m?.content))}`, replyTo: 'owner' });
 
 /** Her `send` (the channel's), whose sends that said something are passed to `said` (the result). */
-export const sendTool = (ch, said, pausedCall = () => true) => ({
+export const sendTool = (ch, said, pausedCall = () => true, alone, uncertain) => ({
   name: 'send',
   description: prompt('dot.trunk.send-tool'),
-  parameters: { type: 'object', properties: { to: { type: 'string' }, bubbles: { type: 'array', minItems: 1, maxItems: 3, items: { type: 'string' } }, images: { type: 'array', items: { type: 'string' } }, sticker: { type: 'string' } }, additionalProperties: false },
+  parameters: { type: 'object', properties: {
+    to: { type: 'string' }, bubbles: { type: 'array', minItems: 1, maxItems: 3, items: { type: 'string' } },
+    images: { type: 'array', items: { type: 'string' } }, sticker: { type: 'string' },
+    ...(alone ? { end_turn: { type: 'boolean', description: prompt('dot.trunk.send.end-turn').trim() } } : {}),
+  }, additionalProperties: false },
   output: { schema: { type: 'object', properties: { status: { type: 'string' } }, required: ['status'], additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: sentText(v) }] },
   execute: async (args, exec) => {
     const r = await ch.send(args);
-    if (r.sent) said(r);
-    if (r.paused && pausedCall()) exec?.concludeTurn?.();
+    // A confirmed prefix still counts as speech. It cannot stand for the entire exchange.
+    const complete = r.status === 'sent' && r.sent > 0 && !r.paused &&
+      !r.failed && !r.cancelled && !r.unknown?.length && !r.lost?.length && !r.unsent?.length;
+    if (r.unknown?.length) uncertain?.();
+    if (r.sent) said(r, complete ? exec?.callId : undefined);
+    // The receipt stays in history. Only the extra inference for this action is waived.
+    if ((r.paused && pausedCall()) || (complete && args?.end_turn === true && alone?.(exec, 'send'))) exec?.concludeTurn?.();
     return r;
+  },
+});
+
+/** An explicit end to this thought, with no transmission or claim about other work. */
+export const quietTool = (alone) => ({
+  name: 'quiet',
+  description: prompt('dot.trunk.quiet-tool').trim(),
+  parameters: { type: 'object', properties: {}, additionalProperties: false },
+  output: { schema: { type: 'object', properties: { status: { type: 'string' } }, required: ['status'] },
+    render: (_a, v) => [{ type: 'text', text: v.status }] },
+  execute: async (_args, exec) => {
+    if (alone(exec, 'quiet')) exec.concludeTurn?.();
+    return { status: 'quiet' };
   },
 });

@@ -395,7 +395,7 @@ test('trunk send: QQ took it and did not answer — not "not sent": the result s
   assert.equal(r.status, 'refused'); assert.match(sentText(r), /没发出去：friend not found/);
 });
 
-test('trunk wiring: a message opens her conversation with the dot-chat preset; her agent alone gets send, ask, the complete section and no runtime context; the message goes in as one user message', async () => {
+test('trunk wiring: a message opens her conversation with the dot-chat preset; her agent alone gets the tools, the complete section and no runtime context; the message goes in as one user message', async () => {
   const h = host();
   const t = applyTrunk(h.ctx, { home: h.home, herEffort: '', ask: { command: ['echo'], name: 'Gemini' } }, { logger: h.ctx.logger(), deps: { quietMs: 5, maxMs: 30, sleep: async () => {} } });
   h.qq.emit(msg({ text: '在吗' }));
@@ -407,8 +407,13 @@ test('trunk wiring: a message opens her conversation with the dot-chat preset; h
   const m = a.followed[0];
   assert.equal(m.source.kind, MESSAGE_SOURCE.kind); assert.equal(m.source.form, MESSAGE_SOURCE.form);
   assert.match(m.content[0].text, /私聊\n\[他\]：在吗\n\[他\]：你昨天说的那个\n {2}↳ 引用 \[你\]：楼下新开那家粉店不太行$/);
-  // registered on her agent: two tools, one complete section, runtime context suppressed
-  assert.deepEqual(a.ctx.tools.registered.map((x) => x.name), ['send', 'ask']);
+  // Only her own agent receives the tools, the complete section, and no runtime context.
+  const registered = a.ctx.tools.registered.map(tool => tool.name);
+  assert.deepEqual(registered.filter(name => name !== 'quiet'), ['send', 'ask']);
+  assert.equal(registered.filter(name => name === 'quiet').length, 1);
+  const quiet = a.ctx.tools.registered.find(tool => tool.name === 'quiet');
+  assert.deepEqual(quiet.parameters.properties, {});
+  assert.equal(quiet.parameters.additionalProperties, false);
   const sec = a.ctx.systemPrompt.sections;
   assert.equal(sec.length, 1); assert.equal(sec[0].name, TRUNK_SECTION); assert.equal(sec[0].complete, true); assert.equal(sec[0].interpolate, false);
   assert.equal(sec[0].text(), t.systemNow());
@@ -423,6 +428,7 @@ test('trunk wiring: a message opens her conversation with the dot-chat preset; h
   assert.equal(guard({ name: 'edit', input: { file_path: '记忆.md' } }), undefined);
   assert.equal(guard({ name: 'write', input: { file_path: join(h.home, 'her', '记忆.md') } }), undefined);
   assert.equal(guard({ name: 'send', input: {} }), undefined);
+  assert.equal(guard({ name: 'quiet', input: {} }), undefined);
   assert.equal(guard({ name: 'interrupt_agent', input: { agent: 'agent-1' } }), undefined);
   // the host's reminders: to this conversation only
   assert.equal(guard({ name: 'schedule_create', input: { title: '问面试', prompt: '问他面试怎么样', rrule: 'x', target: 'this_session' } }), undefined);
@@ -430,7 +436,12 @@ test('trunk wiring: a message opens her conversation with the dot-chat preset; h
   assert.equal(guard({ name: 'schedule_edit', input: { id: 'x', action: 'delete' } }), undefined);
   assert.match(guard({ name: 'schedule_create', input: { target: 'new' } }), /target 写 this_session（这次是 new）/);
   assert.match(guard({ name: 'schedule_edit', input: { id: 'x', action: 'update', target: 'new_once' } }), /this_session/);
-  assert.match(guard({ name: 'send_message', input: {} }), /^这里没有 send_message。你现在能用的只有 send、hand、interrupt_agent、schedule_create、schedule_list、schedule_view、schedule_edit、ask、read、write、edit。$/);
+  const refusal = guard({ name: 'send_message', input: {} });
+  assert.match(refusal, /^这里没有 send_message。你现在能用的只有 .+。$/);
+  const names = refusal.slice(refusal.indexOf('只有 ') + 3, -1).split('、');
+  assert.deepEqual(names.filter(name => name !== 'quiet'),
+    ['send', 'hand', 'interrupt_agent', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'ask', 'read', 'write', 'edit']);
+  assert.equal(names.filter(name => name === 'quiet').length, 1);
   // another agent (a session opened by hand, qq-bridge's) gets nothing
   const other = makeAgent('x1', '/elsewhere', undefined);
   await h.emit('agent/created', { agent: other, source: 'startup' });
@@ -444,6 +455,8 @@ test('trunk wiring: a message opens her conversation with the dot-chat preset; h
   const sendTool = a.ctx.tools.registered[0];
   const { bubbles } = sendTool.parameters.properties;
   assert.deepEqual([bubbles.minItems, bubbles.maxItems], [1, 3]);
+  assert.equal(sendTool.parameters.properties.end_turn.type, 'boolean');
+  assert.ok(!sendTool.parameters.required?.includes('end_turn'));
   const r = await sendTool.execute({ bubbles: ['在'] });
   assert.equal(r.to, 'group:777'); assert.equal(h.qq.sent.at(-1).to, 'group:777');
   assert.match(sendTool.output.render({}, r)[0].text, /发出去了 1 条（group:777）：\n「在」/);
@@ -1016,6 +1029,130 @@ test('trunk chance: a message from no one goes in the way QQ messages do, with t
   assert.equal(await t.chance(), '', 'three today');
   assert.match(t.status(), /下一次最早 12-06 09:\d\d/);
   h.stop();
+});
+
+async function idleConversation(t) {
+  const h = host();
+  t.after(h.stop);
+  const { createMemory } = await import('../src/memory-main/index.js');
+  writeFileSync(join(h.dsh, 'dsh-memory.json'), JSON.stringify({ recall: { backend: 'off' } }));
+  const memory = createMemory({ dir: join(h.home, 'her'), llm: { keyEnv: 'DSH_DOT_TEST_NO_MODEL' }, logger: h.ctx.logger() });
+  let clock = new Date(2026, 11, 5, 10).getTime();
+  const trunk = bootNew(h, {
+    now: () => clock, tickMs: 1e9, quietMs: 60_000, maxMs: 60_000, createMemory: () => memory,
+  });
+  const place = 'user:' + HIM;
+  const hear = (text, elapsed = 0) => {
+    clock += elapsed;
+    return trunk.deliver({ kind: 'message', from: 'owner', place, replyTo: place, text: '[他]：' + text }, { self: h.qq.selfId });
+  };
+  await hear('查一下');
+  const agent = her(h);
+  agent.session.deriveMessages = () => [];
+  // Hold the actual followup until the host admits it, to exercise the race.
+  agent.followup = m => agent.followed.push(m);
+  const admit = (m, target = agent) => h.handlers['agent/pre-step'][0](
+    { agent: target, turn: 2, messages: [m] }, async () => ({ kind: 'enter', messages: [m] }),
+  );
+  const advance = () => { clock += 180 * 60_000; };
+  const opportunity = async () => {
+    advance();
+    await trunk.chance();
+    const m = agent.followed.at(-1);
+    assert.ok(m.source.idle);
+    return m;
+  };
+  return { h, agent, trunk, memory, hear, admit, advance, opportunity };
+}
+
+test('idle opportunity: a different session cannot admit her private opportunity', async (t) => {
+  const foreign = await idleConversation(t);
+  const old = await foreign.opportunity();
+  const other = makeAgent('other', '/elsewhere');
+  assert.equal((await foreign.admit(old, other)).kind, 'reject');
+});
+
+test('idle opportunity: unread input blocks scheduling and a changed QQ binding blocks admission', async (t) => {
+  const busy = await idleConversation(t);
+  busy.advance();
+  busy.h.qq.emit(msg({ text: '等一下' }));
+  assert.equal(await busy.trunk.chance(), '');
+  assert.equal(busy.agent.followed.length, 1);
+  for (const change of [
+    h => { h.qq.selfId = '22222'; },
+    h => { h.qq.owner = '22222'; },
+    h => { h.qq.emit(msg({ text: '先别回' })); },
+  ]) {
+    const { h, admit, opportunity } = await idleConversation(t);
+    const m = await opportunity();
+    change(h);
+    assert.equal((await admit(m)).kind, 'reject');
+    assert.deepEqual(h.qq.sent, []);
+  }
+});
+
+test('idle opportunity: a new private message during disk or agent lookup supersedes the old opportunity', async (t) => {
+  for (const waitFor of ['disk', 'agent']) for (const elapsed of [0, 1]) {
+    const { h, agent, trunk, hear, admit, advance } = await idleConversation(t);
+    const started = Promise.withResolvers(), ready = Promise.withResolvers();
+    const wait = async value => { started.resolve(); await ready.promise; return value; };
+    if (waitFor === 'disk') {
+      const get = h.ctx.get;
+      const phone = { isReady: true, adbExec: () => wait({ stdout: 'dev 4194304 1048576 3145728 25% /data' }) };
+      h.ctx.get = name => name === 'dshPhone' ? phone : get(name);
+    } else {
+      h.agents.delete(agent.id);
+      h.ctx.get('sessionController').resolveAgent = () => wait({ agent });
+    }
+    advance();
+    const pending = trunk.chance();
+    await started.promise;
+    h.agents.set(agent.id, agent);
+    await hear('已经办完了', elapsed);
+    const latest = agent.followed.at(-1);
+    ready.resolve();
+    assert.equal(await pending, '', `${waitFor}: new message after ${elapsed} ms`);
+    assert.deepEqual(agent.followed.slice(1), [latest]);
+    assert.equal(agent.steered.length, 0);
+    assert.equal(h.audit.some(e => e.event === 'trunk-chance'), false);
+    const state = JSON.parse(readFileSync(join(h.dsh, 'dsh-dot-trunk.json'), 'utf8')).chance;
+    assert.equal(state.n ?? 0, 0);
+    assert.match((await admit(latest)).messages[0].content[0].text, /已经办完了/);
+    assert.deepEqual(h.qq.sent, []);
+  }
+});
+
+test('idle opportunity: an unknown send cuts off earlier speech even within the same millisecond', async (t) => {
+  const { h, agent, memory, hear, admit, opportunity } = await idleConversation(t);
+  const send = agent.ctx.tools.registered.find(tool => tool.name === 'send');
+  h.qq.send = async () => { throw Object.assign(new Error('timeout'), { sent: true }); };
+  const result = await send.execute({ bubbles: ['可能已发'] }, { agent, callId: 'one' });
+  assert.equal(result.status, 'unknown');
+  const state = JSON.parse(readFileSync(join(h.dsh, 'dsh-dot-trunk.json'), 'utf8')).chance;
+  assert.equal(state.uncertain, state.him);
+  await hear('再说一句');
+  const m = await opportunity();
+  assert.equal(m.source.idle.since, state.uncertain + 1);
+  assert.equal(memory.lines().at(-1).at, state.uncertain);
+  const decision = await admit(m);
+  assert.equal(decision.kind, 'enter');
+  assert.doesNotMatch(decision.messages[0].content[0].text, /查一下|再说一句|可能已发/);
+});
+
+test('idle opportunity: a partial send keeps the confirmed prefix without attributing the whole call', async (t) => {
+  const { h, agent, memory, admit, opportunity } = await idleConversation(t);
+  const send = agent.ctx.tools.registered.find(tool => tool.name === 'send');
+  const deliver = h.qq.send;
+  h.qq.send = async (...args) => args[1] === '乙' ? { sent: 0, note: '未发' } : deliver(...args);
+  const result = await send.execute({ bubbles: ['甲', '乙'] }, { agent, callId: 'partial' });
+  assert.deepEqual(result.said, ['甲']);
+  assert.equal(result.lost.length, 1);
+  const line = memory.lines().at(-1);
+  assert.equal(line.text, '甲');
+  assert.equal(line.chat, undefined);
+  const decision = await admit(await opportunity());
+  assert.equal(decision.kind, 'enter');
+  assert.doesNotMatch(decision.messages[0].content[0].text, /查一下|甲|乙/);
 });
 
 test('trunk chance: dot.chance.off — none, and none by hand either', async () => {
@@ -1859,6 +1996,115 @@ test('patch 111 T3: a failed chance does not consume quota or restart the clock'
   assert.deepEqual(store.get('chance'), before);
 });
 
+// Publish the whole native batch before executing one member, as the host does.
+async function directActions(t) {
+  const h = host();
+  t.after(h.stop);
+  const tr = bootNew(h, { quietMs: 60_000, maxMs: 60_000 });
+  await tr.deliver({ kind: 'message', place: 'dsh', replyTo: 'owner', text: '在吗' });
+  const agent = her(h);
+  let step = 0;
+  async function run(name, input, others = [], executionId) {
+    const callId = 'call-' + ++step;
+    const content = [name, ...others].map((tool, i) => ({
+      type: 'tool-call', name: tool, id: i ? callId + '-' + i : callId,
+      arguments: JSON.stringify(i ? {} : input),
+    }));
+    await h.emit('session/event', agent.session, {
+      type: 'assistant/message', data: { step, message: { content } },
+    });
+    const tool = agent.ctx.tools.registered.find(item => item.name === name);
+    assert.ok(tool, name);
+    let ended = 0;
+    const result = await tool.execute(input, {
+      agent, callId: executionId ?? callId, name, input, concludeTurn() { ended++; },
+    });
+    return { result, ended };
+  }
+  return { h, run };
+}
+
+test('direct actions: only a fully confirmed send with end_turn closes the turn', async (t) => {
+  const { h, run } = await directActions(t);
+  for (const args of [{}, { end_turn: false }]) {
+    const { result, ended } = await run('send', { bubbles: ['在呢'], ...args });
+    assert.equal(ended, 0);
+    assert.deepEqual(result.said, ['在呢']);
+  }
+  const { result, ended } = await run('send', { bubbles: ['甲', '乙'], end_turn: true });
+  assert.equal(ended, 1);
+  assert.deepEqual([result.status, result.to, result.said], ['sent', 'user:' + HIM, ['甲', '乙']]);
+  assert.deepEqual(h.qq.sent.map(item => item.text), ['在呢', '在呢', '甲', '乙']);
+});
+
+test('direct actions: quiet has no external effect and neither action can swallow a sibling result', async (t) => {
+  const { h, run } = await directActions(t);
+  assert.equal((await run('quiet', {})).ended, 1);
+  assert.equal((await run('quiet', {}, ['read'])).ended, 0);
+  assert.equal((await run('quiet', {}, ['send'])).ended, 0);
+  assert.deepEqual(h.qq.sent, []);
+  const { result, ended } = await run('send', { bubbles: ['我去看一眼'], end_turn: true }, ['read']);
+  assert.equal(ended, 0);
+  assert.deepEqual(result.said, ['我去看一眼']);
+  assert.deepEqual(h.qq.sent.map(item => item.text), ['我去看一眼']);
+});
+
+test('direct actions: only the matching call can conclude the current step', async (t) => {
+  const { run } = await directActions(t);
+  assert.equal((await run('quiet', {}, [], 'old-call')).ended, 0);
+  assert.equal((await run('send', { bubbles: ['在呢'], end_turn: true }, [], 'old-call')).ended, 0);
+});
+
+test('direct actions: rejected, partial, or uncertain delivery must leave the receipt available', async (t) => {
+  const { h, run } = await directActions(t);
+  const send = h.qq.send;
+  const output = (bubbles) => run('send', { bubbles, end_turn: true });
+  h.qq.send = async () => { throw new Error('offline'); };
+  const refused = await output(['甲']);
+  assert.equal(refused.ended, 0);
+  assert.equal(refused.result.status, 'refused');
+  h.qq.send = async (...args) => args[1] === '乙' ? { sent: 0, note: '未送' } : send(...args);
+  const partial = await output(['甲', '乙']);
+  assert.equal(partial.ended, 0);
+  assert.deepEqual(partial.result.said, ['甲']);
+  assert.equal(partial.result.lost.length, 1);
+  h.qq.send = async (...args) => {
+    if (args[1] === '乙') throw new Error('offline');
+    return send(...args);
+  };
+  const failed = await output(['甲', '乙']);
+  assert.equal(failed.ended, 0);
+  assert.deepEqual(failed.result.said, ['甲']);
+  assert.equal(failed.result.failed, 'offline');
+  assert.deepEqual(failed.result.unsent, ['乙']);
+  h.qq.send = async (...args) => {
+    if (args[1] === '乙') throw Object.assign(new Error('timeout'), { sent: true });
+    return send(...args);
+  };
+  const unknown = await output(['乙']);
+  assert.equal(unknown.ended, 0);
+  assert.equal(unknown.result.status, 'unknown');
+  assert.deepEqual(unknown.result.unknown, ['乙']);
+  const prefix = await output(['甲', '乙', '丙']);
+  assert.equal(prefix.ended, 0);
+  assert.equal(prefix.result.status, 'sent');
+  assert.deepEqual([prefix.result.said, prefix.result.unknown, prefix.result.unsent], [['甲'], ['乙'], ['丙']]);
+  assert.deepEqual(h.qq.sent.map(item => item.text), ['甲', '甲', '甲']);
+});
+
+test('direct actions: an unread interruption still uses the existing wholly paused batch rule', async (t) => {
+  const { h, run } = await directActions(t);
+  h.qq.emit(msg({ text: '先别发' }));
+  const input = { bubbles: ['旧稿'], end_turn: true };
+  const single = await run('send', input);
+  assert.equal(single.result.status, 'interrupted');
+  assert.equal(single.ended, 1, 'the old pause path concludes once');
+  const mixed = await run('send', input, ['read']);
+  assert.equal(mixed.result.status, 'interrupted');
+  assert.equal(mixed.ended, 0);
+  assert.deepEqual(h.qq.sent, []);
+});
+
 test('duplex: the first bubble waits for admission, even with two batches in the host and another send in the same step', async (t) => {
   const h = host();
   t.after(h.stop);
@@ -2264,10 +2510,13 @@ test('duplex off: keep the legacy first send, hand and stored reminder alias', a
   const tr = applyTrunk(h.ctx, { duplex: false, home: h.home }, { logger: h.ctx.logger() });
   await tr.deliver({ kind: 'message', place: 'dsh', replyTo: 'owner', text: '请查' });
   const agent = her(h);
+  assert.equal(agent.ctx.tools.registered.some(tool => ['reply', 'quiet'].includes(tool.name)), false);
+  for (const name of ['reply', 'quiet']) assert.match(agent.ctx.tools.guards[0]({ name, input: {} }), /这里没有/);
   h.qq.emit(msg({ text: '新来话' }));
   const start = h.handlers['tools/pre-execute'][0];
   assert.equal(await start({ agent, name: 'hand', input: { prompt: '旧稿' } }, async () => 'ran'), 'ran');
   const send = agent.ctx.tools.registered.find(tool => tool.name === 'send');
+  assert.equal(Object.hasOwn(send.parameters.properties, 'end_turn'), false);
   assert.equal((await send.execute({ bubbles: ['旧稿'] })).sent, 1);
   const id = 'legacy';
   await call(h, 'schedule_create', { prompt: '提醒' }, { isError: false, value: { id } });

@@ -85,7 +85,13 @@ export function createChance({ settings, store, now, qq, busy, inTurn, over = ()
     if (!q?.owner) return 'QQ 里没设他的号码（/qq owner），不知道他是谁';
     if (s.off) return 'dot.chance.off 是 true：关着';
     if (!forced && (t < nextChance(s, c, t) || hands || inTurn() || !q.connected || over())) return '';
-    await deliver({ at: t, kind: 'system', text: chanceText({ now: t, him: c.him, her: c.her, hands }), replyTo: 'owner' });
+    // An opportunity may refer to the interval that just elapsed. An unknown send breaks
+    // the record of what the other person actually received. Never infer non-delivery.
+    const idle = !forced && q.selfId && Number.isFinite(c.at)
+      ? { at: t, since: Math.max(c.at, (c.uncertain ?? -1) + 1), self: q.selfId, place: `user:${q.owner}` }
+      : undefined;
+    const queued = await deliver({ at: t, kind: 'system', text: chanceText({ now: t, him: c.him, her: c.her, hands }), replyTo: 'owner' }, idle);
+    if (queued === false) return '';
     const current = st(), n = (current.day === dayOf(t) ? current.n ?? 0 : 0) + 1;
     note({ at: t, day: dayOf(t), n, jit: Math.random() });
     audit('trunk-chance', { forced, n, him: c.him ?? null, her: c.her ?? null, hands });
@@ -93,6 +99,7 @@ export function createChance({ settings, store, now, qq, busy, inTurn, over = ()
   }
   return {
     chance,
+    uncertain: () => note({ uncertain: now() }),
     /** He spoke (anywhere), or she spoke to him in his private chat: the quiet starts again. */
     heard(e) {
       const owner = qq()?.owner;

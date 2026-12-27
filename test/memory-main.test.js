@@ -84,6 +84,93 @@ test('transcript: a clipped hand report is marked and does not split a character
   assert.equal(note.text, '字'.repeat(599) + '…');
 });
 
+// The private excerpt reads the existing transcript, without a host or a model.
+function privateHistory(t, home) {
+  const h = box({ home, llm: false, config: { llm: { keyEnv: 'DSH_DOT_TEST_NO_MODEL' } } });
+  const settings = process.env.DSH_HOME;
+  t.after(() => {
+    rmSync(settings, { recursive: true, force: true });
+    if (!home) rmSync(h.home, { recursive: true, force: true });
+  });
+  const chat = { self: '10001', place: 'user:7' };
+  const read = (options = {}) => h.mem.recentPrivate({
+    ...chat, since: 0, maxChars: 1200, visible: new Set(), ...options,
+  });
+  const add = (id, text, { mine = false, self = chat.self, place = chat.place } = {}) => {
+    const at = h.next();
+    h.mem.observe({
+      at, place, chat: { id, self, place },
+      ...(mine ? { kind: 'said', text } : { kind: 'message', from: 'owner', text: `[他]：${text}` }),
+    });
+    return at;
+  };
+  return { ...h, read, add };
+}
+
+test('recentPrivate: keep both speakers and a later withdrawal across compaction and reopening', (t) => {
+  const h = privateHistory(t);
+  h.add('u1', '帮我查一下');
+  h.add('s1', '我去看看', { mine: true });
+  h.add('u2', '算了，我自己查。\n先别回我。');
+  const expected = '[他]：帮我查一下\n[你]：我去看看\n[他]：算了，我自己查。 / 先别回我。';
+  assert.equal(h.read(), expected);
+  h.mem.moment('opened', { how: 'compact' });
+  assert.equal(h.read(), expected);
+  const reopened = privateHistory(t, h.home);
+  assert.equal(reopened.read(), expected);
+  for (const id of ['u1', 's1', 'u2']) assert.equal(reopened.read({ visible: new Set([id]) }), '');
+  assert.equal(reopened.read({ visible: new Set(['unrelated']) }), expected);
+  assert.equal(existsSync(join(h.data, 'calls.jsonl')), false);
+});
+
+test('recentPrivate: stop at an account, recipient, group or unmarked legacy record', (t) => {
+  const h = privateHistory(t);
+  h.add('u1', '同一人的旧消息');
+  assert.equal(h.read({ place: 'user:8' }), '');
+  assert.equal(h.read({ self: '10002' }), '');
+  assert.equal(h.read({ place: 'group:7' }), '');
+  h.add('u2', '另一个账号', { self: '10002' });
+  h.add('u3', '回来以后');
+  assert.equal(h.read(), '[他]：回来以后');
+  h.add('s1', '其他私聊', { mine: true, place: 'user:8' });
+  h.add('u4', '新话');
+  assert.equal(h.read(), '[他]：新话');
+  h.his('群里说的', { place: 'group:7', chat: { self: '10001', id: 'g1', place: 'group:7' } });
+  assert.equal(h.read({ place: 'group:7' }), '');
+  h.his('旧记录只有原话');
+  assert.equal(h.read(), '');
+  h.add('s2', '已经收到', { mine: true });
+  assert.equal(privateHistory(t, h.home).read(), '[你]：已经收到');
+});
+
+test('recentPrivate: private secrets do not return on an idle turn', (t) => {
+  const h = privateHistory(t);
+  h.add('u1', '他的 QQ 密码是 abc123');
+  h.add('s1', '嗯', { mine: true });
+  assert.equal(h.read(), '');
+});
+
+test('recentPrivate: time and size limits keep only whole lines and never drop a correction to fit', (t) => {
+  const h = privateHistory(t);
+  h.add('u1', '之前说的');
+  const since = h.add('s1', '这就去', { mine: true });
+  const last = h.add('u2', '别去了');
+  assert.equal(h.read({ at: last - 1 }), '', 'never replay an older request without its later correction');
+  const latest = '[他]：别去了', pair = '[你]：这就去\n' + latest;
+  assert.equal(h.read({ since, maxChars: pair.length }), pair);
+  assert.equal(h.read({ since, maxChars: pair.length - 1 }), latest);
+  assert.equal(h.read({ since, maxChars: latest.length - 1 }), '');
+  assert.equal(h.read({ since: last + 1 }), '');
+  assert.equal(h.read({ since: NaN }), '');
+  h.add('u3', '字'.repeat(2000) + '撤回');
+  const clipped = readJsonl(join(h.data, 'transcript.jsonl')).at(-1);
+  assert.ok(clipped.text.endsWith('…'));
+  assert.equal(clipped.chat, undefined);
+  assert.equal(h.read({ maxChars: 5000 }), '');
+  h.add('u4', '最后一句');
+  assert.equal(privateHistory(t, h.home).read({ maxChars: 5000 }), '[他]：最后一句');
+});
+
 test('recall: only the changed sections included in the delivered prefix have been shown', async () => {
   const { mem } = box();
   const msg = () => ({ at: Date.now(), kind: 'message', place: 'dsh', from: 'owner', text: '[他]：' });

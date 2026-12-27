@@ -34,7 +34,7 @@ import { head, oneLine } from '../cut.js';
 import { readCard } from '../persona/card.js';
 import { envelope, MESSAGE_SOURCE, withImages, withRecall } from './text.js';
 import { createProbe, textOf } from './probe.js';
-import { createChannel, placeKey, sendTool, typedEvent } from './channel.js';
+import { createChannel, placeKey, quietTool, sendTool, typedEvent } from './channel.js';
 import { createBench } from './bench.js';
 import { hostModel } from './model.js';
 import { PHONE_TOOLS } from '../tool-prefixes.js';
@@ -194,6 +194,12 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   };
   /** Something happened (went in, was said, was handed over): the chance's quiet, and her memory. Not waited for. */
   const observed = (e, recalled = '') => { chance.heard(e); night.heard(e); box('observe', e, recalled.length); };
+  // Bind both ends of the conversation, independently of nicknames or the current owner alias.
+  const sameChat = (self, place) => {
+    const q = qq();
+    return duplex && self && self === q?.selfId && place && place === placeKey('owner', q.owner);
+  };
+  const privateChat = (self, place, id) => id && sameChat(self, place) ? { self, place, id } : undefined;
 
   // Her hands now (child session ids): a hand is a subagent of her conversation, by the session header the host writes.
   const hands = new Set();
@@ -303,7 +309,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
    * The one way in: one thing ({ at, kind, place, from, text, images, replyTo, label? }) as one message in the
    * envelope — a turn of its own when she is idle, her next step when she is in one.
    */
-  async function deliver(event, ticket) {
+  async function deliver(event, ticket, idle, before) {
     const controller = ctx.get('sessionController');
     if (!controller) throw new Error('no sessionController');
     let agent = sessionId ? await live(sessionId) : null;
@@ -319,10 +325,16 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     // A phone notification has no QQ recipient, even if her previous chat was a group.
     if (duplex && e.kind === 'notice' && e.replyTo === undefined) e.replyTo = '';
     const recalled = e.kind === 'message' ? await recall(e) : '';
+    // Reading the disks and opening a session may take time. Compare the original record
+    // by identity so that even two messages received within a millisecond stay distinct.
+    if (duplex && idle && (before !== store.get('chance') || channel.hasUnread() ||
+        !qq()?.connected || !sameChat(idle.self, idle.place) || agent.status === 'running')) return false;
     const text = withRecall(envelope(e), recalled);
-    const message = createUserMessage({ content: e.images?.length ? withImages(text, e.images) : [{ type: 'text', text }], source: { ...MESSAGE_SOURCE, place: e.place ?? '', ...(e.replyTo === undefined ? {} : { replyTo: e.replyTo }) } });
+    const message = createUserMessage({ content: e.images?.length ? withImages(text, e.images) : [{ type: 'text', text }],
+      source: { ...MESSAGE_SOURCE, place: e.place ?? '', ...(e.replyTo === undefined ? {} : { replyTo: e.replyTo }), ...(duplex && idle ? { idle } : {}) } });
     if (ticket) ticket.id = message.id;
     if (agent.status === 'running' && typeof agent.steer === 'function') agent.steer(message); else agent.followup(message);
+    if (ticket?.self && e.from === 'owner') e.chat = privateChat(ticket.self, e.place, message.id);
     observed(e, recalled);
   }
 
@@ -354,9 +366,13 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     .filter(d => !warningsOnly || d.level !== 'ok')
     .map(d => `${d.level === 'warn' ? '⚠️ ' : ''}${d.name}：${d.detail}`).join('\n');
   // Routine readings belong in /dot status. Only warnings enter her quiet turns.
-  const withDisks = async e => deliver({ ...e, text: [e.text, await diskText(true)].filter(Boolean).join('\n') });
+  const withDisks = async (e, idle) => {
+    const before = idle && store.get('chance');
+    const text = [e.text, await diskText(true)].filter(Boolean).join('\n');
+    return deliver({ ...e, text }, undefined, idle, before);
+  };
   const busyHands = () => [...hands].filter((id) => ctx.get('agents')?.get?.(id)?.status === 'running').length;
-  const chance = createChance({ settings: cfg.chance, store, now, qq, busy: busyHands, inTurn: () => current?.agent?.status === 'running', over: spend.over, deliver: withDisks, audit });
+  const chance = createChance({ settings: cfg.chance, store, now, qq, busy: busyHands, inTurn: () => current?.agent?.status === 'running' || channel.hasUnread(), over: spend.over, deliver: withDisks, audit });
   // The tidy-up (clock.js): her folder versioned, one message of it, and after her turn the host's own compaction,
   // asked for now instead of at its threshold — when that turn was the tidy-up alone and there is enough to fold.
   const born = now();
@@ -382,16 +398,24 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   // ── what she may call ──
   // Her own tools (send; ask when dot.ask is set; her memory's), and the host tools her preset carries for her.
   const ask = askTool({ settings: cfg.ask, store, audit });
-  const said = (r) => observed({ at: now(), kind: 'said', place: placeKey(r.to, qq()?.owner), text: [...r.said, ...(r.pictures ?? []).map((p) => `[图 ${p}]`)].join('\n') });
+  const said = (r, id) => {
+    const place = placeKey(r.to, qq()?.owner);
+    const chat = !r.pictures?.length && privateChat(turnScope?.self, place, id);
+    observed({ at: now(), kind: 'said', place, ...(chat ? { chat } : {}), text: [...r.said, ...(r.pictures ?? []).map((p) => `[图 ${p}]`)].join('\n') });
+  };
   // Only a wholly paused batch can yield the step. An independent tool's result may still need her.
   function pausedCall() {
     if (!turnScope?.unpaused) return false;
     turnScope.unpaused--;
     return turnScope.unpaused === 0;
   }
-  const send = sendTool(channel, said, pausedCall), memoryTools = box('tools')?.tools ?? []; // her memory: its tools
-  const tools = [send, ...(ask ? [ask] : []), ...memoryTools];
-  const allowed = new Set([send.name, HAND_TOOL, STOP_TOOL, ...SCHEDULE_TOOLS, ...(ask ? [ask.name] : []), ...FILE_TOOLS, ...memoryTools.map((t) => t.name)]);
+  // A paused sibling still belongs to the same batch. Never infer "alone" from the remaining count.
+  const alone = (exec, name) => Boolean(exec?.callId && exec.callId === turnScope?.single?.id && turnScope.single.name === name);
+  const send = sendTool(channel, said, pausedCall, duplex ? alone : undefined, duplex ? chance.uncertain : undefined);
+  const memoryTools = box('tools')?.tools ?? [];
+  const extra = [...memoryTools, ...(duplex ? [quietTool(alone)] : [])];
+  const tools = [send, ...(ask ? [ask] : []), ...extra];
+  const allowed = new Set([send.name, HAND_TOOL, STOP_TOOL, ...SCHEDULE_TOOLS, ...(ask ? [ask.name] : []), ...FILE_TOOLS, ...extra.map((t) => t.name)]);
   // What her calls land on, for the valve (src/lands.js): a send, where it goes (where a send without `to` goes, as
   // channel.js resolves it); the rest of hers land nowhere a line could say — handing over, stopping a hand, her
   // reminders, asking, her memory, the files in her folder. So the valve's unlanded audit means a tool nobody vouched for.
@@ -645,11 +669,33 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     },
     user: typedEvent,
   };
-  // At the step it goes in, it goes in the envelope too. The message keeps its id, role and source; only its content
-  // changes. Never in her way: any error here leaves the step as it was.
+  // Reuse the existing opportunity, at admission only. No recall model and no extra wake.
+  function atRest(m, agent) {
+    const idle = m.source.idle;
+    if (!idle || !duplex) return m;
+    const c = store.get('chance') ?? {};
+    if (!sameChat(idle.self, idle.place) || !qq()?.connected || channel.hasUnread() ||
+        Math.max(c.him ?? 0, c.her ?? 0, c.uncertain ?? 0) > idle.at) return null;
+    if (typeof memory.recentPrivate !== 'function') return m;
+    const live = agent.session.deriveMessages?.();
+    if (!Array.isArray(live)) return m;
+    const visible = new Set(live.map(x => x.role === 'tool' ? x.toolCallId : x.id));
+    const maxChars = Number(cfg.recall?.maxChars) > 0 ? Number(cfg.recall.maxChars) : 1200;
+    const found = box('recentPrivate', { ...idle, maxChars, visible });
+    if (typeof found !== 'string' || !found || found.length > maxChars) return m;
+    return { ...m, content: [{ type: 'text', text: withRecall(textOf(m.content), found) }] };
+  }
+  // At the step it goes in, it goes in the envelope too. The message keeps its id, role and source.
   const unknown = new Set();
   ctx.on('agent/pre-step', async (payload, next) => {
-    if (!sessionId || payload?.agent?.session?.id !== sessionId) return next();
+    if (!sessionId || payload?.agent?.session?.id !== sessionId) {
+      const foreign = m => ours(m) && m.source.idle;
+      if (!payload?.messages?.some(foreign)) return next();
+      const step = await next();
+      if (step?.kind !== 'enter' || !Array.isArray(step.messages)) return step;
+      const messages = step.messages.filter(m => !foreign(m));
+      return messages.length ? { ...step, messages } : { kind: 'reject' };
+    }
     const claimed = duplex && Array.isArray(payload.messages) ? payload.messages.filter(ours) : [];
     const decision = await next(); // a thrown hook can return its claims to the inbox
     try {
@@ -657,7 +703,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       // A tool result belongs to the same turn as the decision that requested it. A new room steering the
       // next step must not silently become the recipient of that result. A fresh turn has its own scope.
       if (duplex && (!Number.isSafeInteger(payload.turn) || turnScope?.agent !== payload.agent || turnScope.turn !== payload.turn)) {
-        turnScope = { agent: payload.agent, turn: payload.turn, places: new Set(), speakers: new Set(), owner: placeKey('owner', qq()?.owner) };
+        turnScope = { agent: payload.agent, turn: payload.turn, places: new Set(), speakers: new Set(), owner: placeKey('owner', qq()?.owner), self: qq()?.selfId };
       }
       // A denied start cannot conclude a turn. Avoid asking again about the same stale inputs. If anything
       // came in while next() ran (even after the host claimed its batch), let the driver keep draining.
@@ -673,7 +719,13 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       };
       for (const m of decision.messages) {
         const kind = String(m?.source?.kind ?? ''), at = now();
-        if (ours(m)) { enters(m.source.replyTo); messages.push(m); continue; }
+        if (ours(m)) {
+          const input = m.source.idle && decision.messages.length > 1 ? null : atRest(m, payload.agent);
+          if (!input) continue;
+          enters(m.source.replyTo);
+          messages.push(input);
+          continue;
+        }
         if (AS_IS.includes(kind) || m?.role !== 'user') { messages.push(m); continue; }
         if (!Object.hasOwn(fromHost, kind)) {
           if (!unknown.has(kind)) { unknown.add(kind); audit('trunk-unknown-inbound', { kind }); }
@@ -689,6 +741,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       // A cancellation while waiting for recall or a hand's return may put the batch back, with its
       // original binding. Commit the destination once, after all waits, for the whole step.
       if (payload.signal?.aborted) return decision;
+      if (decision.messages.length && !messages.length) return { kind: 'reject' };
       if (duplex) for (const m of messages) if (ours(m)) channel.entered(m, turnScope);
       reply(places.size > 1 ? '' : destination);
       if (places.size > 1 && before !== places.size) audit('trunk-places-mixed', { places: [...places] });
@@ -739,7 +792,11 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
       const u = event.data?.usage, content = event.data?.message?.content;
       context = (u ? Number(u.inputTokens ?? 0) + Number(u.cacheReadTokens ?? 0) + Number(u.cacheWriteTokens ?? 0) : 0) || context;
       // The assistant message precedes the individual tool/call events, including in a parallel batch.
-      if (turnScope) turnScope.unpaused = Array.isArray(content) ? content.filter(b => b.type === 'tool-call').length || undefined : undefined;
+      if (turnScope) {
+        const calls = Array.isArray(content) ? content.filter(b => b.type === 'tool-call') : [];
+        turnScope.unpaused = calls.length || undefined;
+        turnScope.single = calls.length === 1 ? { name: calls[0].name, id: calls[0].id } : undefined;
+      }
     }
     probe.event(event);
     if (event?.type === 'user/message' && event.data?.source?.kind === 'subagent-settled') probe.note('hands.notice', head(textOf(event.data.content), 300));
