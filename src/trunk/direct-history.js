@@ -1,7 +1,7 @@
 // The single writer is the direct trunk. Its file lives beside dsh-dot-trunk.json, outside her
 // editable folder and long-term memory. Reading history never enters a turn or replays a call.
 import { createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, writeJson } from '../fsstore.js';
 
@@ -18,61 +18,6 @@ const binding = (self, owner) => {
   const key = String(owner ?? '').replace(/^user:/, '');
   return self && /^\d+$/.test(String(self)) && /^\d+$/.test(key) ? JSON.stringify([String(self), key]) : '';
 };
-
-/** The old conversation alone cannot identify our account. Match the memory box's verified
- * private-chat ID to the same user message on the selected surface. Never match by text or infer
- * an identity from the current settings. Only a verified suffix may accompany the new account. */
-export function legacyBinding(memory, legacy) {
-  if (!legacy) return undefined;
-  let transcript = '';
-  if (memory?.name === 'memory' && memory.dir) {
-    try { transcript = readFileSync(join(memory.dir, 'transcript.jsonl'), 'utf8'); }
-    catch (err) { if (err.code !== 'ENOENT') throw err; }
-  }
-  const byId = new Map();
-  let last;
-  for (const line of transcript.split('\n')) {
-    if (!line) continue;
-    let row;
-    try { row = JSON.parse(line); } catch { return undefined; }
-    const { who, chat } = row;
-    if (who !== 'owner') continue;
-    last = chat;
-    if (chat?.id) byId.set(chat.id, chat);
-  }
-  const { messages } = legacy;
-  const owner = last?.id && /^user:\d+$/.test(last.place) && binding(last.self, last.place);
-  let from = messages.length, matched = false, idle;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i];
-    if (message.role !== 'user') continue;
-    const source = message.source;
-    if (source?.kind === 'runtime-context') continue;
-    if (source?.kind !== 'dsh-dot' || source.form !== 'trunk-message') break;
-    if (source.idle) {
-      const { self, place } = source.idle;
-      const key = binding(self, place);
-      if (!key || !/^user:\d+$/.test(place) || (owner && key !== owner) ||
-          (idle && key !== binding(idle.self, idle.owner)) ||
-          (source.self && String(source.self) !== String(self)) ||
-          (source.place && source.place !== place)) break;
-      idle = { self, owner: place, from: i };
-      continue;
-    }
-    // Phone notices and other host observations have no speaker. They may follow a
-    // verified exchange but cannot authenticate it, and a named recipient is a boundary.
-    if (!source.place && ['', 'owner', undefined].includes(source.replyTo) &&
-        (!source.self || String(source.self) === String(last?.self ?? idle?.self))) continue;
-    const chat = byId.get(message.id);
-    if (!owner || source.place !== last.place || chat?.place !== last.place || chat.self !== last.self ||
-        (source.self && String(source.self) !== String(last.self))) break;
-    matched ||= message.id === last.id;
-    from = i;
-  }
-  // A checkpoint may cover multiple bindings. A surviving idle ticket authenticates only
-  // itself and what follows, never the summary or earlier messages shadowed by compaction.
-  return matched ? { self: last.self, owner: last.place, from } : idle;
-}
 
 /** Read the current surface of the selected old conversation, without resolving or starting an agent. */
 export async function readLegacy(ctx, id) {
@@ -94,28 +39,110 @@ export async function readLegacy(ctx, id) {
   return { id, messages };
 }
 
-// Old assistant prose stays private. The original model message and its tool results are retained,
-// including their IDs. The old session never supplied per-bubble confirmations, so units stays empty.
-function imported(messages) {
-  const rows = [];
-  let group;
-  for (const message of messages) {
-    if (message.role === 'tool') {
-      if (!group) throw new Error('Unpaired result in old Dot history');
-      group.returns.push(message);
-      continue;
-    }
-    group = undefined;
-    if (message.role === 'user') rows.push({ arrival: message });
-    if (message.role !== 'assistant') continue;
-    const actions = message.content.filter(b => b.type === 'tool-call');
-    if (!actions.length) rows.push({ arrival: message });
-    else {
-      group = { returns: [], units: [] };
-      rows.push({ actions, original: message }, group);
-    }
+// A private message is a single text envelope, optionally followed by memory's
+// recall. Only the part written by the speaker may be compared or inherited.
+function privateWords(message) {
+  const { source, content } = message;
+  if (source?.kind !== 'dsh-dot' || source.form !== 'trunk-message' ||
+      !/^user:\d+$/.test(source.place) || source.replyTo !== source.place ||
+      source.idle || content?.length !== 1 || content[0]?.type !== 'text') return;
+  const lines = content[0].text.split('\n').slice(1);
+  const words = [];
+  for (const l of lines) {
+    if (!l.startsWith('[他]：')) break;
+    words.push(l.slice(4));
   }
-  return rows;
+  return words.join('\n').trim();
+}
+
+function verifiedReply(call, result, place, line) {
+  if (!result || result.isError !== false || result.source?.kind !== 'tool' ||
+      result.source.callId !== call.id || result.toolCallId !== call.id ||
+      result.content?.length !== 1 || result.content[0]?.type !== 'text') return false;
+  let args;
+  try { args = JSON.parse(call.arguments); } catch { return false; }
+  if (!args || Object.keys(args).some(k => !['to', 'bubbles', 'end_turn'].includes(k))) return false;
+  const { to, bubbles } = args;
+  if (to && to !== 'owner' && to !== place && to !== place.slice(5)) return false;
+  if (!Array.isArray(bubbles) || !bubbles.length || bubbles.length > 3 ||
+      !bubbles.every(s => typeof s === 'string' && s.trim() && s === s.trim() && !/[\r\n]/.test(s)) ||
+      bubbles.join(' / ') !== line) return false;
+  const delivered = bubbles.map(s => '「' + s + '」').join('\n');
+  const [header, ...lines] = result.content[0].text.split('\n');
+  return header.includes(' ' + bubbles.length + ' ') &&
+    header.includes('（' + place + '）') && lines.join('\n') === delivered;
+}
+
+// Only a complete conversation bounded by two adjacent private transcript
+// entries and by the next user event on the selected surface is evidence.
+// No message, tool call, model thought, summary or authorization is replayed.
+export function checkedExchanges(memory, legacy) {
+  if (!legacy?.id || memory?.name !== 'memory' || !memory.dir) return;
+  let lines, after = -Infinity;
+  try {
+    const reset = join(memory.dir, 'no-backfill');
+    if (existsSync(reset)) {
+      const timestamp = readFileSync(reset, 'utf8').split(/\s/, 1)[0];
+      after = Date.parse(timestamp);
+      if (!Number.isFinite(after) || new Date(after).toISOString() !== timestamp) return;
+    }
+    lines = readFileSync(join(memory.dir, 'transcript.jsonl'), 'utf8').split('\n').filter(Boolean).map(s => JSON.parse(s));
+  } catch { return; }
+  const tickets = new Set();
+  for (const line of lines) {
+    if (!line.chat?.id) continue;
+    if (tickets.has(line.chat.id)) return;
+    tickets.add(line.chat.id);
+  }
+  const latest = lines.findLast(line => line.who === 'owner')?.chat;
+  const key = binding(latest?.self, latest?.place);
+  if (!key || !latest.id || !/^user:\d+$/.test(latest.place)) return;
+  const rows = [];
+  const { messages } = legacy;
+  let before = messages.length, beforeAt = Infinity;
+  for (let at = lines.length - 1; at >= 0; at--) {
+    const from = lines[at], reply = lines[at + 1];
+    if (from.who !== 'owner') continue;
+    if (!from.chat?.id || !reply?.chat?.id || reply.who !== 'her') break;
+    const { place, self } = from.chat;
+    if (!Number.isFinite(from.at) || !Number.isFinite(reply.at) || from.at <= after ||
+        reply.at < from.at || reply.at > beforeAt) break;
+    const i = messages.findLastIndex(m => m.role === 'user' && m.id === from.chat.id);
+    if (i < 0 || i >= before) break;
+    const message = messages[i];
+    if (binding(self, place) !== key || place !== latest.place ||
+        message.source?.place !== place || (message.source.self && String(message.source.self) !== String(self)) ||
+        !from.text || privateWords(message) !== from.text ||
+        reply.chat.self !== self || reply.chat.place !== place ||
+        (reply.to && reply.to !== 'owner' && reply.to !== place)) break;
+    const next = messages.findIndex((m, j) => j > i && m.role === 'user');
+    const exchange = messages.slice(i + 1, next === -1 ? undefined : next);
+    const calls = exchange.flatMap(m => m.role === 'assistant' ? m.content.filter(b => b.type === 'tool-call') : []);
+    const results = exchange.filter(m => m.role === 'tool');
+    const sends = calls.filter(c => c.name === 'send');
+    if (sends.length !== 1 || sends[0].id !== reply.chat.id ||
+        !sameIds(callIds(calls), resultIds(results)) || new Set(callIds(calls)).size !== calls.length ||
+        !verifiedReply(sends[0], results.find(m => m.toolCallId === reply.chat.id), place, reply.text)) break;
+    const fact = createAssistantMessage({
+      source: { provider: 'dsh-dot', model: 'direct-history' },
+      content: [{ type: 'text', text: JSON.stringify({
+        history: 'private-chat', ownerAt: from.at, owner: from.text, sentAt: reply.at, sent: reply.text,
+      }) }],
+    });
+    rows.unshift({ arrival: { ...fact, id: message.id }, legacyReceipt: reply.chat.id });
+    before = i;
+    beforeAt = from.at;
+  }
+  return rows.length ? { key, rows } : undefined;
+}
+
+// An older deployment already wrote a legacy pointer, possibly with live
+// messages. Only that pointer authorizes a one-time repair of the same file.
+export function needsLegacyRepair(file, id) {
+  if (!id) return false;
+  if (!existsSync(file)) return true;
+  const state = JSON.parse(readFileSync(file, 'utf8'));
+  return state.format === 1 && state.legacy === id && !state.legacyChecked;
 }
 
 // Index by real call IDs, not by a tool name, place, or the most recent turn. Only cut the
@@ -229,13 +256,13 @@ function windowOf(rows, limit, recovered) {
 }
 
 /**
- * Atomic, single-writer snapshots. Supply {id,messages,...legacyBinding(memory,legacy)} only
- * when creating a new file. version tracks the visible history, including account switches.
+ * Atomic, single-writer snapshots. Only checkedExchanges may supply historical facts.
+ * version tracks the visible history, including account switches.
  * Each account retains about 1 MiB; the latest exchange and active calls may exceed it.
  * A damaged snapshot is kept aside by fsstore and the open fails, rather than assuming no effects.
  * A failed write throws before the new version is published; callers must not dispatch on failure.
  */
-export function createDirectHistory(file, { legacy, logger, maxBytes = WINDOW } = {}) {
+export function createDirectHistory(file, { legacy, evidence, logger, maxBytes = WINDOW } = {}) {
   const got = readJson(file, null, {
     valid: value => value?.format === 1 && typeof value.active === 'string' && value.accounts &&
       Object.values(value.accounts).every(Array.isArray) && Object.hasOwn(value.accounts, value.active) &&
@@ -251,19 +278,39 @@ export function createDirectHistory(file, { legacy, logger, maxBytes = WINDOW } 
     state = next;
   }
   const recovered = new Set();
+  let restored = 0;
   if (got.state === 'missing') {
-    const active = binding(legacy?.self, legacy?.owner);
-    const rows = active ? imported(legacy.messages.slice(legacy.from ?? 0)) : [];
+    const active = evidence?.key ?? '';
     // Unverified history stays in the untouched original DSH session. Never put it into the
     // anonymous partition, where a new owner could subsequently become its reader.
-    save({ format: 1, legacy: legacy?.id ?? null, version: rows.length, active,
-      accounts: { [active]: tail(rows, RETAIN, recovered, true) } });
+    state = { format: 1, legacy: legacy?.id ?? null, version: 0, active, accounts: { [active]: [] } };
   } else {
     for (const records of Object.values(state.accounts)) {
       for (const id of index(records).open.keys()) recovered.add(id);
     }
   }
+  const checking = legacy?.id && state.legacy === legacy.id && !state.legacyChecked;
+  if (checking && evidence) {
+    const accounts = { ...state.accounts };
+    const { key, rows } = evidence;
+    const existing = accounts[key] ?? [];
+    const known = new Set(Object.values(accounts).flatMap(records => records.flatMap(r =>
+      [r.arrival?.id, r.legacyReceipt, ...(r.actions ? callIds(r.actions) : [])])));
+    const fresh = rows.filter(r => !known.has(r.arrival.id) && !known.has(r.legacyReceipt));
+    const merged = [...fresh, ...existing];
+    if (fresh.length && bytes(merged) <= RETAIN) {
+      accounts[key] = merged;
+      restored = fresh.length;
+    }
+    state = { ...state, accounts,
+      version: state.version + Number(restored > 0 && key === state.active) };
+  }
+  // A negative match is final too. A later profile change must not silently
+  // turn an old conversation into an import on an unrelated restart.
+  if (checking) save({ ...state, legacyChecked: true });
+  else if (got.state === 'missing') save(state);
   return {
+    get restored() { return restored; },
     get version() { return state.version; },
     // Call before accepting input, reading context or committing a proposal. A changed account
     // invalidates prior decisions. Switching back restores the original section, never a copy.

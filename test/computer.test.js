@@ -335,6 +335,33 @@ test('computer.home: msb keeps the image and her disk there — MSB_HOME for eve
   } finally { rmSync(dirname(dirname(dir)), { recursive: true, force: true }); }
 });
 
+test('msb streams a foreground pipe without changing the tty or closing another caller’s input', async t => {
+  const { createMicrosandboxBackend } = await import('../src/computer/backends/microsandbox.js');
+  const { default: Subprocess } = await import('../src/computer/subprocess.js');
+  const backend = createMicrosandboxBackend({ name: 'fixture-vm' }, {});
+  const opts = { user: 'gem', cwd: '/home/gem', argv: ['true'] };
+  let args;
+  t.mock.method(Object.getPrototypeOf(Subprocess.prototype), 'spawn', spec => {
+    args = spec.argv.slice(1);
+    return { terminate() {}, done: Promise.resolve() };
+  });
+  const service = {
+    vm: { user: 'gem' }, backend, wrap: a => a, holdUntilReady: a => a, killRemote: async () => {},
+  };
+  const prefix = ['exec', '-u', 'gem', '-w', '/home/gem'];
+  const command = ['fixture-vm', '--', 'true'];
+  const spawn = (stdin, stream) => Subprocess.prototype.spawnInVm.call(service,
+    { argv: opts.argv, stdio: { stdin, stdout: 'pipe' } }, opts.cwd, { stream });
+  spawn('ignore', true);
+  assert.deepEqual(args, [...prefix, '--no-tty', '--no-stdin', '--stream', ...command]);
+  spawn('ignore', false);
+  assert.deepEqual(args, [...prefix, '--no-tty', ...command]);
+  spawn('pipe', true);
+  assert.deepEqual(args, [...prefix, '--no-tty', ...command]);
+  const tty = backend.execArgv({ ...opts, tty: true, stream: true });
+  assert.deepEqual(tty.slice(1), [...prefix, '-t', ...command]);
+});
+
 test('msb: grow an existing managed root only when smaller, never recreate or restart', async () => {
   const { createMicrosandboxBackend } = await import('../src/computer/backends/microsandbox.js');
   async function boot(size_mib, { kind = 'managed', rootDisk = '16G', running = true, fail = false } = {}) {

@@ -131,8 +131,8 @@ test('a local subprocess is not a fallback; the guest-only path streams real out
   ctx.provide('subprocess', process);
   assert.deepEqual(await names(), []);
   const output = [];
-  process.spawnInVm = (spec, cwd) => {
-    spawned = { spec, cwd };
+  process.spawnInVm = (spec, cwd, options) => {
+    spawned = { spec, cwd, options };
     const stdout = new PassThrough(), stderr = new PassThrough();
     const done = Promise.resolve().then(() => {
       stdout.write('开头');
@@ -149,6 +149,8 @@ test('a local subprocess is not a fallback; the guest-only path streams real out
   assert.equal(results[0].result.isError, false);
   assert.deepEqual(output, [{ callId: 'bash', name: 'bash', text: '开头' }]);
   assert.equal(spawned.cwd, '/home/gem/notes');
+  assert.deepEqual(spawned.options, { stream: true });
+  assert.deepEqual(spawned.spec.stdio, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
   assert.deepEqual(spawned.spec.argv, ['/bin/bash', '-c', 'fixture']);
   assert.match(results[0].result.content[0].text, /开头后续/);
   process.vm = {};
@@ -266,7 +268,8 @@ test('background handles are private, announce once and stop on owner change or 
   const vm = {};
   const runner = {
     vm,
-    spawnInVm() {
+    spawnInVm(_spec, _cwd, options) {
+      assert.deepEqual(options, { stream: false });
       const { promise: done, resolve } = Promise.withResolvers();
       const child = {
         stdout: new PassThrough(), stderr: new PassThrough(), done,

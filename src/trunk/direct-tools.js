@@ -95,7 +95,7 @@ function computerTools(ctx, { progress, identity, onJob, logger }) {
       name: 'job_list', host: 'independent', description: '列出自己的前台 bash 调用号 callId 和后台进程号 job_id。', parameters: {}, output: shellOutput,
       async execute() {
         checkOwner();
-        const state = job => job.result ? '已结束' : job.stopping ? '已请求停止' : '运行中';
+        const state = job => job.result ? (job.uncertain ? '停止未核实' : '已结束') : job.stopping ? '已请求停止' : '运行中';
         const lines = [
           ...[...foreground.values()].map(j => '前台 callId=' + j.callId + ' ' + state(j)),
           ...[...jobs.values()].map(j => '后台 job_id=' + j.id + ' ' + state(j)),
@@ -170,7 +170,7 @@ function computerTools(ctx, { progress, identity, onJob, logger }) {
       const child = runner.spawnInVm({
         argv: ['/bin/bash', '-c', command], cwd, signal, graceMs: 1500,
         stdio: { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
-      }, cwd);
+      }, cwd, { stream: !background });
       issued.add(exec.callId);
       const job = { child, owner: origin, output: '', offset: 0, callId: exec.callId };
       let truncated = false, first = true;
@@ -186,17 +186,23 @@ function computerTools(ctx, { progress, identity, onJob, logger }) {
           }
         });
       }
+      // A local exec client's exit after cancellation says nothing conclusive
+      // about children that may still be running inside the guest.
+      function outcome(status) {
+        job.uncertain = !!(job.stopping || signal.aborted);
+        return job.uncertain ? status + '\n虚拟机内的停止结果未核实' : status;
+      }
       job.done = child.done.then(({ exitCode, signal: stopped }) => {
         const error = !!deadline?.aborted || exitCode !== 0;
         const status = deadline?.aborted ? '执行超时' : stopped ?? 'exit code: ' + exitCode;
         job.result = {
-          text: [job.output, truncated ? '输出已截断' : '', '[' + status + ']'].filter(Boolean).join('\n'),
+          text: [job.output, truncated ? '输出已截断' : '', outcome('[' + status + ']')].filter(Boolean).join('\n'),
           exitCode, error, truncated,
         };
         observe(job);
         return job.result;
       }, err => {
-        job.result = { text: '电脑执行失败：' + err.message, error: true };
+        job.result = { text: outcome('电脑执行失败：' + err.message), error: true };
         observe(job);
         return job.result;
       });

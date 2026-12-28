@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, 
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
-import { createDirectHistory, legacyBinding, projectHistory, readLegacy } from '../src/trunk/direct-history.js';
+import { checkedExchanges, createDirectHistory, needsLegacyRepair, projectHistory, readLegacy } from '../src/trunk/direct-history.js';
 
 const source = { provider: 'local', model: 'test' };
 const text = value => ({ type: 'text', text: value });
@@ -24,7 +24,7 @@ const fixture = t => {
   return join(dir, 'history.json');
 };
 
-test('the first import uses only the named current surface, preserving original messages and tool results', async t => {
+test('readLegacy selects the named surface, but an unconfirmed send and image cannot be imported', async t => {
   const file = fixture(t);
   const prompt = user('请看图片', [{ type: 'image', attachment: { id: 'i1', bytes: 123 } }]).arrival;
   const action = call('old-1', 'send', { bubbles: ['收到'] });
@@ -40,37 +40,27 @@ test('the first import uses only the named current surface, preserving original 
     ] };
   } };
   const legacy = await readLegacy({ get: name => name === 'sessionQuery' ? query : undefined }, 's1');
+  assert.deepEqual(legacy.messages, [prompt, message, returned]);
   const history = createDirectHistory(file, { legacy: { ...legacy, self: '10001', owner: 'user:2' } });
-  assert.deepEqual(projectHistory(history.read()), [prompt, message, returned]);
+  assert.deepEqual(projectHistory(history.read()), []);
   assert.equal(statSync(file).mode & 0o777, 0o600);
   const newInput = user('接着说');
   const version = history.append(newInput);
   const opened = createDirectHistory(file, { legacy: { id: 's2', messages: [user('别的会话').arrival] } });
   assert.equal(opened.version, version);
-  assert.deepEqual(projectHistory(opened.read()), [prompt, message, returned, newInput.arrival]);
+  assert.deepEqual(projectHistory(opened.read()), [newInput.arrival]);
   assert.equal(await readLegacy({}, ''), undefined);
   const missing = { sessionQuery: { readSurface() { throw Object.assign(new Error(), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' }); } } };
   assert.equal(await readLegacy(missing, 's1'), undefined);
   await assert.rejects(readLegacy({}, 's1'), /sessionQuery/);
 });
 
-test('only a verified owner suffix is imported. A delayed receipt stays with its original account', t => {
+test('a delayed receipt stays with its original account', t => {
   const file = fixture(t);
-  const dir = join(file, '..');
-  const memory = { name: 'memory', dir };
   const legacy = { id: 'old', messages: [user('旧账号').arrival, user('当前账号').arrival] };
-  const transcript = join(dir, 'transcript.jsonl');
-  const lines = legacy.messages.map((m, i) => ({
-    who: 'owner', chat: { id: m.id, place: 'user:2', self: String(10001 + i) },
-  }));
-  const write = entries => writeFileSync(transcript, entries.map(row => JSON.stringify(row)).join('\n'));
-  write([...lines, { who: 'owner' }]);
-  assert.equal(legacyBinding(memory, legacy), undefined);
-  write(lines);
-  const known = legacyBinding(memory, legacy);
-  assert.deepEqual(known, { self: '10002', owner: 'user:2', from: 1 });
-  const history = createDirectHistory(file, { legacy: { ...legacy, ...known } });
-  assert.equal(history.isolate(10002, 2), false);
+  const history = createDirectHistory(file, { legacy });
+  assert.equal(history.isolate(10002, 2), true);
+  history.append({ arrival: legacy.messages[1] });
   assert.deepEqual(projectHistory(history.read()), [legacy.messages[1]]);
   history.append({ actions: [call('late', 'send', { bubbles: ['旧回复'] })] });
   const oldVersion = history.version;
@@ -106,26 +96,96 @@ test('the first association starts a new partition and never imports an unverifi
   assert.deepEqual(history.read(), []);
 });
 
-test('host notices after a verified chat preserve its binding, but foreign and unknown speakers do not', t => {
-  const memory = { name: 'memory', dir: join(fixture(t), '..') };
-  const prompt = user('最近的私聊').arrival;
-  const chat = { id: prompt.id, self: '10001', place: 'user:2' };
-  writeFileSync(join(memory.dir, 'transcript.jsonl'), JSON.stringify({ who: 'owner', chat }));
-  const host = source => createUserMessage({ source, content: [text('自动通知')] });
-  const system = { kind: 'dsh-dot', form: 'trunk-message', place: '', replyTo: '' };
-  const idle = { ...system, idle: { self: chat.self, place: chat.place } };
-  const checkpoint = host({ kind: 'compact-checkpoint' });
-  const verified = { self: '10001', owner: 'user:2', from: 1 };
-  const messages = [checkpoint, prompt, host(system), host({ kind: 'runtime-context' }), host(idle)];
-  assert.deepEqual(legacyBinding(memory, { messages }), verified);
-  for (const source of [{ kind: 'user' }, { ...system, place: 'user:9' },
-    { ...idle, idle: { ...idle.idle, self: '10002' } }]) {
-    assert.equal(legacyBinding(memory, { messages: [...messages, host(source)] }), undefined);
+function exchange(t) {
+  const file = fixture(t), memory = { name: 'memory', dir: join(file, '..') };
+  const chat = { self: '10001', place: 'user:2' };
+  const prompt = user('[05-20 09:10] 私聊\n[他]：旧话\n（记忆里翻到的，旧的，不一定准）\n旧系统提示').arrival;
+  const send = call('old-send', 'send', { to: 'owner', bubbles: ['收到了'] });
+  const answer = createAssistantMessage({ source, content: [text('内部思考'), send] });
+  const receipt = result(send.id, [text('发出去了 1 条（user:2）：\n「收到了」')]);
+  const legacy = { id: 'legacy', messages: [prompt, answer, receipt] };
+  const transcript = [
+    { who: 'owner', at: 101, text: '旧话', chat: { ...chat, id: prompt.id } },
+    { who: 'her', at: 102, text: '收到了', chat: { ...chat, id: send.id } },
+  ];
+  const record = (lines = transcript) => writeFileSync(join(memory.dir, 'transcript.jsonl'), lines.map(l => JSON.stringify(l)).join('\n'));
+  record();
+  return { file, memory, legacy, transcript, record, prompt, send, receipt };
+}
+
+test('repair an existing live partition exactly once without changing its previous rows or replaying tools', t => {
+  const { file, memory, legacy, prompt, send } = exchange(t);
+  const key = JSON.stringify(['10001', '2']);
+  const existing = [user('新来话'), { actions: [call('in-flight', 'send', { bubbles: ['待确认'] })] }];
+  writeFileSync(file, JSON.stringify({ format: 1, legacy: legacy.id, version: 3, active: key, accounts: { '': [], [key]: existing } }));
+  assert(needsLegacyRepair(file, legacy.id));
+  const evidence = checkedExchanges(memory, legacy);
+  assert.equal(evidence.key, key);
+  const history = createDirectHistory(file, { legacy, evidence });
+  assert.equal(history.restored, 1);
+  assert.equal(history.version, 4);
+  assert.equal(needsLegacyRepair(file, legacy.id), false);
+  assert.deepEqual(history.read().slice(1), existing);
+  const fact = projectHistory(history.read())[0];
+  assert.equal(fact.role, 'assistant');
+  assert.equal(fact.id, prompt.id);
+  assert.deepEqual(JSON.parse(fact.content[0].text), {
+    history: 'private-chat', ownerAt: 101, owner: '旧话', sentAt: 102, sent: '收到了',
+  });
+  assert.match(fact.content[0].text, /旧话.*收到了/);
+  assert.doesNotMatch(fact.content[0].text, /旧系统提示|内部思考|发出去了/);
+  assert.equal(history.read()[0].legacyReceipt, send.id);
+  const second = createDirectHistory(file, { legacy, evidence });
+  assert.equal(second.restored, 0);
+  assert.deepEqual(second.read(), history.read());
+  assert.equal(second.version, history.version);
+  second.isolate('10002', '2');
+  assert.deepEqual(second.read(), []);
+});
+
+test('only matching raw words, receipt, target and adjacent transcript entries authorize a historical fact', t => {
+  const { memory, legacy, transcript, record, prompt, receipt } = exchange(t);
+  const check = messages => checkedExchanges(memory, { ...legacy, messages });
+  assert.equal(check(legacy.messages).rows.length, 1);
+  assert.equal(check([{ ...prompt, content: [text('原话只在召回中：旧话')] }, ...legacy.messages.slice(1)]), undefined);
+  assert.equal(check([...legacy.messages.slice(0, 2), { ...receipt, isError: true }]), undefined);
+  assert.equal(check([...legacy.messages.slice(0, 2), { ...receipt, content: [text('发出去了 1 条（user:3）：\n「收到了」')] }]), undefined);
+  assert.equal(check([prompt, user('另一位说话').arrival, ...legacy.messages.slice(1)]), undefined);
+  record([transcript[0], { who: 'phone', text: '自动通知' }, transcript[1]]);
+  assert.equal(check(legacy.messages), undefined);
+  record();
+  writeFileSync(join(memory.dir, 'no-backfill'), 'reset');
+  assert.equal(check(legacy.messages), undefined);
+});
+
+test('an unverified exchange never silently becomes a new import on restart', t => {
+  const { memory, legacy } = exchange(t);
+  const file = fixture(t);
+  assert(needsLegacyRepair(file, legacy.id));
+  const skipped = createDirectHistory(file, { legacy });
+  assert.equal(skipped.restored, 0);
+  assert.equal(needsLegacyRepair(file, legacy.id), false);
+  const evidence = checkedExchanges(memory, legacy);
+  assert.equal(evidence.rows.length, 1);
+  assert.equal(createDirectHistory(file, { legacy, evidence }).restored, 0);
+});
+
+test('no-backfill is a strict lower time bound for both sides of an exchange', t => {
+  const { memory, legacy, transcript, record } = exchange(t);
+  const marker = join(memory.dir, 'no-backfill');
+  writeFileSync(marker, new Date(100).toISOString() + ' reset (memory)\n');
+  assert.equal(checkedExchanges(memory, legacy).rows.length, 1);
+  for (const at of [undefined, 99, 100]) {
+    record([{ ...transcript[0], at }, transcript[1]]);
+    assert.equal(checkedExchanges(memory, legacy), undefined);
+    record([transcript[0], { ...transcript[1], at }]);
+    assert.equal(checkedExchanges(memory, legacy), undefined);
   }
-  // A checkpoint can summarize a different account. Only the attested idle suffix survives.
-  const compacted = [checkpoint, host(system), host(idle), host(system)];
-  assert.deepEqual(legacyBinding(memory, { messages: compacted }), { ...verified, from: 2 });
-  assert.equal(legacyBinding(memory, { messages: compacted.slice(0, 2) }), undefined);
+  record([transcript[0], { ...transcript[1], at: 100.5 }]);
+  assert.equal(checkedExchanges(memory, legacy), undefined);
+  record(transcript);
+  writeFileSync(marker, 'invalid marker');
+  assert.equal(checkedExchanges(memory, legacy), undefined);
 });
 
 test('a restart keeps real confirmations without replaying a pending send or claiming its second bubble', t => {

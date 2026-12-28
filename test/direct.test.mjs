@@ -270,6 +270,7 @@ for (const trigger of ['correction', 'first output']) {
     const receipts = h.requests[6].messages.filter(m => m.toolCallId === id);
     assert.equal(receipts.length, 1);
     assert.match(text(receipts[0]), /\[SIGTERM\]/);
+    assert.match(text(receipts[0]), /虚拟机内的停止结果未核实/);
     if (trigger === 'first output') assert.match(text(receipts[0]), /通知首段/);
     assert.equal(h.requests[7].messages.at(-1).toolCallId, 'retired');
     assert.equal(h.requests[7].messages.at(-1).isError, true);

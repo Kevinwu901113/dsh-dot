@@ -193,8 +193,11 @@ export function createMicrosandboxBackend(config, logger, deps = {}) {
     toGuestPath: guestPath,
 
     /** argv (host side) that runs `argv` inside the VM. Synchronous by construction. */
-    execArgv({ user, cwd, env, argv, tty }) {
-      return [bin, 'exec', '-u', user, '-w', cwd, ...envFlags(env), tty ? '-t' : '--no-tty', name, '--', ...argv];
+    execArgv({ user, cwd, env, argv, tty, stream = false }) {
+      // msb 0.7.8 otherwise holds both pipes until exit. Only request this
+      // mode for noninteractive commands whose stdin is already closed.
+      const io = tty ? ['-t'] : stream ? ['--no-tty', '--no-stdin', '--stream'] : ['--no-tty'];
+      return [bin, 'exec', '-u', user, '-w', cwd, ...envFlags(env), ...io, name, '--', ...argv];
     },
 
     /**

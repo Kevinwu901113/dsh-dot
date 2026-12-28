@@ -3,7 +3,6 @@
 // no agenda, saved continuation, extra heartbeat, Agent or delegated model.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
 import { build } from '../build.js';
@@ -397,10 +396,11 @@ export function createDirect(ctx, {
     host = bridge.createDirectHost(ctx, { scope: kit.scope, herDir, store, deliver, logger, audit, qq });
     await host.ready;
     const file = join(dshHome(), 'dsh-dot-direct.json');
-    const legacy = existsSync(file) ? undefined : await log.readLegacy(ctx, store.get('session'));
+    const session = store.get('session');
+    const legacy = log.needsLegacyRepair(file, session) ? await log.readLegacy(ctx, session) : undefined;
     if (closed) return;
-    const binding = log.legacyBinding(memory, legacy);
-    history = log.createDirectHistory(file, { legacy: legacy && { ...legacy, ...binding }, logger });
+    const evidence = log.checkedExchanges(memory, legacy);
+    history = log.createDirectHistory(file, { legacy, evidence, logger });
     isolate();
     projectHistory = log.projectHistory;
     decide = model.directModel(ctx, { herEffort: cfg.herEffort, maxTokens: cfg.maxTokens });
@@ -414,7 +414,7 @@ export function createDirect(ctx, {
     box('moment', 'opened', { how: 'resume' });
     publish();
     probe.write();
-    audit('direct-ready', { tools: toolsNow.length, version: history.version, imported: !!binding });
+    audit('direct-ready', { tools: toolsNow.length, version: history.version, imported: history.restored > 0, exchanges: history.restored });
   }
   let release;
   const ready = new Promise((resolve, reject) => {

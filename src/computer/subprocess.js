@@ -126,10 +126,13 @@ export default class DshComputerSubprocess extends LocalSubprocessRuntime {
 
   // Direct tools take a guest directory. No host workspace lookup, implicit
   // share, or QQ-owner route applies to this entry point.
-  spawnInVm(spec, cwd = VM_HOME) {
+  spawnInVm(spec, cwd = VM_HOME, { stream = false } = {}) {
     const id = randomUUID();
     this.vm.audit?.({ kind: 'exec', argv: clip(spec.argv.join(' ')), cwd });
-    const inner = this.backend.execArgv({ user: this.vm.user, cwd, env: spec.env, argv: this.wrap(spec.argv, id) });
+    const inner = this.backend.execArgv({
+      user: this.vm.user, cwd, env: spec.env, argv: this.wrap(spec.argv, id),
+      stream: stream && spec.stdio?.stdin === 'ignore' && spec.stdio?.stdout === 'pipe',
+    });
     const argv = this.holdUntilReady(inner);
     // env: only what the backend's own program needs on this side (microsandbox: MSB_HOME when computer.home is set).
     const handle = super.spawn({ ...spec, argv, cwd: process.cwd(), env: this.backend.hostEnv });
