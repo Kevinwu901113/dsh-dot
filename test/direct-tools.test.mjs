@@ -517,3 +517,29 @@ test('front pipe belongs to its live native call, and a stop request never inven
   assert.equal(third.proc.stops, 0);
   assert.deepEqual(notices, []);
 });
+
+test('late native file observers keep only their own projection and do not start work', async t => {
+  const { direct, execute } = await setup(t);
+  const key = direct.scope.key, original = key.session;
+  const gate = Promise.withResolvers();
+  let observed;
+  direct.register(definition('read', async (_args, exec) => {
+    observed = gate.promise.then(() => {
+      const { session, inbox } = exec.agent;
+      const msg = { id: 'context', source: { kind: 'agent-instructions' } };
+      inbox.prepend('next-step', msg);
+      assert.deepEqual(inbox.nextStep, [msg]);
+      assert.throws(() => inbox.prepend('next-step', { source: { kind: 'user' } }));
+      inbox.remove(msg.id);
+      assert.deepEqual(inbox.nextStep, []);
+      return session;
+    });
+    return {};
+  }, { file_path: { type: 'string' } }));
+  const { results } = await execute([call('read', { file_path: 'note' })]);
+  assert.equal(results[0].result.isError, false);
+  key.session = { id: original.id };
+  gate.resolve();
+  assert.equal(await observed, original);
+  assert.deepEqual(key.inbox.nextStep, []);
+});

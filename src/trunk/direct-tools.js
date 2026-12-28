@@ -1,5 +1,6 @@
 // A tool scope is shared by successive judgments. It owns device views and
-// registrations, never a DSH Agent, Session, inbox or generation loop.
+// registrations, never a DSH Agent or generation loop. The storage object
+// for native checkpoints and approvals is borrowed only during execution.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -275,22 +276,52 @@ function webTool(ctx, name, provider) {
   });
 }
 
+// The desktop refreshes one workspace-instructions projection after file
+// access. Keep that projection local to this storage object. It cannot deliver
+// a QQ message, start a model or enqueue work in the old driver.
+function workspaceView() {
+  let file;
+  function set(message) {
+    if (message?.source?.kind !== 'agent-instructions') throw Error('Unexpected Dot file context');
+    file = message;
+  }
+  return {
+    get nextStep() { return file ? [file] : []; },
+    get nextTurn() { return []; },
+    prepend(target, message) {
+      if (target !== 'next-step') throw Error('Unexpected Dot file context target');
+      set(message);
+    },
+    replace(id, message) { if (id === file?.id) set(message); },
+    remove(id) { if (id === file?.id) file = undefined; },
+  };
+}
+
 export function createDirectTools(ctx, {
   herDir, id = 'session-' + randomUUID(), tools = [], audit = () => {},
   memoryCheck = () => '', channel, valve = createValve({ audit }), logger,
   provider = () => undefined, identity = () => id, onJob,
 } = {}) {
   const request = () => ({ provider: provider() });
-  const session = { id, header: { cwd: herDir }, requestContext: request, requestHeader: request };
-  // The Agent slot in the tools API is its scope key. Only identity and the
-  // request route are needed here. This key is never added to ctx.agents.
-  const key = { id, session, get options() { return request(); } };
+  let mounted = { id, header: { cwd: herDir }, requestContext: request, requestHeader: request };
+  // The tools API uses this scope key. It is never added to ctx.agents.
+  const projections = new WeakMap(), active = new AsyncLocalStorage();
+  const key = {
+    id, get options() { return request(); },
+    // Native file observers may finish just after a tool returns. They must
+    // still see the original object, even if a new activity already began.
+    get session() { return active.getStore()?.session ?? mounted; },
+    set session(value) { mounted = value; },
+    get inbox() {
+      if (!projections.has(this.session)) projections.set(this.session, workspaceView());
+      return projections.get(this.session);
+    },
+  };
   const scope = createScope(ctx, key);
   const lifetime = new AbortController();
   const local = scope.ctx.get('tools');
   key.ctx = scope.ctx.extend({ tools: local });
   const owned = new Set();
-  const active = new AsyncLocalStorage();
   const reserved = [...privateNames, ...tools.map(t => t.name)];
   local.restrict({ deny: reserved });
   const allowed = name => privateNames.includes(name) || owned.has(name) || device(name);
@@ -364,7 +395,7 @@ export function createDirectTools(ctx, {
     // directory belongs to her host files, and is never implicitly shared.
     if (exec.definition === shell) exec.dotGuestCwd = posix.resolve(vmHome, input.workdir ?? '.');
     const why = scheduleRefusal(tool, input) || pathRefusal(herDir, tool, input)
-      || await valve(tool, input, session) || await memoryCheck({ who: 'her', tool, input });
+      || await valve(tool, input, key.session) || await memoryCheck({ who: 'her', tool, input });
     // Leave the computer's own risk gate and host authorization in place.
     return why ? { kind: 'deny', reason: why } : next();
   }, { prepend: true });
@@ -399,7 +430,7 @@ export function createDirectTools(ctx, {
       const declarations = await definitions();
       const toolStep = ToolStep.capture({ getAll: () => declarations }, key);
       const cancel = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
-      const outcome = await active.run({ before, current, onProgress }, () => local.execute({ calls, signal: cancel, agent: key, toolStep }));
+      const outcome = await active.run({ session: mounted, before, current, onProgress }, () => local.execute({ calls, signal: cancel, agent: key, toolStep }));
       computer.announce(outcome.results);
       return outcome;
     },

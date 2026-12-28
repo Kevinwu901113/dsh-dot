@@ -414,3 +414,22 @@ test('a QQ message still being batched at rebinding must never become the new ow
   assert.match(visible(h.requests[0]), /新账号提问/);
   assert.doesNotMatch(visible(h.requests[0]), /旧账号私话/);
 });
+
+test('native storage failure before a send closes the record without retry or delivery', async t => {
+  const h = await setup(t, [[send('blocked', '测试')], [send('retry', '不应自动重试')]]);
+  h.root.provide('sessions', new Map());
+  h.hear('收到了吗？');
+  await until(() => h.requests.length && !h.runtime.busy, 'scope never settled');
+  const status = h.runtime.snapshot();
+  assert.match(status.error, /^storage\//);
+  assert.equal(status.decisions, 1);
+  assert.equal(status.actions, 0);
+  assert.equal(status.returned, 1);
+  assert.equal(status.failures, 1);
+  assert.deepEqual(h.attempts, []);
+  const state = h.history();
+  const row = state.accounts[state.active].at(-1);
+  assert.equal(row.returns[0].toolCallId, 'blocked');
+  assert.equal(row.returns[0].isError, true);
+  assert.deepEqual(row.units, []);
+});

@@ -4,6 +4,7 @@ import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { FILE_TOOLS, pathRefusal } from './files.js';
+import { directStorage } from './direct-storage.js';
 import { scheduleEvent, scheduleRefusal } from './clock.js';
 import { typedEvent, placeKey } from './channel.js';
 
@@ -67,7 +68,7 @@ function fileTool(ctx, herDir, name) {
         }
         return { text: text + (i < lines.length ? `（还有内容，下一行 ${i + 1}）` : '（文件末尾）') };
       }
-      const policy = ctx.get('sandboxPolicy')?.resolve({});
+      const policy = ctx.get('sandboxPolicy')?.resolve({ session: exec.agent?.session, parent: exec.parent?.token });
       if (fs.sandboxMode !== undefined && !policy) throw Error('宿主文件权限不可用');
       const intent = await ctx.waterfall(`fs/${name}-intent`, target, exec, () => undefined);
       currentCall(exec);
@@ -269,33 +270,12 @@ export function createDirectHost(ctx, { scope, herDir, store, deliver, logger, a
     return next();
   });
 
-  // The official scheduler flushes its target via ctx.sessions. Borrow a live
-  // storage object or temporarily mount the cold writer for that receipt only.
+  const storage = directStorage(ctx, scope.key, { active, anchor, checked, ready });
+  // Calendar receipts and concurrent tool calls share a single native writer.
   on('schedule/resolve-agent', async (targetId, next) => {
     if (targetId !== id) return next();
-    active();
-    await ready;
-    const sessions = ctx.get('sessions');
-    let session = sessions.get(id), data, detach;
-    if (!session) {
-      data = await ctx.get('sessionData').open(id, { mode: 'write' });
-      try {
-        checked(data.header);
-        session = sessions.prepare(data, { mode: 'restore' });
-        detach = sessions.enter(session);
-        sessions.announce(session);
-      } catch (err) {
-        detach?.();
-        await data.close();
-        throw err;
-      }
-    }
-    checked(session.header);
+    const { session, release } = await storage.reminder();
     let work;
-    const release = async () => {
-      if (!data) return;
-      try { await data.flush(); } finally { detach(); await data.close(); }
-    };
     // The scheduler may resolve an address only to inspect its previous receipt.
     // No message arrives in that case. Do not retain an open session.
     const finished = new Promise(resolve => setImmediate(resolve)).then(() => work).finally(release);
@@ -311,10 +291,14 @@ export function createDirectHost(ctx, { scope, herDir, store, deliver, logger, a
   });
   return {
     id, ready,
+    current: storage.current,
+    execute: (fn, signal, opts) => track(storage.execute(fn, signal, opts)),
+    rest: storage.rest,
     async dispose() {
       closed = true;
       for (const stop of off.reverse()) stop?.();
       await Promise.allSettled([ready, ...pending]);
+      await storage.rest();
     },
   };
 }

@@ -41,13 +41,13 @@ export function createDirect(ctx, {
   const selection = () => ctx.get('agentDefaultModel')?.currentSelection?.();
   const statusFile = join(dshHome(), 'dsh-dot-direct-status.json');
   let published;
-  const stats = { decisions: 0, stale: 0, tokens: 0, unreported: 0, actions: 0, confirmed: 0, progress: 0, overlap: 0 };
+  const stats = { decisions: 0, stale: 0, tokens: 0, unreported: 0, actions: 0, returned: 0, failures: 0, confirmed: 0, progress: 0, overlap: 0 };
   let kit, host, history, projectHistory, decide, turn, current, toolsNow = [], route;
   let closed = false, loaded = false, error = null, stopped, accepting = 0;
-  let input = Promise.resolve(), epoch = 0, dirty = false, queued = false, offReady;
+  let input = Promise.resolve(), settling = 0, epoch = 0, dirty = false, queued = false, offReady;
   const scope = () => local.getStore()?.scope ?? turn;
   const running = () => !!(accepting || dirty || queued || streams.size || flight.size);
-  const busy = () => !!(running() || channel.hasUnread() || kit?.jobs?.());
+  const busy = () => !!(running() || settling || channel.hasUnread() || kit?.jobs?.());
   const snapshot = () => ({
     mode: 'direct', build, pid: process.pid, at: Date.now(), ready: loaded && !closed, stopped: !!stopped, error,
     busy: busy(), thinking: streams.size, inFlight: flight.size, jobs: kit?.jobs?.() ?? 0,
@@ -238,7 +238,7 @@ export function createDirect(ctx, {
       scope: { ...base, speakers: new Set(base.speakers), places: new Set(base.places), invalid },
     };
     const before = ({ callId }) => {
-      if (invalid() || channel.hasUnread() || accepting) return inactive;
+      if (invalid() || !host.current() || channel.hasUnread() || accepting) return inactive;
       const at = calls.findIndex(c => c.id === callId);
       if (at < 0) return inactive;
       if (calls.slice(0, at).some(c => c.name === 'send' && !batch.confirmed.has(c.id))) {
@@ -246,34 +246,51 @@ export function createDirect(ctx, {
       }
       stats.actions++;
     };
+    let entered = false;
     save({ actions: calls });
     flight.add(batch);
     publish();
     try {
-      const { results, concluded } = await local.run(batch, () => kit.execute({
-        calls, signal: batch.controller.signal, before, onProgress: observe,
-        current: () => !invalid() && !channel.hasUnread() && !accepting,
-      }));
-      const returns = results.map(({ callId, result }, i) => {
-        const call = calls[i];
-        if (call?.id !== callId) throw Error('Unexpected tool result');
-        recordReminder(call.name, result, batch.scope);
-        if (isPhoneTool(call.name) && !result.isError && !result.value?.error) {
-          base.phone = true;
-          if (!['phone_look', 'phone_wait'].includes(call.name)) {
-            base.homePressed = call.name === 'phone_key' && JSON.parse(call.arguments).key === 'home';
+      // Record evidence before releasing the native writer. Even a failed
+      // final checkpoint must not erase a confirmed external effect.
+      const concluded = await host.execute(async () => {
+        entered = true;
+        const { results, concluded: done } = await local.run(batch, () => kit.execute({
+          calls, signal: batch.controller.signal, before, onProgress: observe,
+          current: () => !invalid() && host.current() && !channel.hasUnread() && !accepting,
+        }));
+        const returns = results.map(({ callId, result }, i) => {
+          const call = calls[i];
+          if (call?.id !== callId) throw Error('Unexpected tool result');
+          recordReminder(call.name, result, batch.scope);
+          if (isPhoneTool(call.name) && !result.isError && !result.value?.error) {
+            base.phone = true;
+            if (!['phone_look', 'phone_wait'].includes(call.name)) {
+              base.homePressed = call.name === 'phone_key' && JSON.parse(call.arguments).key === 'home';
+            }
           }
-        }
-        return createToolResultMessage({ callId, content: result.content, isError: result.isError });
-      });
-      const units = [...batch.confirmed].filter(id => returns.some(m => m.toolCallId === id && !m.isError));
-      save({ returns, units });
-      audit('direct-returned', { count: returns.length, confirmed: units.length, version: history.version });
+          return createToolResultMessage({ callId, content: result.content, isError: result.isError });
+        });
+        const units = [...batch.confirmed].filter(id => returns.some(m => m.toolCallId === id && !m.isError));
+        save({ returns, units });
+        stats.returned += results.length;
+        stats.failures += results.filter(({ result }) => result.isError || result.value?.error).length;
+        audit('direct-returned', { count: returns.length, confirmed: units.length, version: history.version });
+        return done;
+      }, batch.controller.signal, { retain: true });
       // An actual result, even a send, can reveal a next step. A quiet
       // conclusion never swallows another operation's result or a new input.
       if (!closed && base.identity === identity() && (!concluded || (invalid() && current))) changed();
     } catch (err) {
-      if (!closed) fault('execute', err);
+      if (!entered && !closed) {
+        const returns = calls.map(call => createToolResultMessage({
+          callId: call.id, content: [textBlock('宿主未能准备操作记录，动作未发出')], isError: true,
+        }));
+        save({ returns, units: [] });
+        stats.returned += returns.length;
+        stats.failures += returns.length;
+      }
+      if (!closed) fault(entered ? 'execute' : 'storage', err);
     } finally {
       for (const timer of batch.timers) clearTimeout(timer);
       for (const call of calls) partial.delete(call.id);
@@ -378,9 +395,16 @@ export function createDirect(ctx, {
       }
       if (!running() && turn) {
         turn = undefined;
-        spend.keep();
+        // The desktop may restart once busy clears. First settle the native
+        // writer, keeping any input arriving during the flush independent.
+        settling++;
+        track(host.rest()).catch(err => fault('storage', err)).finally(() => {
+          settling--;
+          spend.keep();
+          publish();
+          if (!busy()) onRest();
+        });
         publish();
-        onRest();
       } else publish();
     });
   }

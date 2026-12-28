@@ -45,9 +45,9 @@ export function statusOf(ctx) {
   let dot = s.dot ? { state: 'on' } : null;
   if (s.dot?.directStatus) {
     // The page and ordinary diagnostics need counts only, never model input or account details.
-    const { ready, error, thinking, inFlight, jobs, decisions, overlap, confirmed, stale, progress } = s.dot.directStatus();
+    const { ready, error, thinking, inFlight, jobs, decisions, overlap, confirmed, stale, progress, returned, failures } = s.dot.directStatus();
     dot = { state: error ? 'error' : ready ? 'ready' : 'starting', mode: 'direct',
-      error, thinking, inFlight, jobs, decisions, overlap, confirmed, stale, progress };
+      error, thinking, inFlight, jobs, decisions, overlap, confirmed, stale, progress, returned, failures };
   }
   return { phone: st(s.phone), computer: st(s.computer), qq: st(s.qq), dot, compat: s.compat ? { state: 'on', qqBridge: (() => { try { const b = s.compat.bridge(); return b ? { root: b.root, mode: b.mode, bots: b.botUins } : null; } catch { return null; } })() } : null };
 }

@@ -299,6 +299,7 @@ function renderStatus(st) {
     dot: (x) => x.mode !== 'direct' ? ['原会话模式'] : [
       '直接行动', '本次启动后判断 ' + x.decisions + ' 次',
       '工具执行中开始判断 ' + x.overlap + ' 次', '提前读到输出 ' + x.progress + ' 次',
+      '收到工具结果 ' + x.returned + ' 次，其中报错或受阻 ' + x.failures + ' 次',
       '失效的旧判断 ' + x.stale + ' 次', 'QQ 已确认发出 ' + x.confirmed + ' 条',
     ],
     qq: (x) => [x.connected ? '已连接' : '未连接', x.qq && '她的号 ' + x.qq, x.owner && '你的号 ' + x.owner],

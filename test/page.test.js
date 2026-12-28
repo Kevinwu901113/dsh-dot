@@ -210,10 +210,10 @@ test('api: danger zone actions reach the phone; setup only stores known flags', 
 test('direct status exposes only runtime counts to the owner page', async () => {
   const { statusOf } = await import('../src/page/api.js');
   const directStatus = () => ({ ready: true, error: null, thinking: 1, inFlight: 1, jobs: 0, decisions: 3,
-    overlap: 1, confirmed: 1, stale: 1, progress: 1, private: 'never on the page', selection: { model: 'local' } });
+    overlap: 1, confirmed: 1, stale: 1, progress: 1, returned: 3, failures: 1, private: 'never on the page', selection: { model: 'local' } });
   const { dot } = statusOf({ get: n => n === 'dshDotTrunk' ? { directStatus } : null });
   assert.deepEqual(dot, { state: 'ready', mode: 'direct', error: null, thinking: 1, inFlight: 1, jobs: 0,
-    decisions: 3, overlap: 1, confirmed: 1, stale: 1, progress: 1 });
+    decisions: 3, overlap: 1, confirmed: 1, stale: 1, progress: 1, returned: 3, failures: 1 });
   assert.deepEqual(validatePatch({ dot: { direct: true } }), { dot: { direct: true } });
   assert.equal(COMPONENT_DEFAULTS.dot.direct, false);
 });
