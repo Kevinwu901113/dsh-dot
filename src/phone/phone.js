@@ -481,6 +481,10 @@ export function apply(ctx, config = {}, deps = {}) {
   phone.agent = agent;
   const viaAgent = async (fast, slow, act = false) => { resident.used(); if (!phone.isReady) return slow(); return agentOr(fast, slow, { act, onFallback: (err) => logger.debug?.(`phone agent: ${err.message}; over adb`) }); };
   const press = (fast, slow) => viaAgent(fast, slow, true);
+  const dispatch = (cmd, adb, check, ms) => press(
+    () => agent.call(cmd, ms, check),
+    () => { check?.(); return phone.shell(adb); },
+  );
   // What is on the screen, as items (typing.js): the agent's reading of the main display, else uiautomator's (it can
   // read only while the agent does not hold UiAutomation — which is when this is reached).
   const fromDump = (d) => {
@@ -1000,18 +1004,18 @@ export function apply(ctx, config = {}, deps = {}) {
     },
     size: async () => { const m = /(\d+)x(\d+)\s*$/.exec(String(await phone.shell('wm size')).trim()); return m ? { width: Number(m[1]), height: Number(m[2]) } : null; },
     apps: async () => Object.entries(await labels(true)).map(([pkg, name]) => ({ pkg, name })),
-    tap: (x, y) => press(() => agent.call(`tap x=${x} y=${y}`), () => phone.shell(`input tap ${x} ${y}`)),
-    doubleTap: (x, y) => press(() => agent.call(`doubletap x=${x} y=${y}`), () => phone.shell(`input tap ${x} ${y}; input tap ${x} ${y}`)),
-    longPress: (x, y, ms) => press(() => agent.call(`longpress x=${x} y=${y} ms=${Math.round(ms)}`, 15_000 + ms), () => phone.shell(`input swipe ${x} ${y} ${x} ${y} ${Math.round(ms)}`)),
-    swipe: (x1, y1, x2, y2) => press(() => agent.call(`swipe x1=${x1} y1=${y1} x2=${x2} y2=${y2} ms=300`), () => phone.shell(`input swipe ${x1} ${y1} ${x2} ${y2} 300`)),
-    drag: (x1, y1, x2, y2) => press(() => agent.call(`drag x1=${x1} y1=${y1} x2=${x2} y2=${y2} ms=600`), () => phone.shell(`input draganddrop ${x1} ${y1} ${x2} ${y2} 1200`)),
+    tap: (x, y, check) => dispatch(`tap x=${x} y=${y}`, `input tap ${x} ${y}`, check),
+    doubleTap: (x, y, check) => dispatch(`doubletap x=${x} y=${y}`, `input tap ${x} ${y}; input tap ${x} ${y}`, check),
+    longPress: (x, y, ms, check) => dispatch(`longpress x=${x} y=${y} ms=${Math.round(ms)}`, `input swipe ${x} ${y} ${x} ${y} ${Math.round(ms)}`, check, 15_000 + ms),
+    swipe: (x1, y1, x2, y2, check) => dispatch(`swipe x1=${x1} y1=${y1} x2=${x2} y2=${y2} ms=300`, `input swipe ${x1} ${y1} ${x2} ${y2} 300`, check),
+    drag: (x1, y1, x2, y2, check) => dispatch(`drag x1=${x1} y1=${y1} x2=${x2} y2=${y2} ms=600`, `input draganddrop ${x1} ${y1} ${x2} ${y2} 1200`, check),
     // One touch from the press to the release: down at the first point, straight to each next point in equal steps,
     // up at the last. The times are lower bounds, so what it took is measured and returned.
-    gesture: (g) => press(async () => {
+    gesture: (g, check) => press(async () => {
       const pts = g.points.map((p) => [Math.round(p.x), Math.round(p.y)]), STEPS = 6, legs = pts.length - 1;
       const nap = (ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : null);
       const began = Date.now();
-      await agent.call(`touch do=down x=${pts[0][0]} y=${pts[0][1]}`);
+      await agent.call(`touch do=down x=${pts[0][0]} y=${pts[0][1]}`, undefined, check);
       // The finger is down on the phone: whatever fails from here, the touch has begun — not done again over adb.
       try { try {
         await nap(g.holdMs ?? 0);
@@ -1023,12 +1027,16 @@ export function apply(ctx, config = {}, deps = {}) {
         if (g.beforeUp) await g.beforeUp();
       } finally { await agent.call(`touch do=up x=${pts.at(-1)[0]} y=${pts.at(-1)[1]}`); } } catch (err) { throw Object.assign(err, { sent: true }); }
       return Date.now() - began;
-    }, () => gestureOverAdb(g)),
-    key: (name) => press(() => agent.call(`key name=${name}`), () => phone.shell(`input keyevent KEYCODE_${name === 'BACKSPACE' ? 'DEL' : name}`)),
+    }, () => { check?.(); return gestureOverAdb(g); }),
+    key: (name, check) => dispatch(`key name=${name}`, `input keyevent KEYCODE_${name === 'BACKSPACE' ? 'DEL' : name}`, check),
     // One of her resident apps is brought from its display to the main one; any other is opened.
-    launch: async (pkg) => (await resident.front(pkg).catch(() => false)) || press(() => agent.call(`start pkg=${pkg}`), () => phone.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`)),
-    stop: (pkg) => press(() => agent.call(`stop pkg=${pkg}`), () => phone.shell(`am force-stop ${pkg}`)),
-    openLink: (url) => press(() => agent.call(`start url="${String(url).replace(/"/g, '%22')}"`), () => phone.shell(`am start -a android.intent.action.VIEW -d '${String(url).replace(/'/g, '%27')}'`)),
+    launch: async (pkg, check) => {
+      if (await resident.front(pkg, check).catch(() => false)) return true;
+      check?.();
+      return dispatch(`start pkg=${pkg}`, `monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`, check);
+    },
+    stop: (pkg, check) => dispatch(`stop pkg=${pkg}`, `am force-stop ${pkg}`, check),
+    openLink: (url, check) => dispatch(`start url="${String(url).replace(/"/g, '%22')}"`, `am start -a android.intent.action.VIEW -d '${String(url).replace(/'/g, '%27')}'`, check),
     // Typing: the agent puts the words into the focused field as they are (any script, a password too, and it reads
     // back what the field now holds); a field that takes no such thing (a web page's, a game's own) gets them through
     // the input method, as before.
@@ -1038,9 +1046,10 @@ export function apply(ctx, config = {}, deps = {}) {
       if (!phone.isReady) return typing.type(text, opts);
       let bytes;
       try {
-        bytes = await agent.call(`text b64=${Buffer.from(text, 'utf8').toString('base64')}`);
+        bytes = await agent.call(`text b64=${Buffer.from(text, 'utf8').toString('base64')}`, undefined, opts.check);
       } catch (err) {
         if (err?.sent) throw unknownError(err);
+        opts.check?.();
         logger.debug?.(`phone agent text: ${err.message}; through the input method`);
         return typing.type(text, opts);
       }
@@ -1048,7 +1057,10 @@ export function apply(ctx, config = {}, deps = {}) {
       const r = JSON.parse(bytes.toString('utf8'));
       const verified = r.password ? null : r.now === text;
       const submitted = Boolean(opts.submit && verified !== false);
-      if (submitted) await backend.key('ENTER');
+      if (submitted) {
+        opts.check?.();
+        await backend.key('ENTER', opts.check);
+      }
       const typed = [...text].length;
       audit({ kind: 'typed', chars: typed, verified, submit: submitted, via: 'agent' });
       return { typed, verified, submitted, field: r.password ? undefined : r.now?.slice(0, 200), cleared: verified && !text };
@@ -1137,7 +1149,7 @@ export function apply(ctx, config = {}, deps = {}) {
         ...def,
         output: { schema: { type: 'object', properties: { text: { type: 'string' } }, additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: String(v?.text ?? '') }, ...(v?.image ? [{ type: 'image', attachment: v.image }] : [])] },
         async execute(args, exec) {
-          const r = await tools.run(def.name, args, exec?.agent?.session);
+          const r = await tools.run(def.name, args, exec?.agent?.session, exec);
           const p = r.image ? await picture(r.image, { store: ctx.get?.('attachments'), said: phoneSaid, warn: (m) => logger.warn(`phone picture: ${m}`) }) : null;
           audit({ kind: 'phone-tool', tool: def.name, error: Boolean(r.error), lines: String(r.text ?? '').split('\n').length, ...(p ? { image: Boolean(p.image) } : {}) });
           return { text: p ? `${r.text}\n${p.line}` : r.text, ...(r.receipt ? { receipt: r.receipt } : {}), ...(r.error ? { error: true } : {}), ...(p?.image ? { image: p.image } : {}) };

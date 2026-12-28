@@ -42,7 +42,14 @@ function services(ctx) {
 export function statusOf(ctx) {
   const s = services(ctx);
   const st = (svc) => { try { return svc?.status?.() ?? (svc ? {} : null); } catch (err) { return { state: 'error', error: err.message }; } };
-  return { phone: st(s.phone), computer: st(s.computer), qq: st(s.qq), dot: s.dot ? { state: 'on' } : null, compat: s.compat ? { state: 'on', qqBridge: (() => { try { const b = s.compat.bridge(); return b ? { root: b.root, mode: b.mode, bots: b.botUins } : null; } catch { return null; } })() } : null };
+  let dot = s.dot ? { state: 'on' } : null;
+  if (s.dot?.directStatus) {
+    // The page and ordinary diagnostics need counts only, never model input or account details.
+    const { ready, error, thinking, inFlight, jobs, decisions, overlap, confirmed, stale, progress } = s.dot.directStatus();
+    dot = { state: error ? 'error' : ready ? 'ready' : 'starting', mode: 'direct',
+      error, thinking, inFlight, jobs, decisions, overlap, confirmed, stale, progress };
+  }
+  return { phone: st(s.phone), computer: st(s.computer), qq: st(s.qq), dot, compat: s.compat ? { state: 'on', qqBridge: (() => { try { const b = s.compat.bridge(); return b ? { root: b.root, mode: b.mode, bots: b.botUins } : null; } catch { return null; } })() } : null };
 }
 
 const need = (svc, what) => { if (!svc) throw new Error(`${what}组件没开（在 dsh 的插件页打开）`); return svc; };

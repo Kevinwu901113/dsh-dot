@@ -72,6 +72,7 @@ export function createSpend({ limit, store, now, audit }) {
     keep() { if (usage && usage !== store.get('hands')) store.set('hands', usage); },
     over,
     refusal: () => (over() ? prompt('dot.trunk.hands.over', { used: f(today()), limit: f(max) }) : ''),
+    directStatus: () => `日用量（含缓存） ${f(today())}${max ? ' / ' + f(max) : ''} token`,
     status: () => `手的用量：今天 ${f(today())} token${max ? ` / ${f(max)}（dot.handDayTokens；到了就不再交新的事给手、不再送主动机会，第二天重新算）` : '（dot.handDayTokens 是 0：不设上限）'}`,
   };
 }

@@ -227,9 +227,9 @@ export function apply(ctx, config = {}) {
     const args = typeof input === 'string' ? input : JSON.stringify(input);
     let parsed = input;
     if (typeof input === 'string') try { parsed = JSON.parse(input); } catch { parsed = {}; }
-    const cwd = cwdOf(exec, parsed);
+    const cwd = exec.dotGuestCwd ?? cwdOf(exec, parsed);
     // A bash session folder not shared yet will be by the time the command runs.
-    const shared = [...sharedNow(), ...(exec.agent?.session?.header?.cwd ? [cwd] : [])];
+    const shared = [...sharedNow(), ...(!exec.dotGuestCwd && exec.agent?.session?.header?.cwd ? [cwd] : [])];
     return risk({ name: exec.name, args, shared, cwd }, cfg, compiled);
   };
   /** Why a browser call asks: money on what it lands on, or (mode `browser`) any call that does something. */

@@ -30,7 +30,7 @@ export function placeKey(to, owner) {
  * @param o.sleep     (ms) → Promise (tests pass a fake)
  * @param o.scope     () → the current host turn's places and verified speakers
  */
-export function createChannel({ qq, deliver, replyTo, duplex = false, scope = () => undefined, store = () => undefined, quietMs = 2000, maxMs = 8000, sleep, audit = () => {}, logger = {} }) {
+export function createChannel({ qq, deliver, replyTo, onBubble, onArrival, onDropped, duplex = false, scope = () => undefined, store = () => undefined, quietMs = 2000, maxMs = 8000, sleep, audit = () => {}, logger = {} }) {
   const batches = new Map(); // place → { items, first, timer }
   const heardAt = new Map(); // place → when a message from it last came (a send to it stops for that)
   let chain = Promise.resolve(), closed = false;
@@ -40,7 +40,10 @@ export function createChannel({ qq, deliver, replyTo, duplex = false, scope = ()
   const early = new WeakMap(), unread = new Set(), typing = new Set();
   function arriving(msg, source, self = qq()?.selfId) {
     const mark = { place: placeKey(placeOf(msg)), owner: msg.owner ? placeKey(msg.userId) : '', source, self };
+    if (onArrival) mark.identity = JSON.stringify([self, qq()?.owner]);
     unread.add(mark);
+    onArrival?.(mark);
+    for (const check of typing) check();
     if (source) early.set(msg, mark);
     return mark;
   }
@@ -63,7 +66,7 @@ export function createChannel({ qq, deliver, replyTo, duplex = false, scope = ()
       unread.delete(m); count++;
       if (turn) (turn.missed ??= []).push(m);
     }
-    if (count) audit('trunk-unread-dropped', { count, reason });
+    if (count) { audit('trunk-unread-dropped', { count, reason }); onDropped?.(); }
   }
   function discarded(message) {
     if (message?.id) drop(m => m.ticket?.id === message.id, 'not admitted');
@@ -97,7 +100,7 @@ export function createChannel({ qq, deliver, replyTo, duplex = false, scope = ()
     const related = m => m.place === from || turn?.places.has(m.place)
       || (m.place === key && (!from || key.startsWith('user:'))) || (m.owner && (m.place === key || personal));
     function blocked() {
-      if (closed || changedOwner() || turn?.missed?.some(related)) return true;
+      if (closed || turn?.invalid?.() || changedOwner() || turn?.missed?.some(related)) return true;
       for (const m of unread) if (related(m)) return true;
       return false;
     }
@@ -135,9 +138,20 @@ export function createChannel({ qq, deliver, replyTo, duplex = false, scope = ()
     if (closed || (!msg?.text && !msg?.images?.length)) return;
     const place = placeOf(msg), now = Date.now();
     if (!duplex) heardAt.set(place, now);
+    const mark = duplex && (early.get(original) ?? arriving(msg));
+    if (onArrival && mark.identity !== JSON.stringify([qq()?.selfId, qq()?.owner])) {
+      drop(m => m === mark, 'qq binding changed');
+      return;
+    }
+    const old = batches.get(place);
+    if (onArrival && old && old.ticket?.binding !== mark.identity) {
+      clearTimeout(old.timer);
+      batches.delete(place);
+      drop(m => m.ticket === old.ticket, 'qq binding changed');
+    }
     const b = batches.get(place) ?? { items: [], first: now, timer: null, ticket: duplex ? { self: qq()?.selfId } : undefined };
     if (duplex) {
-      const mark = early.get(original) ?? arriving(msg);
+      if (onArrival) b.ticket.binding = mark.identity;
       if (b.ticket.self !== mark.self) b.ticket.self = undefined;
       mark.ticket = b.ticket;
       early.delete(original);
@@ -173,6 +187,7 @@ export function createChannel({ qq, deliver, replyTo, duplex = false, scope = ()
 
   async function go(place, items, ticket) {
     if (closed) return;
+    if (ticket?.binding && ticket.binding !== JSON.stringify([qq()?.selfId, qq()?.owner])) throw Error('QQ binding changed');
     const quotes = new Map();
     for (const id of new Set(items.map((m) => m.replyTo).filter(Boolean).map(String))) quotes.set(id, await quoteOf(id));
     const text = linesOf(items, quotes), first = items[0] ?? {}, at = Date.parse(first.at ?? '');
@@ -199,7 +214,7 @@ export function createChannel({ qq, deliver, replyTo, duplex = false, scope = ()
    * that message. Every one either went (`said` / `pictures`) or is in `lost` with why, or was not tried (`unsent`):
    * a picture that does not go does not stop the ones after it; a bubble that fails stops the rest (`failed`).
    */
-  async function send(args = {}) {
+  async function send(args = {}, callId) {
     const refused = (why, lost) => { audit('trunk-send-refused', { why: String(why).slice(0, 300), ...(lost ? { lost: lost.map(clip) } : {}) }); return { status: 'refused', why, sent: 0, ...(lost ? { lost } : {}) }; };
     const clip = (l) => ({ item: l.item.slice(0, 80), why: l.why.slice(0, 160) });
     const problem = sendProblem(args);
@@ -241,10 +256,10 @@ export function createChannel({ qq, deliver, replyTo, duplex = false, scope = ()
         const r = await q.send(target, part.text?.replaceAll('\n', '\u2028') ?? '', part.picture ? [part.picture] : [], maySend);
         if (duplex && r?.interrupted && !r.sent && !r.imagesSent) { paused = true; unsent = parts.slice(i); break; }
         if (part.text) {
-          if ((r?.sent ?? 0) > 0) said.push(part.text);
+          if ((r?.sent ?? 0) > 0) { said.push(part.text); onBubble?.({ callId, to: key, text: part.text }); }
           else lost.push({ item: `「${part.text}」`, why: r?.note || prompt('dot.trunk.sent.nothing').trim() });
         } else {
-          if ((r?.imagesSent ?? 0) > 0) went.push(part.picture);
+          if ((r?.imagesSent ?? 0) > 0) { went.push(part.picture); onBubble?.({ callId, to: key, text: shown(part), picture: true }); }
           else lost.push({ item: shown(part), why: r?.failed?.[0]?.error || r?.note || prompt('dot.trunk.sent.nothing').trim() });
         }
       } catch (err) {
@@ -297,7 +312,7 @@ export const sendTool = (ch, said, pausedCall = () => true, alone, uncertain) =>
   }, additionalProperties: false },
   output: { schema: { type: 'object', properties: { status: { type: 'string' } }, required: ['status'], additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: sentText(v) }] },
   execute: async (args, exec) => {
-    const r = await ch.send(args);
+    const r = await ch.send(args, exec?.callId);
     // A confirmed prefix still counts as speech. It cannot stand for the entire exchange.
     const complete = r.status === 'sent' && r.sent > 0 && !r.paused &&
       !r.failed && !r.cancelled && !r.unknown?.length && !r.lost?.length && !r.unsent?.length;

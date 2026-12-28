@@ -74,20 +74,22 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
   }
 
   const pages = () => (context?.pages() ?? []).filter((p) => !p.isClosed());
-  async function page() {
+  async function page(check) {
     await connect();
     if (active && !active.isClosed()) return active;
+    check?.();
     active = pages().at(-1) ?? await context.newPage();
     return active;
   }
-  const loc = async (ref) => (await page()).locator(`aria-ref=${ref}`);
+  const loc = async (ref, check) => (await page(check)).locator(`aria-ref=${ref}`);
   /**
    * An action on the page, done when it is done or when it opened a dialog (which holds the page: the action cannot
    * finish until the dialog is answered, and she answers it with the next call).
    */
-  async function act(fn) {
-    const p = await page();
+  async function act(fn, check) {
+    const p = await page(check);
     if (dialogs.has(p)) throw new Error('a dialog is open');
+    check?.();
     let tick;
     const held = new Promise((r) => { tick = setInterval(() => { if (dialogs.has(p)) r(); }, 100); });
     const doing = fn(p);
@@ -98,10 +100,11 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
   const titleOf = (p) => (dialogs.has(p) ? Promise.resolve('') : Promise.race([p.title().catch(() => ''), new Promise((r) => setTimeout(() => r(''), 1000))]));
 
   /** The element a file is handed to: the file field itself, else the one inside it or the page's only one; marked for the browser to find. */
-  async function fileField(p, ref) {
+  async function fileField(p, ref, check) {
     const mark = `dot-${Date.now().toString(36)}`;
     const target = ref ? p.locator(`aria-ref=${ref}`) : await choosers.get(p)?.element();
     if (!target) throw new Error('no file field');
+    check?.();
     const ok = await target.evaluate((el, m) => {
       const input = el instanceof HTMLInputElement && el.type === 'file' ? el : el.querySelector?.('input[type=file]')
         ?? (el.control instanceof HTMLInputElement && el.control.type === 'file' ? el.control : null)
@@ -116,8 +119,8 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
 
   return {
     ready,
-    async read() {
-      const p = await page();
+    async read(check) {
+      const p = await page(check);
       const all = pages();
       const d = dialogs.get(p);
       const tabs = await Promise.all(all.map(async (x) => ({ url: x.url(), title: await titleOf(x) })));
@@ -130,52 +133,99 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
       await p.waitForLoadState('domcontentloaded', { timeout: SETTLE_MS }).catch(() => {});
       await new Promise((r) => setTimeout(r, 400));
     },
-    async open(url) { await (await page()).goto(url, { waitUntil: 'domcontentloaded', timeout: NAV_MS }); },
-    async back() { await (await page()).goBack({ waitUntil: 'domcontentloaded', timeout: NAV_MS }); },
-    async forward() { await (await page()).goForward({ waitUntil: 'domcontentloaded', timeout: NAV_MS }); },
-    async reload() { await (await page()).reload({ waitUntil: 'domcontentloaded', timeout: NAV_MS }); },
-    async newTab(url) { await connect(); const p = await context.newPage(); active = p; await p.goto(url, { waitUntil: 'domcontentloaded', timeout: NAV_MS }); },
-    async switchTab(i) { await connect(); const p = pages()[i]; if (!p) throw new Error(`no tab ${i + 1}`); active = p; await p.bringToFront().catch(() => {}); },
-    async click(ref) { await act((p) => p.locator(`aria-ref=${ref}`).click({ timeout: ACTION_MS })); },
-    async fill(ref, text) {
-      const l = await loc(ref);
+    async open(url, check) {
+      const p = await page(check);
+      check?.();
+      await p.goto(url, { waitUntil: 'domcontentloaded', timeout: NAV_MS });
+    },
+    async back(check) {
+      const p = await page(check);
+      check?.();
+      await p.goBack({ waitUntil: 'domcontentloaded', timeout: NAV_MS });
+    },
+    async forward(check) {
+      const p = await page(check);
+      check?.();
+      await p.goForward({ waitUntil: 'domcontentloaded', timeout: NAV_MS });
+    },
+    async reload(check) {
+      const p = await page(check);
+      check?.();
+      await p.reload({ waitUntil: 'domcontentloaded', timeout: NAV_MS });
+    },
+    async newTab(url, check) {
+      await connect();
+      check?.();
+      const p = await context.newPage();
+      check?.();
+      active = p;
+      await p.goto(url, { waitUntil: 'domcontentloaded', timeout: NAV_MS });
+    },
+    async switchTab(i, check) {
+      await connect();
+      const p = pages()[i];
+      if (!p) throw new Error(`no tab ${i + 1}`);
+      check?.();
+      active = p;
+      await p.bringToFront().catch(() => {});
+    },
+    async click(ref, check) { await act((p) => p.locator(`aria-ref=${ref}`).click({ timeout: ACTION_MS }), check); },
+    async fill(ref, text, check) {
+      const l = await loc(ref, check);
+      check?.();
       await l.fill(text, { timeout: ACTION_MS });
       return l.inputValue({ timeout: 1000 }).catch(() => l.evaluate((el) => el.innerText ?? el.textContent ?? '', null, { timeout: 1000 }).catch(() => null));
     },
-    async select(ref, text) {
-      const l = await loc(ref);
+    async select(ref, text, check) {
+      const l = await loc(ref, check);
+      check?.();
       try { await l.selectOption({ label: text }, { timeout: ACTION_MS }); } catch (err) {
         if (/not a <select>/i.test(err.message)) throw err;
+        check?.();
         await l.selectOption(text, { timeout: ACTION_MS });
       }
       return l.evaluate((el) => [...(el.selectedOptions ?? [])].map((o) => o.label), null, { timeout: 1000 }).catch(() => [text]);
     },
-    async press(key, ref) { await act((p) => (ref ? p.locator(`aria-ref=${ref}`).press(key, { timeout: ACTION_MS }) : p.keyboard.press(key))); },
-    async hover(ref) { await (await loc(ref)).hover({ timeout: ACTION_MS }); },
-    async scrollTo(ref) { await (await loc(ref)).scrollIntoViewIfNeeded({ timeout: ACTION_MS }); },
-    async scroll(dir) {
-      const p = await page();
+    async press(key, ref, check) { await act((p) => (ref ? p.locator(`aria-ref=${ref}`).press(key, { timeout: ACTION_MS }) : p.keyboard.press(key)), check); },
+    async hover(ref, check) {
+      const l = await loc(ref, check);
+      check?.();
+      await l.hover({ timeout: ACTION_MS });
+    },
+    async scrollTo(ref, check) {
+      const l = await loc(ref, check);
+      check?.();
+      await l.scrollIntoViewIfNeeded({ timeout: ACTION_MS });
+    },
+    async scroll(dir, check) {
+      const p = await page(check);
       const h = (await p.evaluate(() => window.innerHeight).catch(() => 800)) || 800;
+      check?.();
       await p.mouse.wheel(0, (dir === 'up' ? -1 : 1) * Math.round(h * 0.8));
     },
-    async upload(ref, paths) {
-      const p = await page();
-      const mark = await fileField(p, ref);
+    async upload(ref, paths, check) {
+      const p = await page(check);
+      const mark = await fileField(p, ref, check);
       const s = await p.context().newCDPSession(p);
       try {
         const { root } = await s.send('DOM.getDocument', { depth: 0 });
         const { nodeId } = await s.send('DOM.querySelector', { nodeId: root.nodeId, selector: `[data-dot-upload="${mark}"]` });
         if (!nodeId) throw new Error('no file field');
-        await s.send('DOM.setFileInputFiles', { nodeId, files: paths });
-        await s.send('DOM.removeAttribute', { nodeId, name: 'data-dot-upload' }).catch(() => {});
+        try {
+          check?.();
+          await s.send('DOM.setFileInputFiles', { nodeId, files: paths });
+        } finally {
+          await s.send('DOM.removeAttribute', { nodeId, name: 'data-dot-upload' }).catch(() => {});
+        }
       } finally { await s.detach().catch(() => {}); }
       choosers.delete(p);
       return paths;
     },
-    async dialog(accept) {
-      const p = await page();
+    async dialog(accept, check) {
+      const p = await page(check);
       const d = dialogs.get(p);
       if (!d) return;
+      check?.();
       dialogs.delete(p);
       await (accept ? d.accept() : d.dismiss());
     },

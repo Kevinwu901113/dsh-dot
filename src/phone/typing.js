@@ -129,14 +129,15 @@ export function createTyping({ shell, install, read = () => dumpUi(shell), sleep
     /**
      * verified describes the field readback (match, mismatch, unreadable), not the app's response.
      */
-    async type(text, { submit = false, clear = false } = {}) {
+    async type(text, { submit = false, clear = false, check } = {}) {
       const t = String(text ?? '');
       if (!t && !clear) return { typed: 0, verified: null };
       await ensure();
       const was = await focused();
       // Clearing is the input method's own (ADB Keyboard's ADB_CLEAR_TEXT): what was in the field goes, whatever script.
-      if (clear) { await shell('am broadcast -a ADB_CLEAR_TEXT'); await sleep(150); }
+      if (clear) { check?.(); await shell('am broadcast -a ADB_CLEAR_TEXT'); await sleep(150); }
       for (const part of chunks(t, chunkSize)) {
+        check?.();
         await shell(`am broadcast -a ADB_INPUT_B64 --es msg ${Buffer.from(part, 'utf8').toString('base64')}`);
         await sleep(msPerChunk);
       }
@@ -148,7 +149,7 @@ export function createTyping({ shell, install, read = () => dumpUi(shell), sleep
       const value = visible ? field.value ?? field.words : null;
       const verified = value == null ? null : clear ? value === t : inserted(was.value ?? was.words, t, value);
       const submitted = Boolean(submit && (verified || (same && was.password && field.password)));
-      if (submitted) await shell('input keyevent 66');
+      if (submitted) { check?.(); await shell('input keyevent 66'); }
       const typed = [...t].length;
       audit({ kind: 'typed', chars: typed, verified, submit: submitted });
       return { typed, verified, ...(value ? { field: value.slice(0, 200) } : {}),

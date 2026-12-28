@@ -80,6 +80,12 @@ function stateText(name, s) {
   if (s.progress && s.progress.text) return s.progress.text + (s.progress.pct != null ? ' · ' + s.progress.pct + '%' : '');
   if (s.slowBoot) return '开机较慢，还在开';
   if (name === 'qq' && s.connected) return '已登录';
+  if (name === 'dot' && s.mode === 'direct' && s.state === 'ready') {
+    if (s.thinking && (s.inFlight || s.jobs)) return '边想边做';
+    if (s.thinking) return '思考中';
+    if (s.inFlight || s.jobs) return '行动中';
+    return '直接行动 · 就绪';
+  }
   return ({ off: '已关机', ready: '就绪', on: '开着', 'needs-license': '等待安装', downloading: '下载中', booting: '开机中', starting: '准备中', error: '出错', 'shell-only': '部分就绪', stopped: '没在运行', idle: '没在运行', installing: '安装中', 'not-installed': '没装', connecting: '连接中', 'needs-account': '没填她的 QQ 号', connected: '已连接', installed: '已安装', reconnecting: '重连中', blocked: '被拦下', cooling: '被限流，后台在等' })[s.state] || s.state || '';
 }
 async function loadStatus() {
@@ -290,6 +296,11 @@ function renderStatus(st) {
   const DETAIL = {
     phone: (x) => [x.serial && '设备 ' + x.serial, x.api && 'Android API ' + x.api + (x.abi ? ' (' + x.abi + ')' : ''), x.storage && x.storage.gb && '存储 ' + x.storage.gb + ' GB'],
     computer: (x) => [x.backend && '后端 ' + x.backend, x.stage && '阶段 ' + x.stage],
+    dot: (x) => x.mode !== 'direct' ? ['原会话模式'] : [
+      '直接行动', '本次启动后判断 ' + x.decisions + ' 次',
+      '工具执行中开始判断 ' + x.overlap + ' 次', '提前读到输出 ' + x.progress + ' 次',
+      '失效的旧判断 ' + x.stale + ' 次', 'QQ 已确认发出 ' + x.confirmed + ' 条',
+    ],
     qq: (x) => [x.connected ? '已连接' : '未连接', x.qq && '她的号 ' + x.qq, x.owner && '你的号 ' + x.owner],
     compat: (x) => [x.qqBridge ? 'qq-bridge：' + x.qqBridge.root + '（模式 ' + x.qqBridge.mode + (x.qqBridge.bots && x.qqBridge.bots.length ? '，机器人 ' + x.qqBridge.bots.join('/') : '') + '）' : '没发现 qq-bridge'],
   };

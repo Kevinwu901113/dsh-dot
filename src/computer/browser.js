@@ -112,7 +112,7 @@ export function normalUrl(raw) {
 }
 
 /**
- * The three tools over a backend. → { names, run(tool, input) → { text, image?, error? }, lands(tool, input) → line }.
+ * The three tools over a backend. → { names, run(tool, input, session?, exec?) → { text, image?, error? }, lands(tool, input) → line }.
  * `sleep`/`now`: the clock (tests give their own).
  */
 export function createBrowserTools(options) {
@@ -125,9 +125,12 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
   const told = new Map(); // download id → the state she was last told
 
   // Recheck the live document even if the caller's reference just passed the gate.
-  async function read() {
+  async function read(check) {
     let r;
-    try { r = await backend.read(); } catch (err) { r = { error: String(err?.message ?? err) }; audit({ kind: 'browser-unread', error: r.error.slice(0, 200) }); }
+    try { r = await backend.read(check); } catch (err) {
+      if (err?.code === 'DOT_STALE') throw err;
+      r = { error: String(err?.message ?? err) }; audit({ kind: 'browser-unread', error: r.error.slice(0, 200) });
+    }
     return { ...r, tabs: r.tabs ?? [], downloads: r.downloads ?? [], view: r.tree ? outline(r.tree) : null };
   }
   /** After an action: the page once it has loaded what the action started (bounded by the backend). */
@@ -226,76 +229,78 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
   const pathsOf = (files) => [].concat(files ?? []).map((f) => String(f).trim()).filter(Boolean).map((f) => (f.startsWith('/') ? f : `${HOME}/${f.replace(/^~\//, '').replace(/^\.\//, '')}`));
 
   const acts = {
-    async click(a, r, before) {
+    async click(a, r, before, check) {
       const t = resolve(a.target, r);
       if (t.why) return failOn(r, t);
-      await backend.click(t.el.ref);
+      await backend.click(t.el.ref, check);
       return done(await settled(), said('clicked', { what: label(t) }), before);
     },
-    async type(a, r, before) {
+    async type(a, r, before, check) {
       const t = resolve(a.target, r);
       if (t.why) return failOn(r, t);
       // account: that app's password, typed here and never shown — into a password field only.
       if (has(a.account)) {
         if (!secret) return { error: true, text: give(r, said('secret.none'), { before: null }) };
         if (!t.el.secret) return { error: true, text: give(r, said('secret.field', { what: label(t) }), { before: null }) };
-        await backend.fill(t.el.ref, String(await secret(String(a.account))));
-        if (a.enter) await backend.press('Enter', t.el.ref);
+        const password = String(await secret(String(a.account)));
+        check();
+        await backend.fill(t.el.ref, password, check);
+        if (a.enter) { check(); await backend.press('Enter', t.el.ref, check); }
         audit({ kind: 'account-typed', app: String(a.account).slice(0, 80) });
         return done(await settled(), said('typed.secret', { what: label(t), enter: a.enter ? said('typed.enter') : '' }), before);
       }
       const text = String(a.text ?? '');
-      const value = await backend.fill(t.el.ref, text);
-      if (a.enter) await backend.press('Enter', t.el.ref);
+      const value = await backend.fill(t.el.ref, text, check);
+      if (a.enter) { check(); await backend.press('Enter', t.el.ref, check); }
       const after = await settled(), line = said(t.el.secret ? 'typed.secret' : 'typed', { what: label(t), text, enter: a.enter ? said('typed.enter') : '' });
       // Read back: what is in the field is what was meant (a field that cannot be read, or one the page took away on enter, is not held against it).
       if (typeof value === 'string' && value !== text && !t.el.secret) return { error: true, text: give(after, said('typed.not', { what: label(t), value }), { before: null }) };
       return done(after, line, before);
     },
-    async select(a, r, before) {
+    async select(a, r, before, check) {
       const t = resolve(a.target, r);
       if (t.why) return failOn(r, t);
       if (!has(a.text)) return fail(r, 'select.what');
-      const chosen = await backend.select(t.el.ref, String(a.text));
+      const chosen = await backend.select(t.el.ref, String(a.text), check);
       return done(await settled(), said('selected', { what: label(t), text: [].concat(chosen ?? a.text).join('、') }), before);
     },
-    async press(a, r, before) {
+    async press(a, r, before, check) {
       const key = String(a.text ?? '').trim();
       if (!key) return fail(r, 'press.what');
       if (r.dialog) {
         if (!/^(enter|escape|esc)$/i.test(key)) return fail(r, 'dialog.keys');
         const accept = /^enter$/i.test(key);
-        await backend.dialog(accept);
+        await backend.dialog(accept, check);
         return done(await settled(), said(accept ? 'dialog.accepted' : 'dialog.dismissed'), before);
       }
       let t = null;
       if (has(a.target)) { t = resolve(a.target, r); if (t.why) return failOn(r, t); }
-      await backend.press(key, t?.el.ref);
+      await backend.press(key, t?.el.ref, check);
       return done(await settled(), said(t ? 'pressed.on' : 'pressed', { key, what: t ? label(t) : '' }), before);
     },
-    async hover(a, r, before) {
+    async hover(a, r, before, check) {
       const t = resolve(a.target, r);
       if (t.why) return failOn(r, t);
-      await backend.hover(t.el.ref);
+      await backend.hover(t.el.ref, check);
       return done(await settled(), said('hovered', { what: label(t) }), before);
     },
-    async scroll(a, r, before) {
+    async scroll(a, r, before, check) {
       if (has(a.target)) {
         const t = resolve(a.target, r);
         if (t.why) return failOn(r, t);
-        await backend.scrollTo(t.el.ref);
+        await backend.scrollTo(t.el.ref, check);
         return done(await settled(), said('scrolled.to', { what: label(t) }), before);
       }
       const dir = /^up$|上/i.test(String(a.text ?? '')) ? 'up' : 'down';
-      await backend.scroll(dir);
+      await backend.scroll(dir, check);
       return done(await settled(), said(`scrolled.${dir}`), before);
     },
-    async upload(a, r, before) {
+    async upload(a, r, before, check) {
       const files = pathsOf(a.files);
       if (!files.length) return fail(r, 'upload.what');
       let t = null;
       if (has(a.target)) { t = resolve(a.target, r); if (t.why) return failOn(r, t); } else if (!r.chooser) return fail(r, 'no.target');
-      const sent = await backend.upload(t?.el.ref ?? null, files);
+      const sent = await backend.upload(t?.el.ref ?? null, files, check);
       return done(await settled(), said('uploaded', { files: [].concat(sent ?? files).join('、'), what: t ? label(t) : said('chooser.it') }), before);
     },
     async wait(a, r, before) {
@@ -312,23 +317,26 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
   };
 
   const tools = {
-    async browser_open(a) {
+    async browser_open(a, check) {
       const before = shown;
       if (has(a.tab)) {
-        const r = await read();
+        const r = await read(check);
         const i = Number(a.tab);
         if (!Number.isInteger(i) || i < 1 || i > r.tabs.length) return fail(r, 'tab.none', { n: String(a.tab), count: r.tabs.length });
-        await backend.switchTab(i - 1);
+        check();
+        await backend.switchTab(i - 1, check);
         return done(await settled(), said('tab.switched', { n: i }), before);
       }
       const raw = String(a.url ?? '').trim();
       if (['back', 'forward', 'reload'].includes(raw)) {
-        await backend[raw]();
+        check();
+        await backend[raw](check);
         return done(await settled(), said(`went.${raw}`), before);
       }
       const url = normalUrl(raw);
       if (!url) return fail(await read(), raw ? 'open.bad' : 'open.what', { url: raw });
-      if (a.new_tab) await backend.newTab(url); else await backend.open(url);
+      check();
+      if (a.new_tab) await backend.newTab(url, check); else await backend.open(url, check);
       return done(await settled(), said(a.new_tab ? 'opened.tab' : 'opened', { url }), before);
     },
     async browser_look(a) {
@@ -344,13 +352,14 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
       const out = { text: give(r, '', { body: 'page' }) };
       return a.image ? withPicture(out, { backend, name: 'browser-page', said }) : out;
     },
-    async browser_act(a) {
+    async browser_act(a, check) {
       const what = String(a.do ?? '');
-      const r = await read();
+      const r = await read(check);
       if (!acts[what]) return fail(r, 'bad.do');
       // A dialog holds the page: nothing else can be done until it is answered (or waited out).
       if (r.dialog && what !== 'press' && what !== 'wait') return fail(r, 'dialog.first');
-      return acts[what](a, r, shown);
+      if (what !== 'wait') check();
+      return acts[what](a, r, shown, check);
     },
   };
 
@@ -403,15 +412,21 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
 
   return {
     names: Object.keys(tools),
-    async run(tool, input = {}) {
+    async run(tool, input = {}, exec) {
       const why = backend.ready?.() || '';
       if (why) return { error: true, text: why };
       const a = input && typeof input === 'object' ? input : {};
+      const check = () => {
+        if (exec?.dotCurrent?.() !== false && !exec?.signal?.aborted) return;
+        throw Object.assign(new Error('判断已失效，暂停旧操作'), { code: 'DOT_STALE' });
+      };
       try {
-        const out = await tools[tool](a);
+        check();
+        const out = await tools[tool](a, check);
         return tool !== 'browser_look' && a.image === true && !out.error
           ? withPicture(out, { backend, name: 'browser-page', said, optional: true }) : out;
       } catch (err) {
+        if (err?.code === 'DOT_STALE') return { error: true, text: err.message };
         audit({ kind: 'browser-tool-error', tool, error: String(err?.message ?? err).slice(0, 300) });
         return { error: true, text: give(await read(), explain(err), { before: null }) };
       }

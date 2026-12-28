@@ -107,11 +107,12 @@ export function createResident({ pkgs, shell, agent, notice, audit = () => {}, l
     /** The phone is being used (a tool, a tap in the live view): nothing is moved back for a minute. */
     used() { lastUsed = now(); },
     /** One of these apps to the main display, in front (opening it). → true if it was running on its display. */
-    async front(pkg) {
+    async front(pkg, check) {
       lastUsed = now();
       if (!pkgs().includes(pkg) || display === null) return false;
       const t = tasksOf(await shell('dumpsys activity activities')).find((x) => x.pkg === pkg);
       if (!t || t.display === 0) return false;
+      check?.();
       await shell(`am display move-stack ${t.task} 0`);
       audit({ kind: 'resident-front', pkg });
       return true;

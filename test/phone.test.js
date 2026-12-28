@@ -146,7 +146,11 @@ function harness({ installed = true, license = true, bootAfter = 1, running = fa
     if (cmd.startsWith('screenshot')) return state.picture ?? 'jpeg';
     return '{"ok":true}';
   };
-  const createAgent = () => ({ get up() { return !state.agentDown; }, call: async (c) => Buffer.from(answer(c)), json: async (c) => JSON.parse(answer(c)), text: async (c) => answer(c), listen: async (cmd, send) => { if (!cmd.startsWith('watch ')) throw new Error('no stream in tests'); state.frame = send; return () => {}; }, close: async () => {}, dispose: async () => {} });
+  const json = async (cmd) => {
+    if (state.beforeRead) await state.beforeRead(cmd);
+    return JSON.parse(answer(cmd));
+  };
+  const createAgent = () => ({ get up() { return !state.agentDown; }, call: async (c) => Buffer.from(answer(c)), json, text: async (c) => answer(c), listen: async (cmd, send) => { if (!cmd.startsWith('watch ')) throw new Error('no stream in tests'); state.frame = send; return () => {}; }, close: async () => {}, dispose: async () => {} });
   apply(ctx, { home, abi: 'arm64-v8a', acceptLicense: license, bootTimeoutMs: 2000, restartDelayMs: 10, aliveEveryMs: 20, mcp: true, ...config }, { spawn, run, createAgent, fetch: async () => { throw new Error('no network in tests'); }, mcpClient: { name: 'fake-mcp' } });
   const gate = async (name, input, session) => { const exec = { name, input, agent: session ? { session: { id: session } } : undefined }; const run = (i) => (i < gates.length ? gates[i](exec, () => run(i + 1)) : { kind: 'allow', via: 'next' }); return run(0); };
   const turnEnd = (id) => events.forEach((fn) => fn({ id }, { type: 'turn/end' }));
@@ -765,6 +769,45 @@ test('phone power: switched off in dsh-dot.json → not booted at start; /phone 
   h.stop();
 });
 
+
+test('phone: a correction during the final screen read cancels the tap before agent or adb dispatch', async t => {
+  const h = harness();
+  t.after(() => h.stop());
+  assert.ok(await until(() => h.ctx.dshPhone.isReady));
+  const tap = h.tools.find(tool => tool.name === 'phone_tap');
+  const pending = Promise.withResolvers(), resume = Promise.withResolvers();
+  h.state.beforeRead = async cmd => {
+    if (cmd.startsWith('dump ')) {
+      pending.resolve();
+      await resume.promise;
+    }
+  };
+  let current = true;
+  const action = tap.execute({ target: [120, 300] }, { dotCurrent: () => current });
+  await pending.promise;
+  current = false;
+  resume.resolve();
+  const result = await action;
+  assert.equal(result.error, true);
+  assert.match(result.text, /判断已失效/);
+  assert.ok(!h.agentCalls.some(c => c.startsWith('tap ')));
+  assert.ok(!h.execs.some(a => String(a.at(-1)).startsWith('input tap')));
+});
+
+test('phone: a correction after typing stops a second action without submitting the text', async t => {
+  const h = harness();
+  t.after(() => h.stop());
+  assert.ok(await until(() => h.ctx.dshPhone.isReady));
+  const type = h.tools.find(tool => tool.name === 'phone_type');
+  h.state.readBack = 'abc';
+  const result = await type.execute({ text: 'abc', enter: true }, {
+    dotCurrent: () => !h.agentCalls.some(c => c.startsWith('text ')),
+  });
+  assert.equal(result.error, true);
+  assert.equal(h.agentCalls.filter(c => c.startsWith('text ')).length, 1);
+  assert.ok(!h.agentCalls.some(c => c.startsWith('key ')));
+  assert.ok(!h.execs.some(a => String(a.at(-1)).includes('input keyevent 66')));
+});
 
 test('patch 111 P1: a lost tap acknowledgement through the registered tool does not trigger an adb tap', async () => {
   const h = harness();

@@ -39,7 +39,7 @@ export function deviceTools(makeView) {
   }
   return {
     names: local.names,
-    run: (name, input, session) => view(session).run(name, input),
+    run: (name, input, session, exec) => view(session).run(name, input, exec),
     lands: (name, input, session) => view(session).lands(name, input),
   };
 }

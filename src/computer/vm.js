@@ -409,7 +409,7 @@ export function apply(ctx, config = {}, deps = {}) {
         ...def,
         output: { schema: { type: 'object', properties: { text: { type: 'string' } }, additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: String(v?.text ?? '') }, ...(v?.image ? [{ type: 'image', attachment: v.image }] : [])] },
         async execute(args, exec) {
-          const r = await tools.run(def.name, args, exec?.agent?.session);
+          const r = await tools.run(def.name, args, exec?.agent?.session, exec);
           const p = r.image ? await picture(r.image, { store: ctx.get?.('attachments'), said, warn: (m) => logger.warn(`browser picture: ${m}`) }) : null;
           computer.audit({ kind: 'browser-tool', tool: def.name, error: Boolean(r.error), lines: String(r.text ?? '').split('\n').length, ...(p ? { image: Boolean(p.image) } : {}) });
           return { text: p ? `${r.text}\n${p.line}` : r.text, ...(r.error ? { error: true } : {}), ...(p?.image ? { image: p.image } : {}) };

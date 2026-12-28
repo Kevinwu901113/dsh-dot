@@ -1,5 +1,6 @@
-// dsh-dot/trunk: the dot component (docs/TRUNK.md, docs/INTERFACES.md), after Claude Code: she is one dsh conversation,
-// and this file is what is around it, written out:
+// Dot shares one set of QQ, memory, calendar and device boundaries. The direct
+// path leaves this module for direct.js before installing any legacy agent hooks.
+// The following description covers the original DSH conversation mode.
 //   in       — deliver(event): the one way anything goes into her conversation, as one message in the envelope (text.js):
 //              a turn of its own when she is idle, her next step when she is in one (the host's steering). QQ's batches
 //              (channel.js) and the chance (clock.js) come in this way; what the host puts into her conversation itself
@@ -36,6 +37,7 @@ import { envelope, MESSAGE_SOURCE, withImages, withRecall } from './text.js';
 import { createProbe, textOf } from './probe.js';
 import { createChannel, placeKey, quietTool, sendTool, typedEvent } from './channel.js';
 import { createBench } from './bench.js';
+import { createDirect } from './direct.js';
 import { hostModel } from './model.js';
 import { PHONE_TOOLS } from '../tool-prefixes.js';
 import { createSpend, handNote, handsUsage, isModelResponse, phoneChoice, settledEvent, tokensOf, HAND_TOOL, NOT_HERS, STOP_TOOL } from './hands.js';
@@ -120,6 +122,7 @@ export const defaults = {
   // What all her hands may use in a local day, in tokens (hands.js). 0: not held.
   handDayTokens: 30_000_000,
   handTaskTokens: 5_000_000,
+  direct: false,       // opt in per installation, keep the old surface intact for rollback
   duplex: true,        // hear new QQ messages up to the last moment a send can still be stopped
   // Her memory (memory-box/): { limit } — her memory file's limit in characters (default 3600); { box } — another memory box's module.
   memory: null,
@@ -164,7 +167,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const herDir = join(home, 'her');
   mkdirSync(herDir, { recursive: true });
   configurePrompts({ home, logger });
-  const audit = (event, data = {}) => (ctx.get('dshComputer')?.audit ?? ctx.get('dshPhone')?.audit)?.({ kind: 'dot', event, ...data });
+  const audit = deps.audit ?? ((event, data = {}) => (ctx.get('dshComputer')?.audit ?? ctx.get('dshPhone')?.audit)?.({ kind: 'dot', event, ...data }));
   const now = deps.now ?? Date.now;
   const store = createJsonStore(join(dshHome(), 'dsh-dot-trunk.json'), {
     onBroken: (g) => { logger.warn(`dsh-dot-trunk.json could not be read (${g.error})`); audit('trunk-state-broken', { state: g.state }); },
@@ -172,7 +175,9 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   });
   let sessionId = store.get('session') || '';
   // Where a send without `to` goes: the replyTo of the last thing that went into her conversation.
-  const duplex = cfg.duplex !== false;
+  const direct = cfg.direct === true;
+  const duplex = direct || cfg.duplex !== false;
+  let current = null, bench, runtime;
   let replyTo = store.get('replyTo') || '', turnScope;
   const ours = (m) => m?.source?.kind === MESSAGE_SOURCE.kind && m?.source?.form === MESSAGE_SOURCE.form;
   const probe = createProbe({ file: join(dshHome(), PROBE_FILE), ours, build: buildText(), logger });
@@ -244,7 +249,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     else store.set('set', set);
   }
   const spend = createSpend({ limit: cfg.handDayTokens, store, now, audit });
-  const isHand = (h) => Boolean(sessionId && h?.origin === 'subagent' && h.parentSession === sessionId);
+  const isHand = (h) => !direct && Boolean(sessionId && h?.origin === 'subagent' && h.parentSession === sessionId);
   const valve = createValve({ audit, note: probe.note });
 
   // ── her conversation ──
@@ -310,6 +315,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
    * envelope — a turn of its own when she is idle, her next step when she is in one.
    */
   async function deliver(event, ticket, idle, before) {
+    if (runtime) return runtime.deliver(event, ticket, idle, before);
     const controller = ctx.get('sessionController');
     if (!controller) throw new Error('no sessionController');
     let agent = sessionId ? await live(sessionId) : null;
@@ -339,7 +345,10 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   }
 
   // ── QQ, and the chance ──
-  const channel = createChannel({ qq, deliver, duplex, scope: () => turnScope, replyTo: () => replyTo, store: () => ctx.get('attachments'), quietMs: deps.quietMs ?? QUIET_MS, maxMs: deps.maxMs ?? MAX_MS, ...(deps.sleep ? { sleep: deps.sleep } : {}), audit, logger });
+  const channel = createChannel({ qq, deliver, duplex,
+    scope: () => runtime?.scope() ?? turnScope, replyTo: () => runtime?.scope()?.to ?? replyTo,
+    ...(direct && { onArrival: () => runtime?.arriving(), onDropped: () => runtime?.dropped(), onBubble: e => runtime?.bubble(e) }),
+    store: () => ctx.get('attachments'), quietMs: deps.quietMs ?? QUIET_MS, maxMs: deps.maxMs ?? MAX_MS, ...(deps.sleep ? { sleep: deps.sleep } : {}), audit, logger });
   // What QQ itself brought in the last two minutes: the QQ app on her phone, signed in to the same account, shows a
   // notification for each of these too, and that one is not told to her a second time (flushNotices).
   const QQ_APP = 'com.tencent.mobileqq', viaQq = [];
@@ -372,13 +381,14 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     return deliver({ ...e, text }, undefined, idle, before);
   };
   const busyHands = () => [...hands].filter((id) => ctx.get('agents')?.get?.(id)?.status === 'running').length;
-  const chance = createChance({ settings: cfg.chance, store, now, qq, busy: busyHands, inTurn: () => current?.agent?.status === 'running' || channel.hasUnread(), over: spend.over, deliver: withDisks, audit });
+  const chance = createChance({ settings: cfg.chance, store, now, qq, busy: busyHands, inTurn: () => runtime?.busy || current?.agent?.status === 'running' || channel.hasUnread(), over: spend.over, deliver: withDisks, audit });
   // The tidy-up (clock.js): her folder versioned, one message of it, and after her turn the host's own compaction,
   // asked for now instead of at its threshold — when that turn was the tidy-up alone and there is enough to fold.
   const born = now();
   let context = 0; // what went into her last model call, in tokens
   const versioned = async (label) => { const v = await version(herDir, label, deps.git); if (!v.ok) audit('trunk-version-skipped', { label, why: v.why }); return v; };
   async function fold() {
+    if (direct) return false; // each direct read already uses a bounded evidence window
     const agent = sessionId ? await live(sessionId) : null;
     const service = agent && (ctx.get('agentPresets')?.serviceFor?.(agent, 'compaction') ?? ctx.get('compaction'));
     if (typeof service?.compactNow !== 'function') throw new Error('the host offers no compactNow for her conversation');
@@ -387,7 +397,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     return r != null;
   }
   const night = createNight({
-    settings: cfg.night, store, now, since: born, has: () => Boolean(sessionId), busy: busyHands, inTurn: () => current?.agent?.status === 'running',
+    settings: cfg.night, store, now, since: born, has: () => direct ? runtime?.hasHistory : Boolean(sessionId), busy: busyHands, inTurn: () => runtime?.busy || current?.agent?.status === 'running',
     context: () => context, moment: (name) => (name === 'beforeCompact' ? Promise.resolve().then(() => memory.moment?.(name)) : box('moment', name)), deliver: withDisks, fold, version: versioned, audit,
   });
   const clockError = err => logger.warn(`trunk: clock: ${err.message}`);
@@ -400,7 +410,8 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const ask = askTool({ settings: cfg.ask, store, audit });
   const said = (r, id) => {
     const place = placeKey(r.to, qq()?.owner);
-    const chat = !r.pictures?.length && privateChat(turnScope?.self, place, id);
+    runtime?.confirmed(id);
+    const chat = !r.pictures?.length && privateChat((runtime?.scope() ?? turnScope)?.self, place, id);
     observed({ at: now(), kind: 'said', place, ...(chat ? { chat } : {}), text: [...r.said, ...(r.pictures ?? []).map((p) => `[图 ${p}]`)].join('\n') });
   };
   // Only a wholly paused batch can yield the step. An independent tool's result may still need her.
@@ -410,16 +421,16 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     return turnScope.unpaused === 0;
   }
   // A paused sibling still belongs to the same batch. Never infer "alone" from the remaining count.
-  const alone = (exec, name) => Boolean(exec?.callId && exec.callId === turnScope?.single?.id && turnScope.single.name === name);
-  const send = sendTool(channel, said, pausedCall, duplex ? alone : undefined, duplex ? chance.uncertain : undefined);
+  const alone = (exec, name) => runtime ? runtime.alone(exec, name) : Boolean(exec?.callId && exec.callId === turnScope?.single?.id && turnScope.single.name === name);
+  const send = sendTool(channel, said, pausedCall, duplex && !direct ? alone : undefined, duplex ? chance.uncertain : undefined);
   const memoryTools = box('tools')?.tools ?? [];
   const extra = [...memoryTools, ...(duplex ? [quietTool(alone)] : [])];
   const tools = [send, ...(ask ? [ask] : []), ...extra];
-  const allowed = new Set([send.name, HAND_TOOL, STOP_TOOL, ...SCHEDULE_TOOLS, ...(ask ? [ask.name] : []), ...FILE_TOOLS, ...extra.map((t) => t.name)]);
+  const allowed = new Set([send.name, ...(direct ? [] : [HAND_TOOL, STOP_TOOL]), ...SCHEDULE_TOOLS, ...(ask ? [ask.name] : []), ...FILE_TOOLS, ...extra.map((t) => t.name)]);
   // What her calls land on, for the valve (src/lands.js): a send, where it goes (where a send without `to` goes, as
   // channel.js resolves it); the rest of hers land nowhere a line could say — handing over, stopping a hand, her
   // reminders, asking, her memory, the files in her folder. So the valve's unlanded audit means a tool nobody vouched for.
-  const sendLands = async (a) => { const to = String(a.to ?? '').trim() || replyTo; return to ? prompt('dot.trunk.send.lands', { to: placeKey(to, qq()?.owner) || to }) : null; };
+  const sendLands = async (a) => { const to = String(a.to ?? '').trim() || (runtime?.scope()?.to ?? replyTo); return to ? prompt('dot.trunk.send.lands', { to: placeKey(to, qq()?.owner) || to }) : null; };
   ctx.effect(() => {
     const offs = [registerLands(send.name, sendLands), ...[...allowed].filter((n) => n !== send.name).map((n) => registerLands(n, async () => null))];
     return () => { for (const f of offs) f(); };
@@ -433,23 +444,41 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   };
   // Her system prompt. A block of ours past its limit is not cut: it is audited once (the built-in ones are held to theirs by a test).
   const over = new Set();
-  const blocksNow = () => herBlocks({ home, ask, memory: box('blocks', 'her') ?? [] }); // her memory: its blocks
+  const blocksNow = () => {
+    const blocks = herBlocks({ home, ask, memory: box('blocks', 'her') ?? [] });
+    return direct ? blocks.map(b => b.name === 'hands' ? { ...handNote(), name: 'devices' } : b) : blocks;
+  };
   const systemNow = () => {
     const blocks = blocksNow();
     for (const b of blocks) if (b.owner === 'us' && b.limit && chars(b.text) > b.limit && !over.has(b.name)) { over.add(b.name); audit('trunk-block-over', { block: b.name, chars: chars(b.text), limit: b.limit }); }
     return systemFrom(blocks);
   };
 
-  // ── her agent: everything above put on it, and only on it ──
+  function onRest() {
+    probe.write(); spend.keep();
+    const mine = night.closing();
+    if (!mine) return;
+    const t = setTimeout(() => night.ended(mine).catch(clockError), deps.settleMs ?? 1000);
+    t.unref?.();
+  }
+  if (direct) {
+    runtime = createDirect(ctx, {
+      cfg, home, herDir, store, channel, qq, memory, memoryCheck, tools, valve, observed, recall, box,
+      sameChat, privateChat, reply, rememberReminder, spend, systemNow, audit, logger, now, probe, onRest,
+      onContext: u => { context = Number(u.inputTokens ?? 0) + Number(u.cacheReadTokens ?? 0) + Number(u.cacheWriteTokens ?? 0); },
+    });
+    return mount();
+  }
+
+  // ── legacy only. No agent setup, delegation or model hooks on the direct path ──
   const ready = new WeakSet();
-  let current = null; // { agent, hide, degrade }
   function setup(agent, how = 'resume') {
     if (!agent?.ctx || ready.has(agent)) return;
     ready.add(agent);
     const a = agent.ctx;
     box('moment', 'opened', { how }); // her memory: her conversation is opened
     probe.note('preset.sessionHeader', agent.session?.header?.agentPreset ?? null);
-    probe.note('hands.subagents', typeof ctx.get('subagents')?.startActivation === 'function');
+    probe.note('hands.subagents', !direct && typeof ctx.get('subagents')?.startActivation === 'function');
     probe.note('agentCtx', { tools: typeof a.tools?.register === 'function', systemPrompt: typeof a.systemPrompt?.section === 'function', on: typeof a.on === 'function', why: '' });
     const flags = {};
     const degrade = (what, why) => {
@@ -542,7 +571,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     return undefined;
   };
   const watched = new Map();
-  const bench = createBench({ subagents: subagentsOf, parent: () => (sessionId ? live(sessionId) : null), prepare: (spec) => { benched = spec; }, watch: (id, fn) => { if (fn) watched.set(id, fn); else watched.delete(id); }, shell: (line) => ctx.get('dshPhone')?.shell?.(line), now, audit });
+  bench = createBench({ subagents: subagentsOf, parent: () => (sessionId ? live(sessionId) : null), prepare: (spec) => { benched = spec; }, watch: (id, fn) => { if (fn) watched.set(id, fn); else watched.delete(id); }, shell: (line) => ctx.get('dshPhone')?.shell?.(line), now, audit });
   ctx.on('agent/created', async ({ agent } = {}) => {
     const h = agent?.session?.header;
     if (isHand(h)) {
@@ -803,10 +832,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
     if (event?.type === 'compaction/end' && event.data?.error === undefined) box('moment', 'opened', { how: 'compact' });
     if (event?.type === 'turn/end') {
       if (duplex) channel.settled(current?.agent?.inbox);
-      probe.write(); spend.keep();
-      const mine = night.closing();
-      const t = setTimeout(() => night.ended(mine).catch((err) => logger.warn(`trunk: tidy-up: ${err.message}`)), deps.settleMs ?? 1000);
-      t.unref?.();
+      onRest();
     }
   }, { global: true });
   // Her requests as they go to the model: what the probe reports, and the one check that tells whether the complete
@@ -824,62 +850,75 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
 
   { const a = sessionId ? ctx.get('agents')?.get?.(sessionId) : null; if (a) setup(a); }
 
-  ctx.provide?.('dshDotTrunk', {
-    home, session: () => sessionId,
-    // The memory box in use, by the name dot.memory.box gives it (the reset page covers its data).
-    memoryBox: deps.createMemory ? String(cfg.memory?.box || 'main') : 'simple',
-    memoryData: dataDir({ data: cfg.memory?.data, dir: herDir }), // main's data folder (what its reset moves)
-    hers: (id, cwd) => Boolean(id) && (id === sessionId || (making > 0 && cwd === herDir)),
-    // compat (per-session tools): a subagent of her conversation is a hand of hers.
-    isHand: (id, cwd, header) => hands.has(id) || isHand(header),
-  });
+  return mount();
 
-  // ── /dot ──
-  const status = () => {
-    const blocks = blocksNow(), sys = systemFrom(blocks), snap = probe.snapshot(), q = qq();
-    let memoryLine = '';
-    try { memoryLine = memory.status?.() ?? ''; } catch { /* a line less */ }
-    return [
-      `dot · ${buildText()}`,
-      `会话：${sessionId || '还没有（第一条 QQ 消息来时开）'}`,
-      `预设：${snap.preset.sessionHeader ?? snap.preset.answered ?? '还不知道'}（要的是 ${TRUNK_PRESET}${snap.preset.accepted === false ? `，被拒：${snap.preset.why}` : ''}）`,
-      `工具：${snap.request.tools ? `${snap.request.tools.join(', ')}（她最近一次请求里列的）` : `${[...allowed].join(', ')}（插件给的；她的请求里实际列了什么，等一次请求后再看）`}`,
-      `系统提示：${sys.length} 字（${blocks.map((b) => `${b.name} ${b.used ?? chars(b.text)}${b.limit ? `/${b.limit}` : ''}`).join('，')}）`,
-      `QQ：${q?.connected ? `连着，主人 ${q.owner || '没设'}` : '没连上'} · 来处：${replyTo || '还没有'} · 等着送进去的：${JSON.stringify(channel.pending())}`,
-      chance.status(),
-      night.status(),
-      spend.status(),
-      memoryLine,
-      `降级：${snap.degraded.length ? snap.degraded.map((d) => `${d.what}（${d.why}）`).join('；') : '没有'}`,
-      `探针：/dot trunk probe（${join(dshHome(), PROBE_FILE)}）`,
-    ].filter(Boolean).join('\n');
-  };
-  ctx.inject(['commands'], (c) => c.effect(() => c.commands.register({
-    name: 'dot',
-    description: 'dot: status; "trunk probe" writes and shows what the host really did with her conversation',
-    input: { hint: '[status | doctor | memory [...] | trunk probe | trunk chance | trunk night]' },
-    handler: async ({ rawInput }) => {
-      const arg = String(rawInput ?? '').trim();
-      if (arg === 'trunk probe') { const s = probe.write(); return { kind: 'success', text: `${join(dshHome(), PROBE_FILE)}\n${JSON.stringify(s, null, 2).slice(0, 8000)}` }; }
-      if (!arg || arg === 'status') return { kind: 'success', text: [status(), await diskText()].filter(Boolean).join('\n') };
-      if (arg === 'doctor') {
-        const items = await doctorFor({ ...devices(), compat: ctx.get('dshDotCompat'), home: dshHome() });
-        items.push(compactionCheck(current?.agent, ctx.get('agentPresets')));
-        return { kind: 'success', text: doctorReport(items) };
-      }
-      if (arg === 'memory' || arg.startsWith('memory ')) {
-        if (typeof memory.command !== 'function') return { kind: 'success', text: '这个记忆盒子没有命令' };
-        try { return { kind: 'success', text: String(await memory.command(arg.slice(6).trim()) ?? '').slice(0, 8000) || '（盒子没有回话）' }; } catch (err) { return { kind: 'success', text: `记忆盒子的命令出错：${err?.message ?? err}` }; }
-      }
-      if (arg === 'trunk chance') return { kind: 'success', text: `主动机会：${await chance.chance(true)}` };
-      if (arg.startsWith('trunk bench ')) return { kind: 'success', text: `bench：${bench.start(arg.slice('trunk bench '.length).trim())}` };
-      if (arg === 'trunk night') return { kind: 'success', text: `收拾：${await night.start(true)}` };
-      return { kind: 'success', text: `/dot 认得 status、memory、trunk probe，别的命令见 /dot status（"${arg}" 不认得）` };
-    },
-  }), 'dsh-dot/trunk: /dot command'));
+  function mount() {
+    ctx.provide?.('dshDotTrunk', {
+      home, session: () => direct ? '' : sessionId,
+      ...(runtime && { directStatus: runtime.snapshot }),
+      // The memory box in use, by the name dot.memory.box gives it (the reset page covers its data).
+      memoryBox: deps.createMemory ? String(cfg.memory?.box || 'main') : 'simple',
+      memoryData: dataDir({ data: cfg.memory?.data, dir: herDir }), // main's data folder (what its reset moves)
+      hers: (id, cwd) => Boolean(id) && (runtime ? id === runtime.id : (id === sessionId || (making > 0 && cwd === herDir))),
+      // compat (per-session tools): a subagent of her conversation is a hand of hers.
+      isHand: (id, cwd, header) => !direct && (hands.has(id) || isHand(header)),
+    });
 
-  probe.note('hands.subagents', typeof ctx.get('subagents')?.startActivation === 'function');
-  probe.write();
-  logger.info(`dot ready — ${buildText()} — her folder ${herDir}${sessionId ? `, conversation ${sessionId}` : ''}`);
-  return { probe, status, systemNow, refusal, hands, deliver, chance: chance.chance, night, session: () => sessionId, replyTo: () => replyTo };
+    // ── /dot ──
+    const status = () => {
+      const blocks = blocksNow(), sys = systemFrom(blocks), snap = probe.snapshot(), q = qq();
+      const live = runtime?.snapshot();
+      let memoryLine = '';
+      try { memoryLine = memory.status?.() ?? ''; } catch { /* a line less */ }
+      return [
+        `dot · ${buildText()}`,
+        ...(live ? [
+          `直接行动 · ${live.ready ? '已就绪' : '未就绪'} · ${live.thinking} 次生成中 · ${live.inFlight} 批操作中`,
+          `本次启动后判断 ${live.decisions} 次，和工具重叠 ${live.overlap} 次，旧判断失效 ${live.stale} 次，已确认发出 ${live.confirmed} 条`,
+          `工具：${live.tools.join(', ')}`, live.error,
+        ] : [
+        `会话：${sessionId || '还没有（第一条 QQ 消息来时开）'}`,
+        `预设：${snap.preset.sessionHeader ?? snap.preset.answered ?? '还不知道'}（要的是 ${TRUNK_PRESET}${snap.preset.accepted === false ? `，被拒：${snap.preset.why}` : ''}）`,
+        `工具：${snap.request.tools ? `${snap.request.tools.join(', ')}（她最近一次请求里列的）` : `${[...allowed].join(', ')}（插件给的；她的请求里实际列了什么，等一次请求后再看）`}`,
+        ]),
+        `系统提示：${sys.length} 字（${blocks.map((b) => `${b.name} ${b.used ?? chars(b.text)}${b.limit ? `/${b.limit}` : ''}`).join('，')}）`,
+        `QQ：${q?.connected ? `连着，主人 ${q.owner || '没设'}` : '没连上'} · 来处：${replyTo || '还没有'} · 等着送进去的：${JSON.stringify(channel.pending())}`,
+        chance.status(),
+        night.status(),
+        direct ? spend.directStatus() : spend.status(),
+        memoryLine,
+        `降级：${snap.degraded.length ? snap.degraded.map((d) => `${d.what}（${d.why}）`).join('；') : '没有'}`,
+        `探针：/dot trunk probe（${join(dshHome(), PROBE_FILE)}）`,
+      ].filter(Boolean).join('\n');
+    };
+    ctx.inject(['commands'], (c) => c.effect(() => c.commands.register({
+      name: 'dot',
+      description: 'dot: status; "trunk probe" writes and shows what the host really did with her conversation',
+      input: { hint: '[status | doctor | memory [...] | trunk probe | trunk chance | trunk night]' },
+      handler: async ({ rawInput }) => {
+        const arg = String(rawInput ?? '').trim();
+        if (arg === 'trunk probe') { const s = probe.write(); return { kind: 'success', text: `${join(dshHome(), PROBE_FILE)}\n${JSON.stringify(s, null, 2).slice(0, 8000)}` }; }
+        if (!arg || arg === 'status') return { kind: 'success', text: [status(), await diskText()].filter(Boolean).join('\n') };
+        if (arg === 'doctor') {
+          const items = await doctorFor({ ...devices(), compat: ctx.get('dshDotCompat'), home: dshHome() });
+          if (!direct) items.push(compactionCheck(current?.agent, ctx.get('agentPresets')));
+          return { kind: 'success', text: doctorReport(items) };
+        }
+        if (arg === 'memory' || arg.startsWith('memory ')) {
+          if (typeof memory.command !== 'function') return { kind: 'success', text: '这个记忆盒子没有命令' };
+          try { return { kind: 'success', text: String(await memory.command(arg.slice(6).trim()) ?? '').slice(0, 8000) || '（盒子没有回话）' }; } catch (err) { return { kind: 'success', text: `记忆盒子的命令出错：${err?.message ?? err}` }; }
+        }
+        if (arg === 'trunk chance') return { kind: 'success', text: `主动机会：${await chance.chance(true)}` };
+        if (arg.startsWith('trunk bench ') && direct) return { kind: 'success', text: '直接模式没有可委派的旧手。' };
+        if (arg.startsWith('trunk bench ')) return { kind: 'success', text: `bench：${bench.start(arg.slice('trunk bench '.length).trim())}` };
+        if (arg === 'trunk night') return { kind: 'success', text: `收拾：${await night.start(true)}` };
+        return { kind: 'success', text: `/dot 认得 status、memory、trunk probe，别的命令见 /dot status（"${arg}" 不认得）` };
+      },
+    }), 'dsh-dot/trunk: /dot command'));
+
+    probe.note('hands.subagents', !direct && typeof ctx.get('subagents')?.startActivation === 'function');
+    probe.write();
+    logger.info(`dot ready — ${buildText()} — her folder ${herDir}${direct ? ', direct' : sessionId ? `, conversation ${sessionId}` : ''}`);
+    return { probe, status, systemNow, refusal, hands, deliver, chance: chance.chance, night, session: () => direct ? '' : sessionId, replyTo: () => replyTo, ...(runtime && { direct: runtime }) };
+  }
 }

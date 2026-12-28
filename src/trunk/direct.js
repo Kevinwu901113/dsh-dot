@@ -1,0 +1,456 @@
+// Direct Dot. Only the evidence survives a decision. The handles below are for
+// a live stream, an input being decoded or an actual tool invocation. There is
+// no agenda, saved continuation, extra heartbeat, Agent or delegated model.
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
+import { build } from '../build.js';
+import { writeJson } from '../fsstore.js';
+import { dshHome } from '../settings.js';
+import { isComputerTool, isPhoneTool } from '../tool-prefixes.js';
+import { placeKey } from './channel.js';
+import { phoneChoice, tokensOf } from './hands.js';
+import { textOf } from './probe.js';
+import { envelope, MESSAGE_SOURCE, withImages, withRecall } from './text.js';
+
+const inactive = '判断所依据的现场已经改变，动作没有发出';
+// Coalesce adjacent pipe writes and process exit, not the user's interruption.
+// A setImmediate alone usually runs ahead of the close event even for printf.
+const PIPE_SETTLE_MS = 32;
+const atLimit = (n, max) => max > 0 && n >= max;
+const textBlock = text => ({ type: 'text', text });
+
+export function createDirect(ctx, {
+  cfg, home, herDir, store, channel, qq, memory, memoryCheck, tools, valve, observed, recall, box,
+  sameChat, privateChat, reply, rememberReminder, spend, systemNow, audit, logger, now, probe,
+  onContext, onRest,
+}) {
+  const id = store.get('session') || store.get('directId') || 'session-' + randomUUID();
+  if (!store.get('session') && !store.get('directId')) store.set('directId', id);
+  const local = new AsyncLocalStorage();
+  const flight = new Set(), streams = new Set(), partial = new Map();
+  const live = new Set();
+  const track = work => {
+    live.add(work);
+    const done = () => live.delete(work);
+    work.then(done, done);
+    return work;
+  };
+  const identity = () => JSON.stringify([qq()?.selfId, qq()?.owner]);
+  const selection = () => ctx.get('agentDefaultModel')?.currentSelection?.();
+  const statusFile = join(dshHome(), 'dsh-dot-direct-status.json');
+  let published;
+  const stats = { decisions: 0, stale: 0, tokens: 0, unreported: 0, actions: 0, confirmed: 0, progress: 0, overlap: 0 };
+  let kit, host, history, projectHistory, decide, turn, current, toolsNow = [], route;
+  let closed = false, loaded = false, error = null, stopped, accepting = 0;
+  let input = Promise.resolve(), epoch = 0, dirty = false, queued = false, offReady;
+  const scope = () => local.getStore()?.scope ?? turn;
+  const running = () => !!(accepting || dirty || queued || streams.size || flight.size);
+  const busy = () => !!(running() || channel.hasUnread() || kit?.jobs?.());
+  const snapshot = () => ({
+    mode: 'direct', build, pid: process.pid, at: Date.now(), ready: loaded && !closed, stopped: !!stopped, error,
+    busy: busy(), thinking: streams.size, inFlight: flight.size, jobs: kit?.jobs?.() ?? 0,
+    ...stats, tools: [...toolsNow], selection: route, version: history?.version ?? 0,
+  });
+  function publish() {
+    const status = snapshot();
+    const key = JSON.stringify({ ...status, at: undefined });
+    if (key === published) return;
+    probe.note('direct', status);
+    try { writeJson(statusFile, status, { mode: 0o600, indent: 0 }); published = key; }
+    catch { logger.warn('Dot direct status unavailable'); }
+  }
+  function fault(where, err) {
+    error = where + '/' + (/^[A-Z0-9_]{1,50}$/.test(err?.code) ? err.code : 'FAILED');
+    logger.warn('Dot direct ' + error);
+    audit('direct-error', { where, code: error });
+    publish();
+  }
+  function save(row) {
+    try { return history.append(row); }
+    catch (err) {
+      // If an effect can no longer be recorded, issuing more calls is unsafe.
+      closed = true;
+      cancel();
+      for (const batch of flight) batch.controller.abort();
+      fault('history', err);
+      throw err;
+    }
+  }
+  function cancel() {
+    if (!current) return;
+    const stale = current;
+    current = undefined;
+    stats.stale++;
+    stale.abort();
+    audit('direct-stale', { generation: stale.generation });
+  }
+  function changed() {
+    if (closed) return;
+    dirty = true;
+    cancel();
+    flush();
+  }
+  function arriving() {
+    if (closed) return;
+    // A QQ claim is visible before image download, batching or recall. Block
+    // discharge immediately, but never start a new model on a half message.
+    cancel();
+    dirty = false;
+    if (loaded) publish();
+  }
+  function isolate() {
+    const q = qq();
+    if (history.isolate?.(q?.selfId, q?.owner)) {
+      epoch++;
+      cancel();
+      turn = undefined;
+      dirty = false;
+      partial.clear();
+      kit.stopJobs?.();
+      reply('');
+    }
+  }
+  function scene() {
+    const q = qq();
+    return {
+      self: q?.selfId, owner: placeKey('owner', q?.owner), identity: identity(),
+      places: new Set(), speakers: new Set(), to: '', spent: 0,
+    };
+  }
+  // Serialize only the admission of incoming observations, never their model or I/O.
+  function deliver(event, ticket, idle, before) {
+    if (closed) return Promise.reject(Error('Dot direct closed'));
+    const captured = identity();
+    if (!idle) arriving();
+    accepting++;
+    const a = input.then(async () => {
+      await ready;
+      if (closed) throw Error('Dot direct closed');
+      if (identity() !== captured || (ticket?.binding && ticket.binding !== captured)) throw Error('Dot input binding changed');
+      const e = { at: now(), ...event };
+      if (e.kind === 'notice' && e.replyTo === undefined) e.replyTo = '';
+      let recalled = e.kind === 'message' ? await recall(e) : '';
+      if (closed || identity() !== captured || (ticket?.binding && ticket.binding !== captured)) {
+        throw Error('Dot input binding changed');
+      }
+      isolate();
+      if (idle) {
+        const c = store.get('chance') ?? {};
+        if (before !== store.get('chance') || accepting > 1 || channel.hasUnread() || !qq()?.connected ||
+            !sameChat(idle.self, idle.place) || flight.size || current || dirty ||
+            Math.max(c.him ?? 0, c.her ?? 0, c.uncertain ?? 0) > idle.at) return false;
+        const visible = new Set(history.read().flatMap(r =>
+          r.arrival ? [r.arrival.id] : r.returns?.map(m => m.toolCallId) ?? []));
+        const maxChars = Number(cfg.recall?.maxChars) > 0 ? Number(cfg.recall.maxChars) : 1200;
+        const found = box('recentPrivate', { ...idle, maxChars, visible });
+        if (typeof found === 'string' && found.length <= maxChars) recalled = found;
+      }
+      const text = withRecall(envelope(e), recalled);
+      const content = e.images?.length
+        ? [...withImages(text, e.images), ...e.images.filter(b => b?.type === 'image')]
+        : [textBlock(text)];
+      const arrival = createUserMessage({ content, source: {
+        ...MESSAGE_SOURCE, place: e.place ?? '', self: qq()?.selfId,
+        ...(e.replyTo === undefined ? {} : { replyTo: e.replyTo }), ...(idle ? { idle } : {}),
+      } });
+      save({ arrival });
+      epoch++;
+      turn ??= scene();
+      if (ticket) ticket.id = arrival.id;
+      channel.entered(arrival, turn);
+      if (e.speaker) turn.speakers.add(e.speaker);
+      if (e.replyTo !== undefined) {
+        turn.places.add(placeKey(e.replyTo, qq()?.owner) || e.replyTo);
+        turn.to = turn.places.size > 1 ? '' : e.replyTo;
+        reply(turn.to);
+      }
+      if (ticket?.self && e.from === 'owner') e.chat = privateChat(ticket.self, e.place, arrival.id);
+      observed(e, recalled);
+      audit('direct-admitted', { kind: e.kind, version: history.version, idle: !!idle });
+      changed();
+      return true;
+    });
+    input = a.catch(() => {}).finally(() => { accepting--; flush(); });
+    return a;
+  }
+
+  function bubble({ callId, text, to, picture }) {
+    const bound = local.getStore()?.scope;
+    if (!bound || !callId) return;
+    const source = { kind: 'dsh-dot', form: 'sent', callId, self: bound.self, place: to, to, picture };
+    try {
+      const previous = history.version;
+      const version = save({ arrival: { role: 'assistant', id: randomUUID(), source, content: [textBlock(text)] } });
+      stats.confirmed++;
+      if (version === previous) return;
+      // An in-flight answer drawn before the acknowledgement cannot stand in
+      // for what the peer saw. A fresh view follows the completed send.
+      if (current) cancel();
+    } catch { /* save has already stopped further effects */ }
+  }
+  function confirmed(callId) {
+    if (callId) local.getStore()?.confirmed.add(callId);
+  }
+  function alone(exec, name) {
+    const calls = local.getStore()?.calls;
+    return !!(calls?.length === 1 && calls[0].id === exec?.callId && calls[0].name === name);
+  }
+  function observe({ callId, name, text }) {
+    const batch = [...flight].find(b => b.calls.some(c => c.id === callId && c.name === name));
+    if (!batch || batch.scope.invalid() || partial.has(callId) || !text || closed) return false;
+    partial.set(callId, String(text).slice(0, 4096));
+    const timer = setTimeout(() => {
+      if (!flight.has(batch) || !partial.has(callId) || batch.scope.invalid()) return;
+      stats.progress++;
+      audit('direct-progress', { callId, name });
+      changed();
+    }, PIPE_SETTLE_MS);
+    batch.timers.push(timer);
+    return true;
+  }
+  function onJob({ id, name, text, isError }) {
+    if (closed) return;
+    deliver({ kind: 'result', label: name, text: JSON.stringify({ id, isError, text }), replyTo: '' })
+      .catch(err => fault('background', err));
+  }
+  function recordReminder(tool, result, bound) {
+    const value = result?.value;
+    if (!['schedule_create', 'schedule_edit', 'schedule_update'].includes(tool) ||
+        result?.isError || typeof value?.id !== 'string' || value.code !== undefined) return;
+    const set = store.get('set') ?? {};
+    const to = bound.to, speaker = bound.speakers.size === 1 ? [...bound.speakers][0] : bound.owner;
+    if (tool === 'schedule_create') rememberReminder(value.id, to, speaker);
+    else if (Object.hasOwn(set, value.id) && set[value.id] !== (to === 'owner' ? speaker : to)) {
+      store.set('set', { ...set, [value.id]: '' });
+      audit('trunk-reminder-unplaced', { id: value.id });
+    }
+  }
+
+  // Once accepted, every possible side effect has a durable call ID. The host
+  // checks the same binding again inside tools/execute, after permission waits.
+  async function act(calls, base) {
+    const admitted = epoch;
+    const invalid = () => closed || admitted !== epoch || base.identity !== identity();
+    const batch = {
+      controller: new AbortController(), calls, confirmed: new Set(), timers: [],
+      scope: { ...base, speakers: new Set(base.speakers), places: new Set(base.places), invalid },
+    };
+    const before = ({ callId }) => {
+      if (invalid() || channel.hasUnread() || accepting) return inactive;
+      const at = calls.findIndex(c => c.id === callId);
+      if (at < 0) return inactive;
+      if (calls.slice(0, at).some(c => c.name === 'send' && !batch.confirmed.has(c.id))) {
+        return '前一条发送尚未完整确认，后续动作未发出';
+      }
+      stats.actions++;
+    };
+    save({ actions: calls });
+    flight.add(batch);
+    publish();
+    try {
+      const { results, concluded } = await local.run(batch, () => kit.execute({
+        calls, signal: batch.controller.signal, before, onProgress: observe,
+        current: () => !invalid() && !channel.hasUnread() && !accepting,
+      }));
+      const returns = results.map(({ callId, result }, i) => {
+        const call = calls[i];
+        if (call?.id !== callId) throw Error('Unexpected tool result');
+        recordReminder(call.name, result, batch.scope);
+        if (isPhoneTool(call.name) && !result.isError && !result.value?.error) {
+          base.phone = true;
+          if (!['phone_look', 'phone_wait'].includes(call.name)) {
+            base.homePressed = call.name === 'phone_key' && JSON.parse(call.arguments).key === 'home';
+          }
+        }
+        return createToolResultMessage({ callId, content: result.content, isError: result.isError });
+      });
+      const units = [...batch.confirmed].filter(id => returns.some(m => m.toolCallId === id && !m.isError));
+      save({ returns, units });
+      audit('direct-returned', { count: returns.length, confirmed: units.length, version: history.version });
+      // An actual result, even a send, can reveal a next step. A quiet
+      // conclusion never swallows another operation's result or a new input.
+      if (!closed && base.identity === identity() && (!concluded || (invalid() && current))) changed();
+    } catch (err) {
+      if (!closed) fault('execute', err);
+    } finally {
+      for (const timer of batch.timers) clearTimeout(timer);
+      for (const call of calls) partial.delete(call.id);
+      flight.delete(batch);
+      flush();
+    }
+  }
+
+  // A live device operation does not block speaking. Two proposed operations
+  // on a busy device must not race, nor execute later as a stored plan.
+  function available(calls) {
+    const resource = ({ name }) => {
+      if (name === 'quiet' || name === 'job_list' || name === 'job_kill') return;
+      if (name === 'send') return 'channel';
+      if (isPhoneTool(name)) return 'phone';
+      if (isComputerTool(name) || name === 'bash') return 'computer';
+      return 'other';
+    };
+    const wanted = new Set(calls.map(resource).filter(Boolean));
+    return ![...flight].some(b => b.calls.some(c => wanted.has(resource(c))));
+  }
+  async function think(controller, base) {
+    const { signal } = controller;
+    try {
+      const schemas = await kit.schemas();
+      if (signal.aborted || channel.hasUnread() || closed || identity() !== base.identity) return;
+      toolsNow = schemas.map(t => t.name);
+      const records = history.read();
+      if (!records.some(r => r.arrival?.role === 'user')) throw Object.assign(Error('Context too large'), { code: 'INPUT_LIMIT' });
+      const messages = [createSystemMessage(systemNow()), ...projectHistory(records, selection(), partial)];
+      const version = history.version;
+      controller.generation = ++stats.decisions;
+      if (flight.size) stats.overlap++;
+      publish();
+      audit('direct-thinking', { generation: controller.generation, version, inFlight: flight.size });
+      function account(usage) {
+        if (closed) return;
+        if (!usage) { stats.unreported++; return; }
+        const n = tokensOf(usage);
+        base.spent += n;
+        stats.tokens += n;
+        spend.spent(usage);
+        onContext(usage);
+      }
+      const answer = await decide({ messages, tools: schemas, signal }).catch(err => {
+        account(err?.usage);
+        throw err;
+      });
+      account(answer.usage);
+      if (closed || signal.aborted || current !== controller || channel.hasUnread() ||
+          base.identity !== identity() || accepting || history.version !== version) return;
+      route = answer.selection;
+      current = undefined;
+      if (answer.finish === 'max-tokens') {
+        fault('generation', { code: 'MAX_TOKENS' });
+        return;
+      }
+      const { calls } = answer;
+      if (calls.length) {
+        if (available(calls)) {
+          const run = track(act(calls, base));
+          run.catch(err => fault('admission', err));
+        } else audit('direct-busy', { count: calls.length });
+        return;
+      }
+      // Private text is never sent. Keep the existing explicit phone handoff
+      // contract, with no automatic Home press if the choice is unknown.
+      const choice = base.phone && phoneChoice(textOf(answer.blocks));
+      if (choice && !flight.size && !dirty) {
+        await track(Promise.resolve(ctx.get('dshPhone')?.handDone?.({ keep: choice === 'handoff', homePressed: base.homePressed })));
+        audit('direct-phone', { choice });
+      }
+    } catch (err) {
+      if (!signal.aborted && !closed) fault('generation', err);
+    } finally {
+      if (current === controller) current = undefined;
+      streams.delete(controller);
+      flush();
+    }
+  }
+  function flush() {
+    if (queued || closed || !loaded) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      if (closed) return;
+      if (accepting || channel.hasUnread()) { publish(); return; }
+      if (dirty && !current && streams.size < 2) {
+        // At most one current request and one cancelled stream winding down.
+        // No generator runs just to wait for the next event.
+        dirty = false;
+        if (turn && turn.identity === identity()) {
+          if (spend.over() || atLimit(turn.spent, cfg.handTaskTokens)) {
+            fault('budget', { code: 'TOKEN_LIMIT' });
+          } else {
+            current = new AbortController();
+            streams.add(current);
+            error = null;
+            void think(current, turn); // a cancelled reader cannot commit and need not hold up disposal
+          }
+        }
+      }
+      if (!running() && turn) {
+        turn = undefined;
+        spend.keep();
+        publish();
+        onRest();
+      } else publish();
+    });
+  }
+  async function boot() {
+    const [model, io, log, bridge] = await Promise.all([
+      import('./direct-model.js'), import('./direct-tools.js'),
+      import('./direct-history.js'), import('./direct-host.js'),
+    ]);
+    if (closed) return;
+    if (!ctx.get('tools') || !ctx.get('llm') || !selection()?.model) throw Error('Missing Dot host services');
+    kit = io.createDirectTools(ctx, { home, herDir, id, tools, audit, memoryCheck, channel, valve, logger,
+      provider: () => selection()?.provider, identity, onJob });
+    host = bridge.createDirectHost(ctx, { scope: kit.scope, herDir, store, deliver, logger, audit, qq });
+    await host.ready;
+    const file = join(dshHome(), 'dsh-dot-direct.json');
+    const legacy = existsSync(file) ? undefined : await log.readLegacy(ctx, store.get('session'));
+    if (closed) return;
+    const binding = log.legacyBinding(memory, legacy);
+    history = log.createDirectHistory(file, { legacy: legacy && { ...legacy, ...binding }, logger });
+    isolate();
+    projectHistory = log.projectHistory;
+    decide = model.directModel(ctx, { herEffort: cfg.herEffort, maxTokens: cfg.maxTokens });
+    toolsNow = kit.startupNames();
+    if (!toolsNow.includes('send') || toolsNow.some(n => n === 'hand' || n === 'interrupt_agent')) {
+      throw Error('Dot tool registry unavailable');
+    }
+    route = await model.prepareDirect(ctx, { herEffort: cfg.herEffort, maxTokens: cfg.maxTokens });
+    if (closed) return;
+    loaded = true;
+    box('moment', 'opened', { how: 'resume' });
+    publish();
+    probe.write();
+    audit('direct-ready', { tools: toolsNow.length, version: history.version, imported: !!binding });
+  }
+  let release;
+  const ready = new Promise((resolve, reject) => {
+    release = () => reject(new DOMException('Stopped before startup', 'AbortError'));
+    const begin = () => {
+      if (!release || closed) return;
+      release = undefined;
+      return boot().then(resolve, reject);
+    };
+    const app = ctx.get('appReady');
+    if (app?.onReady) offReady = app.onReady(begin);
+    else queueMicrotask(begin);
+  });
+  ready.catch(err => { if (!closed) fault('boot', err); });
+  function stop() {
+    if (stopped) return stopped;
+    closed = true;
+    dirty = false;
+    offReady?.();
+    release?.();
+    for (const controller of streams) controller.abort();
+    for (const batch of flight) batch.controller.abort();
+    stopped = (async () => {
+      // Keep the only writer until all already-issued calls recorded what happened.
+      await Promise.allSettled([ready, input, kit?.stopJobs?.(), ...live]);
+      spend.keep();
+      if (loaded || error) publish();
+      try { await host?.dispose(); } finally { await kit?.dispose(); }
+    })();
+    return stopped;
+  }
+  ctx.effect(() => stop, 'dsh-dot/trunk: direct tools and streams');
+  return {
+    id, ready, snapshot, deliver, stop, confirmed, bubble, scope, alone, observe, arriving,
+    register: def => kit.register(def), get busy() { return busy(); },
+    get hasHistory() { return !!history?.version; },
+    dropped: flush, // arriving already revoked the earlier decision, never discard newer facts
+  };
+}

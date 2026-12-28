@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createBrowserTools, outline, elLine, normalUrl, toolDefs, ACT_MAX, LOOK_MAX, DOWNLOADS } from '../src/computer/browser.js';
-import { cdpEndpoint } from '../src/computer/browser-cdp.js';
+import { cdpEndpoint, createCdpBrowser } from '../src/computer/browser-cdp.js';
 import { bashLands } from '../src/computer/vm.js';
 import { COMPUTER_TOOLS } from '../src/tool-prefixes.js';
 import { registerLands, lands } from '../src/lands.js';
@@ -57,9 +57,99 @@ function fake({ pages = { shop: SHOP, cart: CART }, at = 'shop', on = {} } = {})
     picture: async () => { move('picture'); return { data: Buffer.from('jpeg'), mediaType: 'image/jpeg' }; },
   };
   const tools = createBrowserTools({ backend, sleep: async (ms) => { t += ms; }, now: () => t, secret: (app) => `pw-of-${app}` });
-  return { tools, calls, state, run: (n, i) => tools.run(n, i), tick: (ms = 5000) => { t += ms; } };
+  return { tools, calls, state, backend, run: (n, i) => tools.run(n, i), tick: (ms = 5000) => { t += ms; } };
 }
 const lines = (r) => r.text.split('\n');
+
+test('browser: recheck ownership and signal after reading, resolving the password and filling before Enter', async () => {
+  const f = fake();
+  const session = {};
+  let current = true;
+  const exec = { dotCurrent: () => current };
+  const read = f.backend.read;
+  f.backend.read = async () => {
+    const result = await read();
+    current = false;
+    return result;
+  };
+  for (const [tool, input] of [
+    ['browser_act', { do: 'click', target: '加入购物车' }],
+    ['browser_open', { tab: 1 }],
+  ]) {
+    current = true;
+    assert.ok((await f.tools.run(tool, input, session, exec)).error);
+  }
+  assert.deepEqual(f.calls, []);
+  f.backend.read = read;
+  current = true;
+  const tools = createBrowserTools({ backend: f.backend, secret: async () => {
+    current = false;
+    return 'synthetic';
+  } });
+  const password = { do: 'type', target: '登录密码', account: 'test', enter: true };
+  assert.ok((await tools.run('browser_act', password, session, exec)).error);
+  assert.deepEqual(f.calls, []);
+  const controller = new AbortController();
+  const fillField = f.backend.fill;
+  f.backend.fill = async (...args) => {
+    const value = await fillField(...args);
+    controller.abort();
+    return value;
+  };
+  const reply = await tools.run('browser_act', { do: 'type', target: '搜索', text: '猫', enter: true }, session, { signal: controller.signal });
+  assert.ok(reply.error);
+  assert.deepEqual(f.calls, [['fill', 'e4', '猫']]);
+  assert.ok((await tools.run('browser_open', { url: 'reload' }, session, { signal: controller.signal })).error);
+  assert.deepEqual(f.calls, [['fill', 'e4', '猫']]);
+});
+
+test('browser: the CDP adapter checks again after connecting, creating a tab, retrying a select and resolving the upload field', async () => {
+  let current = true;
+  const check = () => { if (!current) throw new Error('stale'); };
+  const calls = [];
+  const locator = {
+    click: async () => calls.push('click'),
+    fill: async () => calls.push('fill'),
+    selectOption: async () => { calls.push('select'); current = false; throw new Error('label unavailable'); },
+    evaluate: async () => true,
+  };
+  const session = {
+    async send(method) {
+      calls.push(method);
+      if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+      if (method === 'DOM.querySelector') { current = false; return { nodeId: 2 }; }
+    },
+    detach: async () => {},
+  };
+  const page = {
+    on() {}, isClosed: () => false, locator: () => locator,
+    goto: async () => calls.push('goto'),
+    context: () => ({ newCDPSession: async () => session }),
+  };
+  const context = {
+    pages: () => [page], on() {},
+    newPage: async () => { calls.push('newPage'); current = false; return page; },
+  };
+  const connection = {
+    isConnected: () => true, contexts: () => [context], on() {},
+    newBrowserCDPSession: async () => ({ on() {}, send: async () => {} }),
+  };
+  const backend = createCdpBrowser({
+    endpoint: async () => ({ url: 'fixture' }),
+    load: async () => ({ chromium: { connectOverCDP: async () => { current = false; return connection; } } }),
+  });
+  await assert.rejects(backend.open('about:blank', check), /stale/);
+  await assert.rejects(backend.click('e8', check), /stale/);
+  await assert.rejects(backend.fill('e4', '猫', check), /stale/);
+  assert.deepEqual(calls, []);
+  current = true;
+  await assert.rejects(backend.newTab('about:blank', check), /stale/);
+  current = true;
+  await assert.rejects(backend.select('e6', '蓝', check), /stale/);
+  current = true;
+  await assert.rejects(backend.upload('e15', ['/home/gem/test'], check), /stale/);
+  assert.deepEqual(calls, ['newPage', 'select', 'DOM.getDocument', 'DOM.querySelector', 'DOM.removeAttribute']);
+});
 
 test('browser: a second caller cannot reassign a reference the first caller saw', async () => {
   const page = (name) => ({ url: 'https://x.example/', tree: [{ ref: 'e1', role: 'button', name }] });

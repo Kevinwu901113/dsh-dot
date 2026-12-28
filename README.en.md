@@ -29,6 +29,8 @@ She remembers you, and has her own QQ, phone and computer.
 
 ---
 
+> **Direct mode in 1.4 dev** is opt-in. Turn on `dot.direct` in Dot settings and restart DSH. Dot can use her devices and QQ directly, take a correction during generation, and act on output from a running command. Status shows overlapping decisions and confirmed sends. The rest of this page describes the default compatibility mode. [Details and rollback in Chinese](docs/DIRECT.md)
+
 ## ✨ What makes her different
 
 - 🎭 **She is one conversation.** The persona card you write is her system prompt as it is; dsh's own agent preamble and runtime context are not given to her. She speaks only through `send` (one to three messages at a time); anything else she writes in her conversation is read by no one.

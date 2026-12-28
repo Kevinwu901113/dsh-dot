@@ -162,7 +162,8 @@ setx DSH_DOT_COMPUTER off
 | `ask` | `null` | 她能去问的一个外面的模型：`{ command, name, timeoutSec, perDay }`，见下「问外面的模型」。不设（或没有 `command`）就没有 `ask` 工具 |
 | `chance` | `null` | 安静一阵后偶尔告诉她现在是自己的时间，见下「主动机会」 |
 | `night` | `null` | 每天一次的收拾：`{ off, after, quietMin, foldOver }`，见下「每天一次的收拾」 |
-| `duplex` | `true` | QQ 新来话可暂缓尚未发出的消息、新委托和提醒正文变更。已启动的手继续运行。关闭后重启 DSH，恢复原有的收发时机和来处选择。已保存的具体提醒地址不会变回别名。详见 [主干接口](INTERFACES.md) 第 1.3、2 和 5.1 节 |
+| `direct` | `false` | 直接行动。木槿自己使用设备。始终接收中途来话。重启 DSH 生效。此模式下 `handDayTokens` 统计当天全部直接判断，`handTaskTokens` 统计连续一段活动。详见[直接行动](DIRECT.md) |
+| `duplex` | `true` | 兼容模式下，QQ 新来话可暂缓尚未发出的消息、新委托和提醒正文变更。已启动的手继续运行。关闭后重启 DSH，恢复原有的收发时机和来处选择。已保存的具体提醒地址不会变回别名。详见 [主干接口](INTERFACES.md) 第 1.3、2 和 5.1 节 |
 | `handDayTokens` | `30000000` | 她的手一天一共能用多少 token，见下「手一天的用量」；`0` 不设 |
 | `handTaskTokens` | `5000000` | 一只手办一件事最多用多少 token：到了它的工具全部被拒绝（提示词 `dot.trunk.hand.over`），只能如实说办到哪收尾；审计 `trunk-hand-over`；`0` 不设 |
 | `memory` | `null` | `{ "box", "llm", "limit" }`。`box`：用哪个记忆盒子，不写是 `"main"`（0.26 的那套记忆，数据在 `~/dot/memory/`，见 [memory-main.md](memory-main.md)）；`"simple"` 是她自己写的一个文件（`~/dot/her/记忆.md`，`limit` 是它的字数上限，默认 3600）；也可以写一个导出 `createMemory` 的模块的路径。`llm`：main 的盒子自己的模型，不写 key 就用 dsh 当前选的模型 |
