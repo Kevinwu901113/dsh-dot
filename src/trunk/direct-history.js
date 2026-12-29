@@ -247,6 +247,40 @@ function compactReceipt(evidence, call, seen) {
   return { type: 'text', text: JSON.stringify({ to: evidence.to, bubbles: states }) };
 }
 
+// Each text block keeps every literal span, repeated code point and repetition
+// count. The stored block is immutable, so unfinished and repeated reads can
+// share the encoding without a cross-account cache or another record on disk.
+const observationCache = new WeakMap();
+
+function compactBlock(block) {
+  if (block.type !== 'text') return block;
+  if (observationCache.has(block)) return observationCache.get(block);
+  const { text } = block;
+  const parts = [];
+  let start = 0;
+  for (let i = 0; i < text.length;) {
+    const begin = i, point = text.codePointAt(i);
+    const width = point > 0xffff ? 2 : 1;
+    do { i += width; } while (text.codePointAt(i) === point);
+    const repeat = (i - begin) / width;
+    if (repeat === 1) continue;
+    const unit = text.slice(begin, begin + width);
+    const part = { text: unit, repeat };
+    if (repeat * (bytes(unit) - 2) <= bytes(part) + 4) continue;
+    if (start < begin) parts.push(text.slice(start, begin));
+    parts.push(part);
+    start = i;
+  }
+  let out = block;
+  if (parts.length) {
+    if (start < text.length) parts.push(text.slice(start));
+    const encoded = JSON.stringify({ encoding: 'run-length', parts });
+    if (bytes(encoded) < bytes(text)) out = { ...block, text: encoded };
+  }
+  observationCache.set(block, out);
+  return out;
+}
+
 // A large device result should not push the live request out of context. Keep the native call
 // and result identities and label omissions explicitly. The full result stays on disk.
 function windowOf(rows, limit, recovered) {
@@ -293,8 +327,21 @@ function windowOf(rows, limit, recovered) {
     else high = mid - 1;
   }
   const view = excerpt(low);
+  // Only replace a receipt already truncated in this turn. Never use the
+  // recovered bytes to widen history or revive an earlier observation.
+  const { groups, bubbles } = index(current, recovered);
+  const after = current.findLastIndex(isUser);
+  for (const [id, group] of groups) {
+    if (group.start <= after || group.end === undefined) continue;
+    const n = group.row.actions.findIndex(a => a.id === id);
+    if (group.row.actions[n].name === 'send') continue;
+    const original = current[group.end].returns[n];
+    const clipped = view[group.end].returns[n];
+    if (original.isError !== false || original.content.length !== 1 || original.content[0] === clipped.content[0]) continue;
+    const coded = compactBlock(original.content[0]);
+    if (coded !== original.content[0] && bytes(coded) < bytes(clipped.content[0])) clipped.content = [coded];
+  }
   if (delivery.size) {
-    const { groups, bubbles } = index(current, recovered);
     for (const [id, evidence] of delivery) {
       const group = groups.get(id);
       if (group?.end === undefined) continue;
