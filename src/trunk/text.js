@@ -57,7 +57,9 @@ export function envelope(e) {
 }
 
 /** What her memory recalled, put under the message it was for (MEMORY-PROTOCOL.md C7). */
-export const withRecall = (text, found) => (found ? `${text}\n（记忆里翻到的，旧的，不一定准）\n${found}` : text);
+const recallSeparator = '\n（记忆里翻到的，旧的，不一定准）\n';
+export const withRecall = (text, found) => (found ? text + recallSeparator + found : text);
+export const beforeRecall = text => text.split(recallSeparator, 1)[0];
 
 /** A batch's first line after the time: 私聊, or 群 <number> <its name, bracket-free>. */
 export const whereOf = (first) => (first.kind === 'group' ? ['群', first.groupId, nameText(first.groupName ?? '')].filter(Boolean).join(' ') : '私聊');
@@ -100,6 +102,11 @@ export function withImages(text, images = [], { max = Infinity, maxBytes = Infin
 
 /** How long to wait before the next bubble: as long as typing the last one would take, roughly. */
 export const gapMs = (prev) => Math.min(4000, Math.round(String(prev ?? '').length * 35 + 1200));
+
+// Preserve the channel's normalization when checking a confirmed receipt.
+export function bubbleLines(b) {
+  return String(b).replace(/<sep\s*\/>/gi, ' ').replace(/\r\n?/g, '\n').split('\n').map((l) => l.trim()).filter(Boolean);
+}
 
 /** A send's arguments checked: '' when they can go, else why not (in her words). */
 export function sendProblem(args) {

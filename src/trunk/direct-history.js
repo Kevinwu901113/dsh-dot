@@ -2,6 +2,10 @@
 // editable folder and long-term memory. Reading history never enters a turn or replays a call.
 import { createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm';
 import { head } from '../cut.js';
+import { rejectReason } from '../memory-main/store.js';
+import { beforeRecall, bubbleLines, sentText } from './text.js';
+import { isDeepStrictEqual } from 'node:util';
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, writeJson } from '../fsstore.js';
@@ -46,7 +50,8 @@ function privateWords(message) {
   const { source, content } = message;
   if (source?.kind !== 'dsh-dot' || source.form !== 'trunk-message' ||
       !/^user:\d+$/.test(source.place) || source.replyTo !== source.place ||
-      source.idle || content?.length !== 1 || content[0]?.type !== 'text') return;
+      source.idle || content?.length !== 1 || content[0]?.type !== 'text' ||
+      typeof content[0].text !== 'string') return;
   const lines = content[0].text.split('\n').slice(1);
   const words = [];
   for (const l of lines) {
@@ -59,7 +64,8 @@ function privateWords(message) {
 function verifiedReply(call, result, place, line) {
   if (!result || result.isError !== false || result.source?.kind !== 'tool' ||
       result.source.callId !== call.id || result.toolCallId !== call.id ||
-      result.content?.length !== 1 || result.content[0]?.type !== 'text') return false;
+      result.content?.length !== 1 || result.content[0]?.type !== 'text' ||
+      typeof result.content[0].text !== 'string') return false;
   let args;
   try { args = JSON.parse(call.arguments); } catch { return false; }
   if (!args || Object.keys(args).some(k => !['to', 'bubbles', 'end_turn'].includes(k))) return false;
@@ -281,9 +287,169 @@ function compactBlock(block) {
   return out;
 }
 
+// The current channel records each delivered bubble and adds the call to
+// units only after complete delivery. Legacy prose is not a receipt here.
+function confirmedBubbles(rows, groups, bubbles, id, self, place) {
+  const { start, end, row } = groups.get(id);
+  if (end === undefined || row.original || row.actions.length !== 1 ||
+      row.actions[0].name !== 'send' || !rows[end].units.includes(id)) return;
+  const result = rows[end].returns[0];
+  if (result.isError !== false || result.content.length !== 1 || result.content[0]?.type !== 'text') return;
+  const seen = bubbles.get(id);
+  if (!seen || seen.length !== end - start - 1 || !seen.every(({ message }) => {
+    const { source, content } = message;
+    return source.kind === 'dsh-dot' && source.self === self &&
+      source.place === place && source.to === place && !source.picture &&
+      content.length === 1 && content[0].type === 'text' && typeof content[0].text === 'string';
+  })) return;
+  const actual = seen.map(({ message }) => message.content[0].text);
+  let args;
+  try { args = JSON.parse(row.actions[0].arguments); } catch { return; }
+  if (!args || Object.keys(args).some(k => !['to', 'bubbles', 'end_turn'].includes(k))) return;
+  const { to, bubbles: sent } = args;
+  if (to && to !== 'owner' && to !== place && to !== place.slice(5)) return;
+  if (!Array.isArray(sent) || !sent.length || sent.length > 3 ||
+      !sent.every(s => typeof s === 'string' && s.trim())) return;
+  const expected = sent.map(s => bubbleLines(s).join('\n')).filter(Boolean);
+  if (!actual.length || expected.length !== sent.length || !sameIds(expected, actual) || rejectReason(actual.join(' / ')) === 'secret') return;
+  if (result.content[0].text === sentText({ status: 'sent', to: place, sent: actual.length, said: actual })) return actual;
+}
+
+function quiet(group, rows) {
+  if (group.row.actions.length !== 1 || group.end !== group.start + 1) return false;
+  const result = rows[group.end].returns[0];
+  return result.isError === false && result.content.length === 1 &&
+    result.content[0]?.type === 'text' && result.content[0].text === 'quiet';
+}
+
+function readCost(call, count) {
+  const content = [{ type: 'text', text: JSON.stringify({ count }) }];
+  const receipt = createToolResultMessage({ callId: call.id, content, isError: false });
+  return bytes([{ actions: [call] }, { returns: [receipt], units: [] }]) - 1;
+}
+
+// The same peer and acknowledgement checks apply in both views. While a
+// device returns we may keep the chat still in view before the read. Only
+// an explicit lookup may bridge a prior device operation. Neither path
+// copies old observations, attachment data or appended memory.
+function privateExchanges(rows, recent, limit, recovered, account, continuing = false) {
+  const first = recent.findIndex(isUser);
+  const omitted = rows.length - recent.length;
+  const boundary = omitted + first;
+  const current = recent[first]?.arrival;
+  if (!current || !account || omitted <= 0) return;
+  if (continuing && (first !== 0 || recent.findLastIndex(isUser) !== 0)) return;
+  const { self, place } = current.source ?? {};
+  if (account !== binding(self, place)) return;
+  const { cuts, groups, bubbles } = index(rows, recovered);
+  const aligned = new Set(cuts);
+  if (!aligned.has(boundary)) return;
+  const samePeer = source => source?.kind === 'dsh-dot' && source.self === self && source.place === place;
+  const privateInput = message => {
+    if (!samePeer(message.source)) return;
+    const owner = privateWords(message);
+    if (!owner || rejectReason(owner) === 'secret') return;
+    const [ownerAt, ...lines] = beforeRecall(message.content[0].text).split('\n');
+    if (/^\[\d\d-\d\d \d\d:\d\d\] 私聊$/.test(ownerAt) &&
+        lines.every(line => line.startsWith('[他]：'))) return [ownerAt, ...lines];
+  };
+  const within = row => {
+    if (isUser(row)) return !!privateInput(row.arrival);
+    if (row.arrival) {
+      const { source } = row.arrival;
+      return isBubble(row) && samePeer(source) && source.to === place && !source.picture;
+    }
+    if (!row.actions) return true;
+    return row.actions.every(call => {
+      if (call.name !== 'send') return true;
+      let args;
+      try { args = JSON.parse(call.arguments); } catch { return false; }
+      const to = args?.to;
+      return !to || to === 'owner' || to === place || to === place.slice(5);
+    });
+  };
+  if (!recent.every(within)) return;
+  const turns = [];
+  // Before the provider supplies its ID, reserve a native call and return.
+  // Check the exact ID and arguments again at admission.
+  const call = !continuing && { type: 'tool-call', name: 'history', id: randomUUID(), arguments: '{}' };
+  let end = boundary, budget = limit - bytes(recent) - (continuing ? 0 : readCost(call, rows.length));
+  let deliveredAny = false;
+  while (end > 0 && budget > 0) {
+    let start = end - 1;
+    while (start >= 0 && !isUser(rows[start])) start--;
+    if (start < 0 || !aligned.has(start)) break;
+    const message = rows[start].arrival;
+    const original = privateInput(message);
+    if (!original) break;
+    const exchange = rows.slice(start + 1, end);
+    if (!exchange.every(within)) break;
+    const actions = exchange.flatMap(r => r.actions ?? []);
+    const results = exchange.flatMap(r => r.returns ?? []);
+    if (!sameIds(callIds(actions), resultIds(results))) break;
+    const chain = [{ arrival: { ...message, content: [{ type: 'text', text: original.join('\n') }] } }];
+    let closed = false;
+    for (const action of actions) {
+      const group = groups.get(action.id);
+      if (action.name === 'quiet') {
+        if (!quiet(group, rows)) { closed = false; break; }
+        if (continuing) chain.push(...rows.slice(group.start, group.end + 1));
+        if (action === actions[0]) closed = true;
+        continue;
+      }
+      closed = action.name === 'send';
+      if (!closed) {
+        if (continuing) break;
+        continue;
+      }
+      if (!confirmedBubbles(rows, groups, bubbles, action.id, self, place)) {
+        closed = false;
+        break;
+      }
+      if (group.end < omitted) chain.push(...rows.slice(group.start, group.end + 1));
+    }
+    if (!closed) break;
+    // Appended recall was already occupying space when this read began.
+    // Stripping it from a past message must not make an older turn eligible.
+    budget -= bytes(continuing ? rows.slice(start, end) : chain) - 1;
+    if (budget < 0) break;
+    turns.push(chain);
+    deliveredAny ||= chain.length > 1;
+    end = start;
+  }
+  if (!deliveredAny) return;
+  const prefix = turns.reverse().flat();
+  if (continuing) return prefix;
+  const count = turns.length;
+  return { prefix, edge: recent, count, input: recent.findLast(isUser).arrival.id, self, place, limit,
+    fits: action => bytes(recent) + bytes(prefix) - 1 + readCost(action, count) <= limit,
+  };
+}
+
+// Only the acknowledged read of this private input can open earlier rows.
+// Keep the return itself in its native position and outside the transcript.
+function openedHistory(records, peer) {
+  if (!peer?.opened?.size) return records;
+  const input = records.findLast(isUser)?.arrival;
+  for (const row of records) {
+    for (const receipt of row.returns ?? []) {
+      const view = peer.opened.get(receipt.toolCallId);
+      if (!view || receipt.isError || view.input !== input?.id || view.self !== peer.self ||
+          view.place !== peer.owner || input.source?.place !== view.place ||
+          receipt.content[0]?.text !== JSON.stringify({ count: view.count })) continue;
+      // Do not join an old question to a newer view that has already lost
+      // the intervening delivery. The actual tool observation has priority.
+      if (!isDeepStrictEqual(records.slice(0, view.edge.length), view.edge)) return records;
+      const expanded = [...view.prefix, ...records];
+      if (bytes(expanded) <= view.limit) return expanded;
+    }
+  }
+  return records;
+}
+
 // A large device result should not push the live request out of context. Keep the native call
 // and result identities and label omissions explicitly. The full result stays on disk.
-function windowOf(rows, limit, recovered) {
+function windowOf(rows, limit, recovered, account) {
   if (limit < 2) return [];
   const delivery = new Map();
   if (rows.some(r => r.delivery)) {
@@ -327,8 +493,10 @@ function windowOf(rows, limit, recovered) {
     else high = mid - 1;
   }
   const view = excerpt(low);
-  // Only replace a receipt already truncated in this turn. Never use the
-  // recovered bytes to widen history or revive an earlier observation.
+  // Keep the native result and call IDs. An excerpt is not a complete result.
+  let restored = 0;
+  const clippedCount = results.reduce((n, result) =>
+    n + result.content.filter(b => b.type === 'text' && b.text.length > low).length, 0);
   const { groups, bubbles } = index(current, recovered);
   const after = current.findLastIndex(isUser);
   for (const [id, group] of groups) {
@@ -339,7 +507,10 @@ function windowOf(rows, limit, recovered) {
     const clipped = view[group.end].returns[n];
     if (original.isError !== false || original.content.length !== 1 || original.content[0] === clipped.content[0]) continue;
     const coded = compactBlock(original.content[0]);
-    if (coded !== original.content[0] && bytes(coded) < bytes(clipped.content[0])) clipped.content = [coded];
+    if (coded !== original.content[0] && bytes(coded) < bytes(clipped.content[0])) {
+      clipped.content = [coded];
+      restored++;
+    }
   }
   if (delivery.size) {
     for (const [id, evidence] of delivery) {
@@ -353,7 +524,9 @@ function windowOf(rows, limit, recovered) {
       if (block && bytes(block) <= bytes(clipped.content[0])) clipped.content = [block];
     }
   }
-  return view;
+  if (!restored || restored !== clippedCount) return view;
+  const kept = privateExchanges(rows, view, limit, recovered, account, true);
+  return kept ? kept.concat(view) : view;
 }
 
 /**
@@ -444,9 +617,13 @@ export function createDirectHistory(file, { legacy, evidence, logger, maxBytes =
       save({ ...state, version: state.version + Number(key === state.active), accounts });
       return state.version;
     },
+    exchanges(records) {
+      if (!isUser(records.at(-1) ?? {})) return;
+      return privateExchanges(state.accounts[state.active], records, maxBytes, recovered, state.active);
+    },
     read(limit = maxBytes) {
       if (!Number.isSafeInteger(limit) || limit < 0) throw new RangeError('Invalid Dot history budget');
-      return structuredClone(windowOf(state.accounts[state.active], limit, recovered));
+      return structuredClone(windowOf(state.accounts[state.active], limit, recovered, state.active));
     },
   };
 }
@@ -476,6 +653,7 @@ function privateInterval(records, groups, peer) {
 /** Native DSH messages only. Tool calls and their native results are adjacent, even if the user
  * spoke while a call was running. A pending call is an observation, never a replayable proposal. */
 export function projectHistory(records, selection, partial = new Map(), stages = new Map(), peer) {
+  records = openedHistory(records, peer);
   const { groups, bubbles } = index(records);
   const source = { provider: selection?.provider || 'dsh-dot', model: selection?.model || 'direct-history' };
   const assistant = content => createAssistantMessage({ source, content });

@@ -42,6 +42,20 @@ const shellOutput = {
   render: (_args, value) => [{ type: 'text', text: value.text }],
 };
 
+export function historyTool(lookup) {
+  return fixedTool({
+    name: 'history', host: 'independent',
+    description: '读取已有私聊记录。',
+    parameters: {},
+    output: shellOutput,
+    async execute(_args, exec) {
+      if (!exec.dotCurrent()) throw Error('现场已改变');
+      const records = lookup(exec.callId);
+      return { text: JSON.stringify(records) };
+    },
+  });
+}
+
 // Only processes launched by this scope are addressable. The host job registry
 // requires a live Agent and its inbox, so retain just the VM handles and output.
 function computerTools(ctx, { progress, identity, onJob, logger }) {

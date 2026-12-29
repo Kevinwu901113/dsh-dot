@@ -5,7 +5,7 @@
 // Nothing she writes outside send goes anywhere: this file is the only thing in the trunk that calls qq.send.
 import { prompt } from '../prompts.js';
 import { oneLine } from '../cut.js';
-import { gapMs, linesOf, placeOf, sendProblem, sentText, whereOf, markOf } from './text.js';
+import { bubbleLines, gapMs, linesOf, placeOf, sendProblem, sentText, whereOf, markOf } from './text.js';
 import { textOf } from './probe.js';
 import { markerOf } from '../qq/qq.js';
 
@@ -233,7 +233,7 @@ export function createChannel({ qq, deliver, replyTo, onBubble, onArrival, onDro
     // that picture, decided here and only here (qq.js markerOf): the words go to qq.send as words and the picture as a
     // picture, so what is sent and what she is told it was are one thing; a bare [图片] names nothing and goes nowhere.
     const typed = [], bare = [];
-    const bubbles = (args.bubbles ?? []).map((b) => String(b).replace(/<sep\s*\/>/gi, ' ').replace(/\r\n?/g, '\n').split('\n').map((l) => l.trim()).filter(Boolean)
+    const bubbles = (args.bubbles ?? []).map((b) => bubbleLines(b)
       .filter((l) => { const m = markerOf(l); if (m) (m.image ? typed : bare).push(m.image || l); return !m; }).join('\n')).filter(Boolean);
     const pictures = [...typed, ...[].concat(args.images ?? []), ...(args.sticker ? [/^sticker:/.test(args.sticker) ? args.sticker : `sticker:${args.sticker}`] : [])].map(String).filter(Boolean);
     // One QQ send a picture, so that what happened to each is known and said of it.

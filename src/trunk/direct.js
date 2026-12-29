@@ -117,7 +117,7 @@ export function createDirect(ctx, {
     const q = qq();
     return {
       self: q?.selfId, owner: placeKey('owner', q?.owner), identity: identity(),
-      places: new Set(), speakers: new Set(), to: '', spent: 0,
+      places: new Set(), speakers: new Set(), opened: new Map(), to: '', spent: 0,
     };
   }
   // Serialize only the admission of incoming observations, never their model or I/O.
@@ -159,6 +159,7 @@ export function createDirect(ctx, {
       save({ arrival });
       epoch++;
       turn ??= scene();
+      turn.opened.clear();
       if (ticket) ticket.id = arrival.id;
       channel.entered(arrival, turn);
       if (e.speaker) turn.speakers.add(e.speaker);
@@ -249,11 +250,11 @@ export function createDirect(ctx, {
 
   // Once accepted, every possible side effect has a durable call ID. The host
   // checks the same binding again inside tools/execute, after permission waits.
-  async function act(calls, base) {
+  async function act(calls, base, exchanges) {
     const admitted = epoch;
     const invalid = () => closed || admitted !== epoch || base.identity !== identity();
     const batch = {
-      controller: new AbortController(), calls, confirmed: new Set(), timers: [], stages: new Map(),
+      controller: new AbortController(), calls, exchanges, confirmed: new Set(), timers: [], stages: new Map(),
       scope: { ...base, speakers: new Set(base.speakers), places: new Set(base.places), invalid },
     };
     const before = ({ callId }) => {
@@ -375,9 +376,13 @@ export function createDirect(ctx, {
       // The model gets the same live availability as the admission gate.
       // This is a request projection, not a change to the tool registry.
       const held = occupied();
-      const { schemas, jobs } = kit.controlView(registered.filter(tool => !held.has(resource(tool))));
-      toolsNow = schemas.map(t => t.name);
       const records = history.read();
+      const exchanges = !base.opened.size && !flight.size && records.at(-1)?.arrival?.role === 'user'
+        ? history.exchanges(records) : undefined;
+      const { schemas, jobs } = kit.controlView(registered.filter(tool =>
+        !held.has(resource(tool)) && (tool.name !== 'history' || exchanges)));
+      if (exchanges) exchanges.version = history.version;
+      toolsNow = schemas.map(t => t.name);
       if (!records.some(r => r.arrival?.role === 'user')) throw Object.assign(Error('Context too large'), { code: 'INPUT_LIMIT' });
       // Only the first chunk wakes a decision. Freeze the latest prefix for this request.
       const snapshot = new Map(Array.from(partial, ([id, read]) => [id, read()]));
@@ -428,13 +433,17 @@ export function createDirect(ctx, {
       }
       // Only the next decision can see the last operation's result.
       // Preserve earlier, ordered actions, including intervening messages.
-      const last = answer.calls.findLastIndex(c => c.name !== 'send' && c.name !== 'quiet');
-      const calls = last < 0 ? answer.calls : answer.calls.filter((c, i) => i <= last || c.name !== 'send');
+      // History reads are bound to this exact view. A previous action
+      // invalidates it, and later actions have not seen the read yet.
+      const lookup = answer.calls.findIndex(c => c.name === 'history');
+      const prefix = lookup < 0 ? answer.calls : answer.calls.slice(0, lookup || 1);
+      const last = prefix.findLastIndex(c => c.name !== 'send' && c.name !== 'quiet');
+      const calls = last < 0 ? prefix : prefix.filter((c, i) => i <= last || c.name !== 'send');
       if (calls.length < answer.calls.length) audit('direct-prefix', { omitted: answer.calls.length - calls.length });
       if (calls.length) {
         if (available(calls, held)) {
           rememberProgress(controller);
-          const run = track(act(calls, base));
+          const run = track(act(calls, base, exchanges));
           run.catch(err => fault('admission', err));
         } else audit('direct-busy', { count: calls.length });
         return;
@@ -510,6 +519,17 @@ export function createDirect(ctx, {
     const evidence = log.checkedExchanges(memory, legacy);
     history = log.createDirectHistory(file, { legacy, evidence, logger });
     isolate();
+    kit.register(io.historyTool(callId => {
+      const batch = local.getStore();
+      const snapshot = batch?.exchanges;
+      if (!snapshot || history.version !== snapshot.version + 1 || batch.scope.invalid() ||
+          batch.calls.length !== 1 || batch.calls[0].name !== 'history' || batch.calls[0].id !== callId) {
+        throw Error('记录已改变或不在当前私聊中');
+      }
+      if (!snapshot.fits(batch.calls[0])) throw Error('对话超出当前窗口');
+      batch.scope.opened.set(callId, snapshot);
+      return { count: snapshot.count };
+    }));
     projectHistory = log.projectHistory;
     deliveryEvidence = log.deliveryEvidence;
     decide = model.directModel(ctx, { herEffort: cfg.herEffort, maxTokens: cfg.maxTokens });
