@@ -292,7 +292,16 @@ export function createDirect(ctx, {
           return createToolResultMessage({ callId, content: result.content, isError: !!(result.isError || result.value?.error) });
         });
         const units = [...batch.confirmed].filter(id => returns.some(m => m.toolCallId === id && !m.isError));
-        save({ returns, units });
+        const previous = history.version;
+        const revision = save({ returns, units });
+        // A standalone quiet closes an earlier decision. Its acknowledgement
+        // adds a history row, but no external fact. Carry a live decision
+        // across this one append only. Never bridge a gap or a changed input.
+        if (done && calls.length === 1 && calls[0].name === 'quiet' &&
+            !returns[0]?.isError && results[0]?.result.value?.status === 'quiet' &&
+            !invalid() && current?.validThrough === previous && revision === previous + 1) {
+          current.validThrough = revision;
+        }
         stats.returned += results.length;
         stats.failures += results.filter(({ result }) => result.isError || result.value?.error).length;
         audit('direct-returned', { count: returns.length, confirmed: units.length, version: history.version });
@@ -389,6 +398,7 @@ export function createDirect(ctx, {
         }
       }
       const version = history.version;
+      controller.validThrough = version;
       controller.generation = ++stats.decisions;
       if (flight.size) stats.overlap++;
       publish();
@@ -408,7 +418,7 @@ export function createDirect(ctx, {
       });
       account(answer.usage);
       if (closed || signal.aborted || current !== controller || channel.hasUnread() ||
-          base.identity !== identity() || accepting || history.version !== version) return;
+          base.identity !== identity() || accepting || history.version !== controller.validThrough) return;
       route = answer.selection;
       current = undefined;
       if (answer.finish === 'max-tokens') {

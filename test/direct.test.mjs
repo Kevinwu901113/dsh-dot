@@ -680,3 +680,65 @@ test('a failed operation stays failed during and after the rest of its batch', a
   assert.equal(first(h.requests[2]).isError, true);
   assert.equal(h.requests[2].messages.find(m => m.toolCallId === 'other').isError, false);
 });
+
+for (const entry of ['progress', 'interruption', 'withdrawal']) {
+  test('a late quiet receipt preserves the validity of the current decision after ' + entry, async t => {
+    let answer;
+    const h = await setup(t, [
+      [read('notice')], [quiet('pause')],
+      async function* () {
+        yield { type: 'block-end', index: 0, block: send('answer', '在 602 报到。') };
+        await answer.promise;
+        yield { type: 'finish', reason: { kind: 'tool-calls' } };
+      },
+      [quiet('done')],
+    ]);
+    const delayed = h.hold();
+    answer = h.hold();
+    let pending = false;
+    t.after(h.root.on('tools/execute', async (exec, next) => {
+      if (exec.callId === 'pause') {
+        pending = true;
+        await delayed.promise;
+      }
+      return next();
+    }));
+    h.hear('帮我查看通知，告诉我在哪个教室报到。');
+    await until(() => h.device.length === 1, 'device never started');
+    const device = h.device[0];
+    if (entry === 'progress') device.stdout.write('正在查看通知。');
+    else h.hear('我先去换衣服，你看完告诉我。');
+    await until(() => pending && h.runtime.snapshot().inFlight === 2, 'quiet did not enter DSH');
+    assert.equal(h.requests.length, 2);
+    device.stdout.write('地点为 602。');
+    device.finish();
+    await until(() => h.requests.length === 3 && h.runtime.snapshot().inFlight === 1, 'device result missing');
+    const request = h.requests[2];
+    assert.match(visible(request), /地点为 602/);
+    assert.equal(request.signal.aborted, false);
+    const version = h.runtime.snapshot().version;
+    delayed.resolve();
+    await until(() => h.runtime.snapshot().inFlight === 0, 'quiet receipt still pending');
+    const after = h.runtime.snapshot();
+    assert.equal(after.version, version + 1);
+    const state = h.history();
+    const rows = state.accounts[state.active];
+    assert.equal(rows.filter(row => row.returns?.[0].toolCallId === 'pause').length, 1);
+    assert.equal(rows.filter(row => row.returns?.[0].toolCallId === 'notice').length, 1);
+    const withdrawn = entry === 'withdrawal';
+    if (withdrawn) h.hear('我看到了，不用再告诉我了。');
+    answer.resolve();
+    await until(() => !h.runtime.busy, 'the judgment never settled');
+    const received = h.peer.map(item => item.value);
+    t.diagnostic(JSON.stringify({ entry, versions: [version, after.version], aborted: request.signal.aborted,
+      requests: h.requests.length, delivered: received, stale: h.runtime.snapshot().stale,
+      error: h.runtime.snapshot().error, device: h.device.length }));
+    assert.equal(request.signal.aborted, withdrawn);
+    assert.equal(h.requests.length, 4);
+    assert.equal(h.runtime.snapshot().stale, Number(withdrawn));
+    assert.deepEqual(received, withdrawn ? [] : ['在 602 报到。']);
+    if (withdrawn) assert.match(visible(h.requests[3]), /不用再告诉我了/);
+    assert.equal(h.device.length, 1);
+    assert.equal(h.runtime.snapshot().error, null);
+  });
+}
