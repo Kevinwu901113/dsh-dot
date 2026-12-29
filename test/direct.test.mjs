@@ -742,3 +742,35 @@ for (const entry of ['progress', 'interruption', 'withdrawal']) {
     assert.equal(h.runtime.snapshot().error, null);
   });
 }
+
+test('one clipped send keeps the actual result for each bubble without taking space from the device', async t => {
+  const { createDirectHistory, projectHistory } = await import('../src/trunk/direct-history.js');
+  const first = '明天' + '甲'.repeat(420);
+  for (const uncertain of [false, true]) {
+    const h = await setup(t, [[send('s', first, '南门', '带相机')], [quiet('q')]]);
+    h.qq.onSend = (to, value) => {
+      if (value === first) { h.peer.push({ to, value }); return { sent: 1 }; }
+      throw Object.assign(new Error('连接中断'), { sent: uncertain });
+    };
+    h.hear('帮我看一下明天的安排。');
+    await h.idle(2);
+    assert.deepEqual(h.attempts.map(x => x.value), [first, '南门']);
+    const stored = h.history();
+    const records = stored.accounts[stored.active];
+    const row = records.find(r => r.returns?.[0]?.toolCallId === 's');
+    const receipt = { to: 'user:2', bubbles: ['confirmed', uncertain ? 'unknown' : 'failed', 'unsent'] };
+    assert.deepEqual(row.delivery, [receipt]);
+    const native = row.returns[0].content[0].text;
+    assert(native.includes(first));
+    assert.equal(text(h.requests[1].messages.find(m => m.toolCallId === 's')), native);
+    const file = join(h.home, 'dsh-dot-direct.json');
+    const history = createDirectHistory(file);
+    const original = history.read();
+    assert.equal(text(projectHistory(original).find(m => m.toolCallId === 's')), native);
+    const limit = Buffer.byteLength(JSON.stringify(original)) - 350;
+    const small = history.read(limit);
+    assert(Buffer.byteLength(JSON.stringify(small)) <= limit);
+    assert.deepEqual(JSON.parse(text(projectHistory(small).find(m => m.toolCallId === 's'))), receipt);
+    assert.deepEqual(history.read(), original);
+  }
+});

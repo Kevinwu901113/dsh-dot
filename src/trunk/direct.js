@@ -43,7 +43,7 @@ export function createDirect(ctx, {
   const statusFile = join(dshHome(), 'dsh-dot-direct-status.json');
   let published;
   const stats = { decisions: 0, stale: 0, tokens: 0, unreported: 0, actions: 0, returned: 0, failures: 0, confirmed: 0, progress: 0, overlap: 0 };
-  let kit, host, history, projectHistory, decide, turn, current, toolsNow = [], route;
+  let kit, host, history, projectHistory, deliveryEvidence, decide, turn, current, toolsNow = [], route;
   let closed = false, loaded = false, error = null, stopped, accepting = 0;
   let input = Promise.resolve(), settling = 0, epoch = 0, dirty = false, queued = false, offReady;
   const scope = () => local.getStore()?.scope ?? turn;
@@ -276,7 +276,7 @@ export function createDirect(ctx, {
         entered = true;
         const { results, concluded: done } = await local.run(batch, () => kit.execute({
           calls, signal: batch.controller.signal, before, onProgress: observe,
-          onStage: (id, phase, result) => batch.stages.set(id, { phase, result }),
+          onStage: (id, phase, result, pending) => batch.stages.set(id, { phase, result, pending }),
           current: () => !invalid() && host.current() && !channel.hasUnread() && !accepting,
         }));
         const returns = results.map(({ callId, result }, i) => {
@@ -293,7 +293,8 @@ export function createDirect(ctx, {
         });
         const units = [...batch.confirmed].filter(id => returns.some(m => m.toolCallId === id && !m.isError));
         const previous = history.version;
-        const revision = save({ returns, units });
+        const delivery = results.map(({ result }, i) => deliveryEvidence(calls[i], result));
+        const revision = save({ returns, units, ...(delivery.some(Boolean) && { delivery }) });
         // A standalone quiet closes an earlier decision. Its acknowledgement
         // adds a history row, but no external fact. Carry a live decision
         // across this one append only. Never bridge a gap or a changed input.
@@ -510,6 +511,7 @@ export function createDirect(ctx, {
     history = log.createDirectHistory(file, { legacy, evidence, logger });
     isolate();
     projectHistory = log.projectHistory;
+    deliveryEvidence = log.deliveryEvidence;
     decide = model.directModel(ctx, { herEffort: cfg.herEffort, maxTokens: cfg.maxTokens });
     toolsNow = kit.startupNames();
     if (!toolsNow.includes('send') || toolsNow.some(n => n === 'hand' || n === 'interrupt_agent')) {

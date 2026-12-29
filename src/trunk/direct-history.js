@@ -217,10 +217,49 @@ function tail(rows, limit, recovered, retain = false) {
   return rows.slice(start);
 }
 
+// Preserve the channel's per-bubble outcome separately from its prose. Only
+// an exact ordered match can refer back to the original arguments. Images,
+// transformed text and per-item losses retain the ordinary native receipt.
+export function deliveryEvidence(call, result) {
+  const v = result.value;
+  if (call.name !== 'send' || result.isError || !v?.to || v.pictures?.length || v.lost?.length ||
+      !(v.failed || v.unknown?.length || v.unsent?.length)) return;
+  const { bubbles, images, sticker } = JSON.parse(call.arguments);
+  if (!bubbles?.length || images?.length || sticker) return;
+  const { said = [], unknown = [], unsent = [] } = v;
+  if (!sameIds(bubbles, [...said, ...unknown, ...unsent])) return;
+  const states = [...said.map(() => 'confirmed'), ...unknown.map(() => 'unknown'),
+    ...unsent.map((_, i) => v.failed && i === 0 ? 'failed' : 'unsent')];
+  return { to: v.to, bubbles: states };
+}
+
+// The extra facts are local to their result row and never take space away
+// from an observation. Prefer them only over a *truncated* send result.
+function compactReceipt(evidence, call, seen) {
+  if (call?.name !== 'send' || !evidence || !Array.isArray(evidence.bubbles) ||
+      !/^(user|group):\d+$/.test(evidence.to)) return;
+  const { bubbles } = JSON.parse(call.arguments);
+  const states = evidence.bubbles;
+  if (bubbles?.length !== states.length || !states.every(s => ['confirmed', 'unknown', 'unsent', 'failed'].includes(s))) return;
+  if (states.filter(s => s === 'confirmed').length !== seen.length ||
+      !seen.every(({ message }, i) => states[i] === 'confirmed' && message.source.to === evidence.to &&
+        message.content.length === 1 && message.content[0].text === bubbles[i])) return;
+  return { type: 'text', text: JSON.stringify({ to: evidence.to, bubbles: states }) };
+}
+
 // A large device result should not push the live request out of context. Keep the native call
 // and result identities and label omissions explicitly. The full result stays on disk.
 function windowOf(rows, limit, recovered) {
   if (limit < 2) return [];
+  const delivery = new Map();
+  if (rows.some(r => r.delivery)) {
+    rows = rows.map(r => {
+      if (!r.delivery) return r;
+      const { delivery: evidence, ...row } = r;
+      row.returns.forEach((m, i) => { if (evidence[i]) delivery.set(m.toolCallId, evidence[i]); });
+      return row;
+    });
+  }
   const latest = rows.findLast(isUser);
   const overflow = () => Object.assign(new RangeError('当前输入与必要的工具记录超出历史窗口'), { code: 'HISTORY_TOO_LARGE' });
   const inputBytes = latest ? bytes([latest]) : 0;
@@ -253,7 +292,21 @@ function windowOf(rows, limit, recovered) {
     if (bytes(excerpt(mid)) <= limit) low = mid;
     else high = mid - 1;
   }
-  return excerpt(low);
+  const view = excerpt(low);
+  if (delivery.size) {
+    const { groups, bubbles } = index(current, recovered);
+    for (const [id, evidence] of delivery) {
+      const group = groups.get(id);
+      if (group?.end === undefined) continue;
+      const n = group.row.actions.findIndex(a => a.id === id);
+      const original = current[group.end].returns[n];
+      const clipped = view[group.end].returns[n];
+      if (original.content.length !== 1 || original.content[0] === clipped.content[0]) continue;
+      const block = compactReceipt(evidence, group.row.actions[n], bubbles.get(id) ?? []);
+      if (block && bytes(block) <= bytes(clipped.content[0])) clipped.content = [block];
+    }
+  }
+  return view;
 }
 
 /**
@@ -351,23 +404,26 @@ export function createDirectHistory(file, { legacy, evidence, logger, maxBytes =
   };
 }
 
-// A foreground command explains what is still being worked on. Only
-// annotate the latest interruption within an uninterrupted owner chat.
-// A tool's general payload (e.g. file contents or a draft) is not a label.
-function interruptedTerminal(records, groups, peer) {
+// Track the uninterrupted owner chat. Each live device can contribute
+// its own address without displacing the last foreground command.
+function privateInterval(records, groups, peer) {
   if (!peer?.self || !peer.owner) return;
-  let personal = false, command, interrupted;
+  let from, until, command, interrupted;
   for (const [i, row] of records.entries()) {
     if (isUser(row)) {
       const src = row.arrival.source;
-      personal = src?.self === peer.self && src.place === peer.owner && src.replyTo === peer.owner && !src.idle;
-      if (!personal) command = interrupted = undefined;
+      if (src?.self !== peer.self || src.place !== peer.owner || src.replyTo !== peer.owner || src.idle) {
+        from = until = command = interrupted = undefined;
+        continue;
+      }
+      from ??= i;
+      until = i;
       if (command && (groups.get(command.id).end ?? Infinity) > i) interrupted = command;
-    } else if (personal && row.actions?.length === 1 && row.actions[0].name === 'bash') {
+    } else if (from !== undefined && row.actions?.length === 1 && row.actions[0].name === 'bash') {
       command = row.actions[0];
     }
   }
-  return interrupted;
+  return { from, until, terminal: interrupted };
 }
 
 /** Native DSH messages only. Tool calls and their native results are adjacent, even if the user
@@ -377,7 +433,7 @@ export function projectHistory(records, selection, partial = new Map(), stages =
   const source = { provider: selection?.provider || 'dsh-dot', model: selection?.model || 'direct-history' };
   const assistant = content => createAssistantMessage({ source, content });
   const text = value => ({ type: 'text', text: JSON.stringify(value) });
-  const terminal = interruptedTerminal(records, groups, peer);
+  const interrupted = privateInterval(records, groups, peer);
   const out = [];
   for (const [i, row] of records.entries()) {
     if (isBubble(row)) {
@@ -418,12 +474,17 @@ export function projectHistory(records, selection, partial = new Map(), stages =
         }
       } else if (end === undefined || records.slice(i + 1, end).some(r => isUser(r) || r.actions)) {
         const pending = row.actions.map(call => {
-          const { id, name, arguments: args } = call;
+          const { id, name } = call;
           const phase = stages.get(id)?.phase;
           // Completion belongs at the later return, independently of whether
           // it succeeded. An open row after a restart is not a live process.
-          if (call === terminal && args.length <= 512 && (phase === 'executing' || end !== undefined)) {
-            return { id, name, arguments: args, ...(phase && { phase }) };
+          if (call === interrupted?.terminal && call.arguments.length <= 512 && (phase === 'executing' || end !== undefined)) {
+            return { id, name, arguments: call.arguments, ...(phase && { phase }) };
+          }
+          const address = stages.get(id)?.pending;
+          if (address && phase === 'executing' && end === undefined && row.actions.length === 1 &&
+              call.arguments.length <= 512 && i > interrupted?.from && i < interrupted.until) {
+            return { id, name, arguments: JSON.stringify(address), phase };
           }
           return phase ? [id, name, phase] : [id, name];
         });

@@ -29,6 +29,25 @@ const KINDS = [['switch', /Switch|Toggle/i], ['check', /CheckBox/i], ['radio', /
 const KEYS = { back: 'BACK', home: 'HOME', enter: 'ENTER', delete: 'BACKSPACE', recent: 'APP_SWITCH' };
 const DISTANCE = { short: 0.25, half: 0.5, long: 0.75 };
 const DIRECTIONS = ['up', 'down', 'left', 'right'];
+// Copy any address as printed. A bare string of digits is text, including when no label matches.
+function address(value) {
+  if (typeof value !== 'string') return value;
+  const s = value.trim();
+  if (s.startsWith('「') && s.endsWith('」')) return s.slice(1, -1);
+  if (/^\[[1-9]\d*\]$/.test(s)) return Number(s.slice(1, -1));
+  if (/^\(.*\)$|^\[.*\]$/.test(s)) {
+    const xy = s.slice(1, -1).split(',');
+    if (xy.length === 2 && xy.every((v) => /^-?\d+(?:\.\d+)?$/.test(v.trim()))) return xy.map(Number);
+  }
+  return s;
+}
+
+function reference(value) {
+  const target = address(value);
+  if (Number.isSafeInteger(target) && target > 0) return value;
+  if (Array.isArray(target) && target.length === 2 && target.every(Number.isFinite)) return value;
+}
+
 const squash = (s) => String(s ?? '').replace(/\s+/g, '').toLowerCase();
 /** One line of phone.said (key=text), filled. */
 export const said = (key, vars = {}) => { const t = table('phone.said')[key]; return t === undefined ? key : fill(t, vars, 'phone.said'); };
@@ -288,19 +307,6 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
     if (!hits.length) return { why: 'not.found', vars: { text } };
     const choices = hits.slice(0, 8);
     return { why: 'many', choices, vars: { text, count: hits.length, list: choices.map(describe).join('、') } };
-  }
-
-  // Copy any address as printed. A bare string of digits is text, including when no label matches.
-  function address(value) {
-    if (typeof value !== 'string') return value;
-    const s = value.trim();
-    if (s.startsWith('「') && s.endsWith('」')) return s.slice(1, -1);
-    if (/^\[[1-9]\d*\]$/.test(s)) return Number(s.slice(1, -1));
-    if (/^\(.*\)$|^\[.*\]$/.test(s)) {
-      const xy = s.slice(1, -1).split(',');
-      if (xy.length === 2 && xy.every((v) => /^-?\d+(?:\.\d+)?$/.test(v.trim()))) return xy.map(Number);
-    }
-    return s;
   }
 
   const inside = (p, box) => box && p.x >= box.x && p.y >= box.y && p.x < box.x + box.w && p.y < box.y + box.h;
@@ -679,6 +685,13 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
 export function toolDefs() {
   const target = { anyOf: [{ type: 'integer' }, { type: 'string' }, { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2 }] };
   const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
+  const pending = {
+    phone_look: ({ zoom }) => reference(zoom) !== undefined && { zoom },
+    phone_tap: ({ target, hold, twice }) => reference(target) !== undefined && { target, hold, twice },
+    phone_key: ({ key }) => Object.hasOwn(KEYS, key) && { key },
+    phone_swipe: ({ direction, on, to }) => to === undefined && DIRECTIONS.includes(direction) &&
+      { direction, on: reference(on) },
+  };
   return [
     ['phone_look', 'phone.look-tool', obj({ image: { type: 'boolean' }, zoom: target })],
     ['phone_tap', 'phone.tap-tool', obj({ target, hold: { anyOf: [{ type: 'number' }, { type: 'boolean' }] }, twice: { type: 'boolean' }, image: { type: 'boolean' } }, ['target'])],
@@ -687,5 +700,5 @@ export function toolDefs() {
     ['phone_key', 'phone.key-tool', obj({ key: { type: 'string', enum: Object.keys(KEYS) } }, ['key'])],
     ['phone_open', 'phone.open-tool', obj({ app: { type: 'string' }, link: { type: 'string' }, fresh: { type: 'boolean' }, image: { type: 'boolean' } })],
     ['phone_wait', 'phone.wait-tool', obj({ appear: { type: 'string' }, gone: { type: 'string' }, seconds: { type: 'number', minimum: 1, maximum: WAIT_MAX_S }, image: { type: 'boolean' } })],
-  ].map(([name, id, parameters]) => ({ name, parameters, description: prompt(id, { lines: LINES_MAX, until: UNTIL_MAX, max: WAIT_MAX_S, hold: HOLD_MAX_S, move: MOVE_MAX_S }) }));
+  ].map(([name, id, parameters]) => ({ name, parameters, dotPending: pending[name], description: prompt(id, { lines: LINES_MAX, until: UNTIL_MAX, max: WAIT_MAX_S, hold: HOLD_MAX_S, move: MOVE_MAX_S }) }));
 }

@@ -459,7 +459,8 @@ export function createDirectTools(ctx, {
     if (denied) throw Error(denied);
     if (!exec.dotCurrent()) throw Error('判断已失效，暂停旧操作');
     exec.dotObserve = progress(exec);
-    call.onStage?.(exec.callId, 'executing');
+    const pending = exec.definition.dotPending?.(exec.arguments);
+    call.onStage?.(exec.callId, 'executing', undefined, pending);
     return next();
   });
   scope.ctx.on('tools/result', (exec, result) => {

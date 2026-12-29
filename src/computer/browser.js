@@ -438,9 +438,15 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
 /** The tools' descriptions and parameters, as registered (descriptions in src/prompts/computer.<name>-tool.txt). */
 export function toolDefs() {
   const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
+  const pending = {
+    browser_open: ({ tab, url }) => tab ? { tab } : ['back', 'forward', 'reload'].includes(url) && { url },
+    browser_act: ({ do: action, target }) => ({
+      do: action, ...(typeof target === 'string' && REF.test(target) && { target }),
+    }),
+  };
   return [
     ['browser_open', 'computer.open-tool', obj({ url: { type: 'string' }, new_tab: { type: 'boolean' }, tab: { type: 'integer', minimum: 1 }, image: { type: 'boolean' } })],
     ['browser_look', 'computer.look-tool', obj({ find: { type: 'string' }, image: { type: 'boolean' } })],
     ['browser_act', 'computer.act-tool', obj({ do: { type: 'string', enum: DOS }, target: { type: 'string' }, text: { type: 'string' }, account: { type: 'string' }, enter: { type: 'boolean' }, gone: { type: 'string' }, files: { type: 'array', items: { type: 'string' } }, seconds: { type: 'number', minimum: 1, maximum: WAIT_MAX_S }, image: { type: 'boolean' } }, ['do'])],
-  ].map(([name, id, parameters]) => ({ name, parameters, description: prompt(id, { act: ACT_MAX, look: LOOK_MAX, find: FIND_MAX, max: WAIT_MAX_S, downloads: DOWNLOADS, home: HOME }) }));
+  ].map(([name, id, parameters]) => ({ name, parameters, dotPending: pending[name], description: prompt(id, { act: ACT_MAX, look: LOOK_MAX, find: FIND_MAX, max: WAIT_MAX_S, downloads: DOWNLOADS, home: HOME }) }));
 }
