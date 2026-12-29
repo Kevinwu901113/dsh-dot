@@ -520,3 +520,274 @@ test('screen: a state-only change cannot be reported as the same screen', () => 
   assert.notEqual(before.sig, layout([{ ...item, control: { group: 1 } }]).sig);
   assert.notEqual(before.sig, layout([item, { ...item, y: 500 }], { max: 1 }).sig);
 });
+
+import { createValve } from '../src/trunk/gate.js';
+const printedRow = (words='复诊', y=300, extra={}) => ({ words, x:320, y, type:B, ...extra });
+const printedLabel = '[1] 按钮「复诊」(320,300)';
+const quoteScreen = async (screen, ref=printedLabel) => {
+  const f = fake({ screens: { chat: screen } });
+  const v = await f.run('phone_look', {});
+  assert.ok(lines(v).includes(ref));
+  return f;
+};
+
+test('printed: the same ordinary tap reaches the same destination and receipt as its number', async () => {
+  const a = await quoteScreen([printedRow()]), b = await quoteScreen([printedRow()]);
+  const input = { target: printedLabel }, num = { target: '[1]' };
+  assert.equal(await a.tools.lands('phone_tap', input), await b.tools.lands('phone_tap', num));
+  assert.deepEqual(await a.run('phone_tap', input), await b.run('phone_tap', num));
+  assert.deepEqual(a.calls, [['tap',320,300]]);
+  assert.deepEqual(a.calls, b.calls);
+});
+
+test('printed: no inferred index from a partial, changed or padded string', async () => {
+  for (const target of ['[1] 按钮「复诊」', printedLabel+' ', ' '+printedLabel,
+      printedLabel.replace('300','301'), printedLabel.replace('复诊','复检'),
+      printedLabel.replace(' ','\t'), printedLabel.replace('[1]','[2]'), '1']) {
+    const f = await quoteScreen([printedRow()]);
+    assert.ok((await f.run('phone_tap', {target})).error, target);
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test('printed: literal, quoted literal, numeric text, number and coordinate keep their meanings', async () => {
+  for (const [target,y] of [['1',450], ['[1]',300], [1,300], ['复诊',300],
+      ['「1」',450], ['[320,450]',450], [[320,450],450]]) {
+    const f = await quoteScreen([printedRow(),printedRow('1',450)]);
+    assert.ok(!(await f.run('phone_tap', {target})).error);
+    assert.deepEqual(f.calls, [['tap',320,y]]);
+  }
+});
+
+test('printed: explicit literal can select the literal even when it resembles a printed address', async () => {
+  const f = await quoteScreen([printedRow(),printedRow(printedLabel,450)]);
+  assert.ok((await f.run('phone_tap', {target:printedLabel})).error);
+  assert.deepEqual(f.calls, []);
+  await f.run('phone_tap', {target:'「'+printedLabel+'」'});
+  assert.deepEqual(f.calls, [['tap',320,450]]);
+});
+
+test('printed: competing raw text, substring, split row or numerical label fails closed', async () => {
+  for (const other of [
+    printedRow(printedLabel,450), printedRow('标签'+printedLabel,450),
+    printedRow(printedLabel.replace(' ','\t'),450), printedRow('[1]',450),
+    printedRow(printedLabel.substring(4),450,{control:{row:printedLabel.substring(0,4)}}),
+    printedRow('复诊',450)
+  ]) {
+    const f = await quoteScreen([printedRow(),other]);
+    const args = {target:printedLabel};
+    await f.tools.lands('phone_tap',args);
+    assert.ok((await f.run('phone_tap',args)).error, other.words);
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test('printed: no access through another session or without an observation', async () => {
+  const f = await quoteScreen([printedRow()]);
+  assert.ok((await f.tools.run('phone_tap', {target:printedLabel}, {})).error);
+  assert.deepEqual(f.calls, []);
+  const g = fake({screens:{chat:[printedRow()]}});
+  assert.ok((await g.run('phone_tap', {target:printedLabel})).error);
+  assert.deepEqual(g.calls, []);
+});
+
+test('printed: fresh screen checks stop stale bindings after lands, including a spoofed literal', async () => {
+  for (const items of [
+    [printedRow('取消')], [printedRow('复诊',301)], [printedRow(),printedRow('复诊',450)],
+    [printedRow(),printedRow(printedLabel,450)], [printedRow('复诊',300,{window:17})],
+    [printedRow('复诊',300,{control:{rid:'old',row:'另一条'}})]
+  ]) {
+    const input = {target:printedLabel};
+    const g = fake({screens:{chat:[printedRow()], next:items}});
+    await g.run('phone_look', {});
+    await g.tools.lands('phone_tap', input);
+    g.state.at='next';
+    assert.ok((await g.run('phone_tap',input)).error);
+    assert.deepEqual(g.calls,[]);
+  }
+});
+
+test('printed: app change or revoked judgement prevents the tap', async () => {
+  const f = await quoteScreen([printedRow()]);
+  const args = {target:printedLabel};
+  await f.tools.lands('phone_tap',args);
+  f.state.app = {pkg:'other.app'};
+  assert.ok((await f.run('phone_tap',args)).error);
+  assert.deepEqual(f.calls,[]);
+  const g = await quoteScreen([printedRow()]);
+  const input = {target:printedLabel};
+  await g.tools.lands('phone_tap',input);
+  assert.ok((await g.tools.run('phone_tap',input,undefined,{dotCurrent:()=>false})).error);
+  assert.deepEqual(g.calls,[]);
+});
+
+test('printed: empty, masked, truncated, invisible-control and disabled content is not an alias', async () => {
+  for (const row of [
+    printedRow(''), printedRow('••••',300,{password:true}), printedRow('甲'.repeat(41)),
+    printedRow('甲\u202e乙'), printedRow('复诊',300,{disabled:true}), printedRow('编辑',300,{type:E})
+  ]) {
+    const f = fake({screens:{chat:[row]}});
+    const target = lines(await f.run('phone_look', {})).find(v=>v.startsWith('[1] '));
+    assert.ok(target);
+    const args = { target };
+    await f.tools.lands('phone_tap', args);
+    assert.ok((await f.run('phone_tap',args)).error);
+    assert.deepEqual(f.calls,[]);
+  }
+});
+
+test('printed: real valve refuses money on either reference and accepts an ordinary tap', async t => {
+  const f = fake({screens:{chat:[printedRow('确认支付'),printedRow('复诊',450)]}});
+  const caller = {};
+  const display = lines(await f.tools.run('phone_look',{},caller));
+  t.after(registerLands('phone_tap',(input,session)=>f.tools.lands('phone_tap',input,session)));
+  const valve = createValve({audit:()=>{}});
+  const a = await valve('phone_tap',{target:display.find(v=>v.startsWith('[1] '))},caller);
+  const b = await valve('phone_tap',{target:'[1]'},caller);
+  assert.ok(a);
+  assert.equal(a,b);
+  assert.equal(await valve('phone_tap',{target:display.find(v=>v.startsWith('[2] '))},caller),'');
+  assert.deepEqual(f.calls,[]);
+});
+
+test('printed: independent counterexample for a lands check on an unresolved target', async t => {
+  const button = printedRow('复诊', 300, {control:{rid:'action',type:B,name:'test',row:'立即支付'}});
+  const f = fake({screens:{chat:[button], blocked:[printedRow('稍等')]}});
+  const caller = {};
+  const args = {target:printedLabel};
+  await f.tools.run('phone_look',{},caller);
+  t.after(registerLands('phone_tap',(input,session)=>f.tools.lands('phone_tap',input,session)));
+  const valve = createValve({audit:()=>{}});
+  assert.ok(await valve('phone_tap',args,caller));
+  f.state.at = 'blocked';
+  const denial = await valve('phone_tap',args,caller);
+  f.state.at = 'chat';
+  if (!denial) await f.tools.run('phone_tap',args,caller);
+  assert.deepEqual(f.calls,[]);
+});
+
+test('printed: a successful check is scoped to one original argument, session, and display', async () => {
+  const f = await quoteScreen([printedRow()]);
+  const a = {target:printedLabel};
+  await f.tools.lands('phone_tap',a);
+  assert.ok((await f.run('phone_tap',{...a})).error);
+  assert.deepEqual(f.calls, []);
+  await f.tools.lands('phone_tap',a);
+  await f.run('phone_look',{});
+  assert.ok((await f.run('phone_tap',a)).error);
+  assert.deepEqual(f.calls, []);
+  await f.tools.lands('phone_tap',a);
+  a.target = '[1]';
+  assert.ok((await f.run('phone_tap',a)).error);
+  assert.deepEqual(f.calls, []);
+});
+
+test('printed: distinct simultaneous checks never become a shared last address', async () => {
+  const f = await quoteScreen([printedRow(),printedRow('复检',450)]);
+  const a = {target:printedLabel};
+  const b = {target:'[2] 按钮「复检」(320,450)'};
+  await Promise.all([a,b].map((input)=>f.tools.lands('phone_tap',input)));
+  await f.run('phone_tap',b);
+  assert.deepEqual(f.calls,[['tap',320,450]]);
+  assert.ok((await f.run('phone_tap',a)).error);
+  assert.deepEqual(f.calls,[['tap',320,450]]);
+});
+
+test('printed: changed hidden action is rejected even with identical text and coordinates', async () => {
+  const action = (row) => printedRow('复诊',300,{control:{rid:'action',type:B,name:'test',row}});
+  const f = fake({screens:{chat:[action('普通')], next:[action('立即支付')]}});
+  const a = {target:printedLabel};
+  await f.run('phone_look',{});
+  const line = await f.tools.lands('phone_tap',a);
+  assert.match(line,/普通/);
+  f.state.at = 'next';
+  assert.ok((await f.run('phone_tap',a)).error);
+  assert.deepEqual(f.calls,[]);
+});
+
+test('printed: a stale rejected alias must not become a raw literal', async () => {
+  const f = fake({screens:{chat:[printedRow(),printedRow(printedLabel,450)], next:[printedRow(printedLabel,450)]}});
+  const a = {target:printedLabel};
+  await f.run('phone_look',{});
+  await f.tools.lands('phone_tap',a);
+  f.state.at = 'next';
+  await f.run('phone_look',{});
+  assert.ok((await f.run('phone_tap',a)).error);
+  assert.deepEqual(f.calls,[]);
+});
+
+test('printed: baseline number retains hidden control context when the target vanishes', async t => {
+  const button = printedRow('复诊',300,{control:{rid:'action',type:B,name:'test',row:'立即支付'}});
+  const f = fake({screens:{chat:[button],blocked:[printedRow('稍等')]}});
+  const caller = {};
+  const a = {target:'[1]'};
+  await f.tools.run('phone_look',{},caller);
+  t.after(registerLands('phone_tap',(input,session)=>f.tools.lands('phone_tap',input,session)));
+  const valve = createValve({audit:()=>{}});
+  assert.ok(await valve('phone_tap',a,caller));
+  f.state.at='blocked';
+  assert.match(await valve('phone_tap',a,caller),/立即支付/);
+  assert.deepEqual(f.calls,[]);
+});
+
+test('printed: transient app switch cannot rebind the alias when the window returns', async t => {
+  const button = printedRow('复诊',300,{control:{rid:'action',type:B,name:'test',row:'立即支付'}});
+  const f = fake({screens:{chat:[button]}});
+  const caller = {};
+  const args = {target:printedLabel};
+  await f.tools.run('phone_look',{},caller);
+  t.after(registerLands('phone_tap',(input,session)=>f.tools.lands('phone_tap',input,session)));
+  const valve = createValve({audit:()=>{}});
+  assert.ok(await valve('phone_tap',args,caller));
+  const orig = f.state.app;
+  f.state.app = {pkg:'other.app'};
+  const blocked = await valve('phone_tap',args,caller);
+  f.state.app = orig;
+  if (!blocked) await f.tools.run('phone_tap',args,caller);
+  assert.deepEqual(f.calls,[]);
+});
+
+test('printed: a changed gesture cannot use the original check', async () => {
+  for (const changes of [{hold: 1}, {twice: true}]) {
+    const f = await quoteScreen([printedRow()]);
+    const args = {target: printedLabel};
+    await f.tools.lands('phone_tap', args);
+    Object.assign(args, changes);
+    assert.ok((await f.run('phone_tap',args)).error);
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test('printed: a rotation cannot be mistaken for an unchanged address', async () => {
+  const calls = [];
+  let rotation = 0;
+  const backend = {
+    read: async () => ({ items: [printedRow()], app: {pkg: 'test', name: 'Test'},
+      size: {width: 1080, height: 2400, rotation} }),
+    tap: async (...args) => calls.push(args),
+  };
+  const tools = createPhoneTools({backend});
+  const args = {target: printedLabel};
+  await tools.run('phone_look', {});
+  await tools.lands('phone_tap',args);
+  rotation = 2;
+  assert.ok((await tools.run('phone_tap',args)).error);
+  assert.deepEqual(calls, []);
+});
+
+test('phone: the same control provides its accessible name at every tap address', async t => {
+  const items = itemsFromNodes({ windows: [{ id: 3, root: {
+    cls: B, text: '继续', desc: '立即支付', flags: 'cve', rid: 'action', bounds: [40, 256, 600, 344],
+  } }] });
+  const f = fake({ screens: { chat: items } });
+  const session = {};
+  const view = await f.tools.run('phone_look', {}, session);
+  const row = lines(view).find(line => line.startsWith('[1] '));
+  assert.ok(row && row.includes('继续') && !row.includes('立即支付'));
+  t.after(registerLands('phone_tap', (args, caller) => f.tools.lands('phone_tap', args, caller)));
+  const valve = createValve({ audit: () => {} });
+  for (const target of [row, '[1]', 1, '继续', [320, 300]]) {
+    assert.match(await valve('phone_tap', {target}, session), /立即支付/);
+  }
+  assert.deepEqual(f.calls, []);
+});

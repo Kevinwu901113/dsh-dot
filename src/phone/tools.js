@@ -24,6 +24,7 @@ import { KNOWN_APPS } from './apps.js';
 import { hasCursor, isField } from './typing.js';
 
 export const LINES_MAX = 60, UNTIL_MAX = 8, WAIT_MAX_S = 60, HOLD_MAX_S = 10, MOVE_MAX_S = 20;
+const LABEL_LIMIT = 40;
 const TOP = 100; // the status bar (signal, battery, clock) is not what she is looking at
 const KINDS = [['switch', /Switch|Toggle/i], ['check', /CheckBox/i], ['radio', /RadioButton/i], ['button', /Button/i], ['image', /Image/i], ['tab', /Tab/i], ['web', /WebView/i]];
 const KEYS = { back: 'BACK', home: 'HOME', enter: 'ENTER', delete: 'BACKSPACE', recent: 'APP_SWITCH' };
@@ -93,7 +94,7 @@ export function layout(items, { width = 0, height = 0, max = LINES_MAX, window }
 
 /** One element as she reads it: [n] kind「words」(x,y) and the states that hold. */
 export function itemLine(it) {
-  const words = it.words.length > 40 ? `${head(it.words, 40)}…` : it.words;
+  const words = it.words.length > LABEL_LIMIT ? `${head(it.words, LABEL_LIMIT)}…` : it.words;
   const st = table('phone.kinds');
   const marks = marksOf(it).map((k) => k === 'focused' && !isField(it) ? st.focus : st[k]);
   return `${it.n ? `[${it.n}] ` : ''}${it.kind}「${words}」(${it.x},${it.y})${marks.length ? ` ${marks.join(' ')}` : ''}`;
@@ -310,6 +311,66 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
   }
 
   const inside = (p, box) => box && p.x >= box.x && p.y >= box.y && p.x < box.x + box.w && p.y < box.y + box.h;
+  // A visible caption can differ from the accessible name of its
+  // clickable parent. Let every form of tap present the same evidence
+  // to the valve without altering the screen text or the tap receipt.
+  function tapLabel(t) {
+    const item = t.item ?? t.under;
+    const caption = label(t);
+    if (!item || item.password || isField(item)) return caption;
+    const evidence = [item.control?.name, item.control?.row, item.words]
+      .filter(word => word && !caption.includes(word));
+    return [caption, ...new Set(evidence)].join(' · ');
+  }
+
+  // A tap can quote an item we actually displayed. Never parse its label as a number.
+  // The valve and execution use the same arguments object for one invocation.
+  const checked = new WeakMap();
+
+  // undefined leaves ordinary targets alone. null denotes a conflicting reference.
+  function printedTap(value, r) {
+    if (typeof value !== 'string' || !value.startsWith('[') || value !== value.trim()) return;
+    const matches = shown?.view?.list.filter((i) => itemLine(i) === value);
+    if (!matches?.length) return;
+    const [was] = matches;
+    const ref = '[' + was.n + ']';
+    const literal = squash(value);
+    const conflict = (screen) => screen.items.some((i) => {
+      const words = squash(i.words);
+      return words.includes(literal) || words === ref ||
+        (i.control?.row && squash(i.control.row + i.words) === literal);
+    });
+    const current = r.view?.list[was.n - 1];
+    const ambiguous = (screen) => screen.view.all.filter((i) =>
+      i.kind === was.kind && i.words === was.words).length !== 1;
+    if (matches.length !== 1 || !was.words || was.words.length > LABEL_LIMIT || isField(was) ||
+        was.password || was.disabled || /[\p{Cc}\p{Cf}]/u.test(was.words) ||
+        !current || current.words !== was.words || itemLine(current) !== value || current.window !== was.window ||
+        !!current.control !== !!was.control || !shown.app?.pkg || geometry(shown) !== geometry(r) ||
+        conflict(shown) || conflict(r) || ambiguous(shown) || ambiguous(r)) return null;
+    return ref;
+  }
+
+  async function resolveTap(a, r, checking = false) {
+    const value = a.target;
+    const prior = checked.get(a);
+    checked.delete(a);
+    const ref = printedTap(value, r);
+    if (ref === undefined && !prior) return resolve(value, r, true);
+    // Remember even a failed match so it cannot become a literal on a later frame.
+    if (checking) checked.set(a, { value, shown });
+    const conflict = { why: 'address.conflict', vars: { text: value } };
+    if (!ref || (!checking && (!prior || prior.value !== value || prior.shown !== shown))) return conflict;
+    const screen = shown;
+    const t = await resolve(ref, r, true);
+    if (t.why) return t;
+    const destination = appLine(r.app) + '\n' + tapLabel(t);
+    if (screen !== shown || (!checking && (prior.destination !== destination ||
+        prior.hold !== a.hold || prior.twice !== a.twice))) return conflict;
+    if (checking) checked.set(a, { value, shown, destination, hold: a.hold, twice: a.twice });
+    return t;
+  }
+
   // A literal on a canvas is a request for that text, including any leading zeros.
   // Keep one recognition per frame for the gate and the action. Never pick the first of several.
   let scan;
@@ -427,7 +488,7 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
     },
     async phone_tap(a, check) {
       const before = shown, r = await read();
-      const t = await resolve(a.target, r, true);
+      const t = await resolveTap(a, r);
       if (t.why) return failOn(r, t);
       const s = hold(a.hold);
       check?.();
@@ -647,7 +708,11 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
       return f.app ? said(a.fresh ? 'opened.fresh' : 'opened', { app: appLine(f.app) }) : said('lands.app.none', { app: String(a.app ?? '') });
     }
     const r = await read();
-    const at = async (target) => { const t = await resolve(target, r, tool !== 'phone_swipe'); return t.why ? said('lands.unresolved', { target: JSON.stringify(target), why: said(`lands.why.${t.why}`, t.vars) }) : label(t); };
+    const at = async (target) => {
+      const t = tool === 'phone_tap' ? await resolveTap(a, r, true) : await resolve(target, r, tool !== 'phone_swipe');
+      if (t.why) return said('lands.unresolved', { target: JSON.stringify(target), why: said(`lands.why.${t.why}`, t.vars) });
+      return tool === 'phone_tap' ? tapLabel(t) : label(t);
+    };
     const app = appLine(r.app);
     let what = null;
     if (tool === 'phone_tap') { const s = hold(a.hold); what = said(s ? 'lands.hold' : a.twice ? 'lands.twice' : 'lands.tap', { what: await at(a.target), s }); }
