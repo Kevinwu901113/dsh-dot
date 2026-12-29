@@ -289,7 +289,7 @@ export function createDirect(ctx, {
               base.homePressed = call.name === 'phone_key' && JSON.parse(call.arguments).key === 'home';
             }
           }
-          return createToolResultMessage({ callId, content: result.content, isError: result.isError });
+          return createToolResultMessage({ callId, content: result.content, isError: !!(result.isError || result.value?.error) });
         });
         const units = [...batch.confirmed].filter(id => returns.some(m => m.toolCallId === id && !m.isError));
         save({ returns, units });
@@ -365,14 +365,21 @@ export function createDirect(ctx, {
       // The model gets the same live availability as the admission gate.
       // This is a request projection, not a change to the tool registry.
       const held = occupied();
-      const schemas = registered.filter(tool => !held.has(resource(tool)));
+      const { schemas, jobs } = kit.controlView(registered.filter(tool => !held.has(resource(tool))));
       toolsNow = schemas.map(t => t.name);
       const records = history.read();
       if (!records.some(r => r.arrival?.role === 'user')) throw Object.assign(Error('Context too large'), { code: 'INPUT_LIMIT' });
       // Only the first chunk wakes a decision. Freeze the latest prefix for this request.
       const snapshot = new Map(Array.from(partial, ([id, read]) => [id, read()]));
       const stages = stagesFor(base);
-      const messages = [createSystemMessage(systemNow()), ...projectHistory(records, selection(), snapshot, stages)];
+      const messages = [createSystemMessage(systemNow())];
+      if (jobs.length) {
+        // This request-local observation is independent of chat history.
+        messages.push(createUserMessage({
+          source: { kind: 'dsh-dot', form: 'jobs' }, content: [textBlock(JSON.stringify({ jobs }))],
+        }));
+      }
+      messages.push(...projectHistory(records, selection(), snapshot, stages));
       if (snapshot.size) {
         controller.seen = new Map();
         for (const { role, toolCallId } of messages) {

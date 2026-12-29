@@ -250,7 +250,14 @@ for (const trigger of ['correction', 'first output']) {
     await until(() => h.requests.length === 6 && h.runtime.snapshot().inFlight === 1 &&
       h.runtime.snapshot().thinking === 0, 'stop was not acknowledged while the process was still running');
     const [initial, overlap, running, requested, stopping] = h.requests;
-    assert(initial.tools.some(tool => tool.name === 'job_kill' && JSON.stringify(tool).includes('callId')));
+    assert(!initial.tools.some(tool => tool.name.startsWith('job_')));
+    const stop = overlap.tools.find(tool => tool.name === 'job_kill');
+    assert.deepEqual(stop.parameters.properties.callId.enum, [id]);
+    assert(!stop.parameters.properties.job_id);
+    assert(!overlap.tools.some(tool => ['job_list', 'job_output'].includes(tool.name)));
+    assert(!requested.tools.some(tool => tool.name === 'job_kill'));
+    assert.deepEqual(JSON.parse(text(requested.messages.find(m => m.source?.form === 'jobs'))).jobs,
+      [{ callId: id, state: 'stopping' }]);
     if (trigger === 'first output') {
       const preview = overlap.messages.find(m => m.toolCallId === id);
       assert.deepEqual(JSON.parse(text(preview)), { state: 'pending', partial: '通知首段' });
@@ -297,6 +304,8 @@ test('rebinding retires the old process and blocks both a foreign kill and repla
   assert.equal(h.requests[2].messages.at(-1).isError, true);
   assert.equal(text(h.requests[3].messages.at(-1)), '没有进程');
   assert.doesNotMatch(visible(h.requests[1]), /旧账号的问题/);
+  assert(!h.requests[1].tools.some(tool => tool.name.startsWith('job_')));
+  assert(!h.requests[1].messages.some(m => m.source?.form === 'jobs'));
   proc.finish({ exitCode: null, signal: 'SIGTERM' });
   await h.idle(4);
   h.hear('重新执行');
@@ -530,7 +539,11 @@ test('a live process offers its latest stdout and independent speech, then the c
   const interim = h.requests[2];
   const names = interim.tools.map(tool => tool.name);
   assert(!names.includes('bash'));
-  assert(['job_kill', 'job_list', 'send'].every(name => names.includes(name)));
+  assert(['job_kill', 'send'].every(name => names.includes(name)));
+  assert(!names.includes('job_list'));
+  assert(!names.includes('job_output'));
+  assert.deepEqual(JSON.parse(text(interim.messages.find(m => m.source?.form === 'jobs'))).jobs,
+    [{ callId: 'a', state: 'running' }]);
   const current = interim.messages.find(m => m.toolCallId === 'a');
   assert.deepEqual(JSON.parse(text(current)), { state: 'pending', partial: '3 items\ntotal 107' });
   assert.deepEqual(h.peer.map(m => m.value), ['总和是 107。']);
@@ -539,7 +552,10 @@ test('a live process offers its latest stdout and independent speech, then the c
   await h.idle(5);
   assert.equal(h.device.length, 1);
   assert(h.requests.at(-1).tools.some(tool => tool.name === 'bash'));
+  assert(!h.requests.at(-1).tools.some(tool => tool.name.startsWith('job_')));
+  assert(!h.requests.at(-1).messages.some(m => m.source?.form === 'jobs'));
   assert.match(visible(h.requests.at(-1)), /exit code: 1/);
+  assert.equal(h.requests.at(-1).messages.find(m => m.toolCallId === 'a').isError, true);
 });
 
 test('a completed sibling is visible while a second operation is still running', async t => {
@@ -609,4 +625,58 @@ test('a completed decision consumes an identical late preview but leaves changed
       assert.match(text(h.requests.at(-1).messages.find(m => m.toolCallId === 'b')), /exit code: 1/);
     });
   }
+});
+
+test('background output and stop controls follow the live handle, not its launch call', async t => {
+  const h = await setup(t, [
+    [call('launch', 'bash', { command: 'fixture', run_in_background: true })],
+    [quiet('hold')],
+    [quiet('complete')],
+    [quiet('idle')],
+  ]);
+  h.hear('运行这个命令。');
+  await until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking, 'missing background handle');
+  const active = h.requests[1];
+  const observation = request => JSON.parse(text(request.messages.find(m => m.source?.form === 'jobs'))).jobs;
+  const [job] = observation(active);
+  assert.equal(job.state, 'running');
+  assert.notEqual(job.job_id, 'launch');
+  const control = (request, name) => request.tools.find(tool => tool.name === name);
+  assert(!control(active, 'job_list'));
+  for (const name of ['job_kill', 'job_output']) {
+    const props = control(active, name).parameters.properties;
+    assert.deepEqual(props.job_id.enum, [job.job_id]);
+    assert(!props.callId);
+  }
+  h.device[0].stdout.write('最后一段');
+  h.device[0].finish();
+  await h.idle(3);
+  const completed = h.requests[2];
+  assert(!completed.messages.some(m => m.source?.form === 'jobs'));
+  assert(!control(completed, 'job_kill'));
+  assert(!control(completed, 'job_list'));
+  assert(!control(completed, 'job_output'));
+  assert.match(visible(completed), /最后一段/);
+  assert(!JSON.stringify(h.history()).includes('"form":"jobs"'));
+  h.hear('确认一下。');
+  await h.idle(4);
+  assert(!h.requests[3].messages.some(m => m.source?.form === 'jobs'));
+  assert(!control(h.requests[3], 'job_output'));
+});
+
+test('a failed operation stays failed during and after the rest of its batch', async t => {
+  const h = await setup(t, [[read('bad'), read('other')], [quiet('chat')], [quiet('end')]]);
+  h.hear('看看这两份。');
+  await until(() => h.device.length === 1, 'missing first operation');
+  h.device[0].finish({ exitCode: 1 });
+  await until(() => h.device.length === 2, 'missing second operation');
+  h.hear('第一份能看吗？');
+  await until(() => h.requests.length === 2, 'missing overlap');
+  const first = request => request.messages.find(m => m.toolCallId === 'bad');
+  assert.equal(first(h.requests[1]).isError, true);
+  assert.match(text(first(h.requests[1])), /exit code: 1/);
+  h.device[1].finish();
+  await h.idle(3);
+  assert.equal(first(h.requests[2]).isError, true);
+  assert.equal(h.requests[2].messages.find(m => m.toolCallId === 'other').isError, false);
 });

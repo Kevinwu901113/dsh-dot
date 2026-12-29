@@ -386,10 +386,10 @@ export function projectHistory(records, selection, partial = new Map(), stages =
           if (result) {
             // Only a bounded text snapshot is exposed here. The real receipt,
             // including any images, will be committed once by the original batch.
-            const body = result.content.filter(b => b.type === 'text').map(b => b.text).join('\\n');
+            const body = result.content.filter(b => b.type === 'text').map(b => b.text).join('\n');
             const preview = head(body, 4096);
             const content = [text({ state: 'returned', text: preview, ...(preview !== body && { truncated: true }) })];
-            out.push(createToolResultMessage({ callId: id, content, isError: result.isError }));
+            out.push(createToolResultMessage({ callId: id, content, isError: !!(result.isError || result.value?.error) }));
           } else {
             const observation = { state: 'pending', ...(phase && phase !== 'executing' && { phase }),
               ...(partial.has(id) && { partial: partial.get(id) }) };

@@ -93,16 +93,56 @@ function computerTools(ctx, { progress, identity, onJob, logger }) {
     return job;
   }
 
+  function processes() {
+    checkOwner();
+    const state = job => job.result ? (job.uncertain ? 'uncertain' : 'finished') : job.stopping ? 'stopping' : 'running';
+    return [
+      ...[...foreground.values()].map(job => ({ callId: job.callId, state: state(job) })),
+      ...[...jobs.values()].map(job => ({ job_id: job.id, state: state(job) })),
+    ];
+  }
+
+  // A request observes the existing handles. The registry and native checks
+  // remain authoritative for dispatch, including after a binding changes.
+  function controlView(schemas) {
+    // A final result is already in history. Do not prepend the same
+    // closed handles to every future request.
+    const records = processes().filter(job => !job.job_id || !jobs.get(job.job_id)?.observed);
+    const running = records.filter(job => job.state === 'running');
+    const stoppable = {
+      callId: running.filter(job => job.callId).map(job => job.callId),
+      job_id: running.filter(job => job.job_id).map(job => job.job_id),
+    };
+    const readable = [...jobs.values()].filter(job => !job.waiting && !job.observed).map(job => job.id);
+    const visible = [];
+    for (const original of schemas) {
+      const schema = jobNames.includes(original.name) ? structuredClone(original) : original;
+      if (schema.name === 'job_list') continue;
+      if (schema.name === 'job_output') {
+        if (!readable.length) continue;
+        schema.parameters.properties.job_id.enum = readable;
+      }
+      if (schema.name === 'job_kill') {
+        const fields = Object.keys(stoppable).filter(key => stoppable[key].length);
+        if (!fields.length) continue;
+        for (const [key, ids] of Object.entries(stoppable)) {
+          if (ids.length) schema.parameters.properties[key].enum = ids;
+          else delete schema.parameters.properties[key];
+        }
+        if (fields.length === 1) schema.parameters.required = fields;
+      }
+      visible.push(schema);
+    }
+    return { schemas: visible, jobs: records };
+  }
+
   const controls = [
     fixedTool({
       name: 'job_list', host: 'independent', description: '列出自己的前台 bash 调用号 callId 和后台进程号 job_id。', parameters: {}, output: shellOutput,
       async execute() {
-        checkOwner();
-        const state = job => job.result ? (job.uncertain ? '停止未核实' : '已结束') : job.stopping ? '已请求停止' : '运行中';
-        const lines = [
-          ...[...foreground.values()].map(j => '前台 callId=' + j.callId + ' ' + state(j)),
-          ...[...jobs.values()].map(j => '后台 job_id=' + j.id + ' ' + state(j)),
-        ];
+        const labels = { uncertain: '停止未核实', finished: '已结束', stopping: '已请求停止', running: '运行中' };
+        const lines = processes().map(job =>
+          (job.callId ? '前台 callId=' + job.callId : '后台 job_id=' + job.job_id) + ' ' + labels[job.state]);
         return { text: lines.join('\n') || '没有进程' };
       },
     }),
@@ -111,7 +151,7 @@ function computerTools(ctx, { progress, identity, onJob, logger }) {
       description: '请求停止自己的进程。前台 bash 填原生调用号 callId，后台填 job_id，两者只填一个。实际结果由原进程返回。',
       output: shellOutput,
       parameters: {
-        callId: { type: 'string', description: '当前运行中的前台 bash 调用号，原样使用 job_list 中的 callId。' },
+        callId: { type: 'string', description: '当前运行中的前台 bash 调用号。' },
         job_id: { type: 'string', description: '后台 bash 进程号。' },
         reason: { type: 'string' },
       },
@@ -225,7 +265,7 @@ function computerTools(ctx, { progress, identity, onJob, logger }) {
     },
   });
   return {
-    shell, controls, stopJobs,
+    shell, controls, stopJobs, controlView,
     jobs: () => { checkOwner(); return running().length; },
     hasJobs() { checkOwner(); return jobs.size > 0 || foreground.size > 0; },
     announce(results) {
@@ -444,7 +484,7 @@ export function createDirectTools(ctx, {
       computer.announce(outcome.results);
       return outcome;
     },
-    jobs: computer.jobs, stopJobs: computer.stopJobs,
+    jobs: computer.jobs, stopJobs: computer.stopJobs, controlView: computer.controlView,
     dispose: scope.dispose,
   };
 }
