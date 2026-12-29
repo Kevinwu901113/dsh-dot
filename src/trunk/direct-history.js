@@ -328,11 +328,9 @@ function readCost(call, count) {
   return bytes([{ actions: [call] }, { returns: [receipt], units: [] }]) - 1;
 }
 
-// The same peer and acknowledgement checks apply in both views. While a
-// device returns we may keep the chat still in view before the read. Only
-// an explicit lookup may bridge a prior device operation. Neither path
-// copies old observations, attachment data or appended memory.
-function privateExchanges(rows, recent, limit, recovered, account, continuing = false) {
+// A carried conversation and an explicit lookup use the same peer and
+// acknowledgement checks. Neither copies device contents or appended memory.
+function privateExchanges(rows, recent, limit, recovered, account, continuing = false, observed) {
   const first = recent.findIndex(isUser);
   const omitted = rows.length - recent.length;
   const boundary = omitted + first;
@@ -421,35 +419,74 @@ function privateExchanges(rows, recent, limit, recovered, account, continuing = 
   const prefix = turns.reverse().flat();
   if (continuing) return prefix;
   const count = turns.length;
-  return { prefix, edge: recent, count, input: recent.findLast(isUser).arrival.id, self, place, limit,
+  const input = recent.findLast(isUser).arrival.id;
+  const scope = { edge: recent, input, self, place, limit, within };
+  // A previous action is relevant only if its completed group was cut
+  // out of the very exchange whose reply is still at the window edge.
+  const group = groups.get(observed?.call);
+  let interrupted;
+  const cut = group && group.end < omitted && rows[group.end].returns.some(
+    m => m.toolCallId === observed.call && m.isError === false);
+  const origin = cut && rows.findLast((row, i) => i < group.start && isUser(row));
+  if (origin && origin.arrival.id === turns.at(-1)[0].arrival.id) {
+    const firstSeen = turns.findLastIndex(t => !observed.inputs.has(t[0].arrival.id)) + 1;
+    const answered = turns.findIndex((t, i) => i >= firstSeen && t.length > 1);
+    // Keep what happened after the original answer. Its basis stays
+    // available on demand, outside the immediate exchange.
+    if (answered >= 0 && turns.slice(answered + 1, -1).length) {
+      const arrival = trace(turns.slice(answered + 1), self, place, bubbles);
+      interrupted = { ...scope, prefix: [{ arrival }] };
+    }
+  }
+  return { ...scope, prefix, interrupted, count,
     fits: action => bytes(recent) + bytes(prefix) - 1 + readCost(action, count) <= limit,
   };
 }
 
-// Only the acknowledged read of this private input can open earlier rows.
-// Keep the return itself in its native position and outside the transcript.
+// Keep the most recent displaced reply verbatim, so it can be revised.
+// Earlier replies are represented by receipt counts until a history read.
+function trace(turns, self, place, bubbles) {
+  const latest = turns.flat().findLast(row => row.actions)?.actions.at(-1).id;
+  const receipts = turns.map(turn => {
+    const [stamp, ...lines] = turn[0].arrival.content[0].text.split('\n');
+    const replies = turn.flatMap(row => row.actions ?? []).map(action => ({
+      from: 'user:' + self, to: place,
+      ...(action.id === latest ? { sent: bubbles.get(action.id).map(b => b.message.content[0].text) }
+        : { count: bubbles.get(action.id).length }),
+    }));
+    return [stamp, lines.join('\n'), ...replies];
+  });
+  return createAssistantMessage({
+    source: { provider: 'dsh-dot', model: 'direct-history' },
+    content: [{ type: 'text', text: JSON.stringify(receipts) }],
+  });
+}
+
+// A successful lookup replaces the partial view. Both depend on the
+// same input and contiguous native suffix; new device evidence wins.
 function openedHistory(records, peer) {
-  if (!peer?.opened?.size) return records;
-  const input = records.findLast(isUser)?.arrival;
-  for (const row of records) {
-    for (const receipt of row.returns ?? []) {
-      const view = peer.opened.get(receipt.toolCallId);
-      if (!view || receipt.isError || view.input !== input?.id || view.self !== peer.self ||
-          view.place !== peer.owner || input.source?.place !== view.place ||
-          receipt.content[0]?.text !== JSON.stringify({ count: view.count })) continue;
-      // Do not join an old question to a newer view that has already lost
-      // the intervening delivery. The actual tool observation has priority.
-      if (!isDeepStrictEqual(records.slice(0, view.edge.length), view.edge)) return records;
-      const expanded = [...view.prefix, ...records];
-      if (bytes(expanded) <= view.limit) return expanded;
+  let view = peer?.interrupted;
+  if (peer?.opened?.size) {
+    view = undefined;
+    for (const row of records) {
+      for (const m of row.returns ?? []) {
+        const read = peer.opened.get(m.toolCallId);
+        if (read && !m.isError && m.content[0]?.text === JSON.stringify({ count: read.count })) view = read;
+      }
     }
   }
-  return records;
+  if (!view) return records;
+  const input = records.findLast(isUser)?.arrival;
+  if (!input || input.id !== view.input || view.self !== peer.self || view.place !== peer.owner ||
+      input.source?.place !== view.place || !isDeepStrictEqual(records.slice(0, view.edge.length), view.edge) ||
+      !records.slice(view.edge.length).every(view.within)) return records;
+  const expanded = [...view.prefix, ...records];
+  return bytes(expanded) <= view.limit ? expanded : records;
 }
 
 // A large device result should not push the live request out of context. Keep the native call
 // and result identities and label omissions explicitly. The full result stays on disk.
-function windowOf(rows, limit, recovered, account) {
+function windowOf(rows, limit, recovered, account, interrupted) {
   if (limit < 2) return [];
   const delivery = new Map();
   if (rows.some(r => r.delivery)) {
@@ -470,7 +507,8 @@ function windowOf(rows, limit, recovered, account) {
   }
   const recent = tail(rows, limit, recovered);
   if (recent.some(isUser) || !rows.some(isUser)) return recent;
-  const current = rows.slice(index(rows, recovered).current);
+  const { cuts, current: startOfInput } = index(rows, recovered);
+  const current = rows.slice(startOfInput);
   const results = current.flatMap(r => r.returns ?? []);
   if (!results.length && limit < WINDOW) return recent;
   const excerpt = length => current.map(r => !r.returns ? r : {
@@ -525,6 +563,18 @@ function windowOf(rows, limit, recovered, account) {
     }
   }
   if (!restored || restored !== clippedCount) return view;
+  // A losslessly encoded result can leave room for the native receipts
+  // that were visible before it. Reuse only rows still on disk, contiguous
+  // through this exact input. The projection checks space for the rest.
+  if (interrupted && isUser(current[0]) && interrupted.input === current[0].arrival.id &&
+      account === binding(interrupted.self, interrupted.place) && view.every(interrupted.within)) {
+    const end = startOfInput + 1;
+    const start = end - interrupted.edge.length;
+    if (cuts.includes(start) && isDeepStrictEqual(rows.slice(start, end), interrupted.edge)) {
+      const anchored = rows.slice(start, end - 1).concat(view);
+      if (bytes(anchored) <= limit) return anchored;
+    }
+  }
   const kept = privateExchanges(rows, view, limit, recovered, account, true);
   return kept ? kept.concat(view) : view;
 }
@@ -617,13 +667,13 @@ export function createDirectHistory(file, { legacy, evidence, logger, maxBytes =
       save({ ...state, version: state.version + Number(key === state.active), accounts });
       return state.version;
     },
-    exchanges(records) {
+    exchanges(records, observed) {
       if (!isUser(records.at(-1) ?? {})) return;
-      return privateExchanges(state.accounts[state.active], records, maxBytes, recovered, state.active);
+      return privateExchanges(state.accounts[state.active], records, maxBytes, recovered, state.active, false, observed);
     },
-    read(limit = maxBytes) {
+    read(limit = maxBytes, interrupted) {
       if (!Number.isSafeInteger(limit) || limit < 0) throw new RangeError('Invalid Dot history budget');
-      return structuredClone(windowOf(state.accounts[state.active], limit, recovered, state.active));
+      return structuredClone(windowOf(state.accounts[state.active], limit, recovered, state.active, interrupted));
     },
   };
 }

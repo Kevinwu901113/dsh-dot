@@ -45,6 +45,7 @@ export function createDirect(ctx, {
   const stats = { decisions: 0, stale: 0, tokens: 0, unreported: 0, actions: 0, returned: 0, failures: 0, confirmed: 0, progress: 0, overlap: 0 };
   let kit, host, history, projectHistory, deliveryEvidence, decide, turn, current, toolsNow = [], route;
   let closed = false, loaded = false, error = null, stopped, accepting = 0;
+  let beforeAction;
   let input = Promise.resolve(), settling = 0, epoch = 0, dirty = false, queued = false, offReady;
   const scope = () => local.getStore()?.scope ?? turn;
   const running = () => !!(accepting || dirty || queued || streams.size || flight.size);
@@ -109,6 +110,7 @@ export function createDirect(ctx, {
       turn = undefined;
       dirty = false;
       partial.clear();
+      beforeAction = undefined;
       kit.stopJobs?.();
       reply('');
     }
@@ -160,6 +162,7 @@ export function createDirect(ctx, {
       epoch++;
       turn ??= scene();
       turn.opened.clear();
+      turn.interrupted = undefined;
       if (ticket) ticket.id = arrival.id;
       channel.entered(arrival, turn);
       if (e.speaker) turn.speakers.add(e.speaker);
@@ -376,12 +379,16 @@ export function createDirect(ctx, {
       // The model gets the same live availability as the admission gate.
       // This is a request projection, not a change to the tool registry.
       const held = occupied();
-      const records = history.read();
+      const records = history.read(undefined, base.interrupted);
       const exchanges = !base.opened.size && !flight.size && records.at(-1)?.arrival?.role === 'user'
-        ? history.exchanges(records) : undefined;
+        ? history.exchanges(records, beforeAction) : undefined;
       const { schemas, jobs } = kit.controlView(registered.filter(tool =>
         !held.has(resource(tool)) && (tool.name !== 'history' || exchanges)));
-      if (exchanges) exchanges.version = history.version;
+      if (exchanges) {
+        exchanges.version = history.version;
+        base.interrupted = exchanges.interrupted && schemas.some(t => t.name === 'history') &&
+          !memoryCheck({ who: 'her', tool: 'history', input: {} }) ? exchanges.interrupted : undefined;
+      }
       toolsNow = schemas.map(t => t.name);
       if (!records.some(r => r.arrival?.role === 'user')) throw Object.assign(Error('Context too large'), { code: 'INPUT_LIMIT' });
       // Only the first chunk wakes a decision. Freeze the latest prefix for this request.
@@ -443,7 +450,15 @@ export function createDirect(ctx, {
       if (calls.length) {
         if (available(calls, held)) {
           rememberProgress(controller);
-          const run = track(act(calls, base, exchanges));
+          // Only a conversation the model actually saw before acting can
+          // stay in view across that operation. Never store the words here.
+          if (last >= 0 && lookup !== 0) {
+            beforeAction = {
+              call: calls[last].id,
+              inputs: new Set(messages.filter(m => m.role === 'user').map(m => m.id)),
+            };
+          }
+          const run = track(act(calls, base, lookup === 0 ? exchanges : undefined));
           run.catch(err => fault('admission', err));
         } else audit('direct-busy', { count: calls.length });
         return;
@@ -561,6 +576,7 @@ export function createDirect(ctx, {
   function stop() {
     if (stopped) return stopped;
     closed = true;
+    beforeAction = undefined;
     dirty = false;
     offReady?.();
     release?.();

@@ -349,3 +349,253 @@ test('an existing tool in the direct scope cannot be silently replaced by a priv
     assert.deepEqual(direct.startupNames(), ['history']);
   });
 });
+
+function interruptedChat(t, first, second, { failed = false, silent = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'dot-interrupted-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const history = createDirectHistory(join(dir, 'history.json'), { maxBytes: 8192 });
+  history.isolate(self, place);
+  const initial = user('最初的请求');
+  const notice = user('看看通知');
+  const input = user('有变化了');
+  const read = structuredClone(result('read', '旧资料'.repeat(5000)));
+  read.returns[0].isError = failed;
+  const followup = silent ? [{ actions: [call('b', 'quiet', {})] }, result('b', 'quiet')] : send('b', '好');
+  const rows = [initial, ...send('a', '收到', hidden), first, ...followup, second, ...send('c', '知道了', '第二句\n再一行'),
+    notice, { actions: [call('read', 'bash', { command: 'cat note' })] }, read, ...send('d', '已读'), input];
+  rows.forEach(row => history.append(row));
+  const inputs = new Set([initial, first, second, notice].map(row => row.arrival.id));
+  const observed = { inputs, call: 'read' };
+  const snapshot = history.exchanges(history.read(), observed);
+  const peer = { self, owner: place, interrupted: snapshot?.interrupted, opened: new Map() };
+  const view = () => projectHistory(history.read(undefined, peer.interrupted), undefined, undefined, undefined, peer);
+  return { history, observed, snapshot, peer, view, initial, notice, input };
+}
+
+const previews = messages => messages
+  .filter(m => m.source?.model === 'direct-history' && m.role === 'assistant' && m.content[0]?.text?.startsWith('[['))
+  .map(m => JSON.parse(m.content[0].text));
+
+test('only the observed conversation before the actual cut is visible, in the order received', t => {
+  const taken = user('我自己来');
+  const resumed = user('还是你来帮忙');
+  for (const [first, second] of [[taken, resumed], [resumed, taken]]) {
+    const { history, observed, view, initial, notice, input } = interruptedChat(t, first, second);
+    const messages = view();
+    const line = (row, reply) => [...row.arrival.content[0].text.split('\n'), ...(reply ? [reply] : [])];
+    const receipt = { from: 'user:1', to: place, count: 1 };
+    assert.deepEqual(previews(messages), [[
+      line(first, receipt),
+      line(second, { from: 'user:1', to: place, sent: ['知道了', '第二句\n再一行'] }),
+      line(notice),
+    ]]);
+    assert.deepEqual(messages.filter(m => m.role === 'user'), [input.arrival]);
+    assert.deepEqual(messages.flatMap(m => m.content.filter(b => b.type === 'tool-call').map(b => b.id)), ['d']);
+    assert(!JSON.stringify(messages).includes('旧资料'));
+    assert(!JSON.stringify(messages).includes(hidden));
+    assert(!JSON.stringify(messages).includes(initial.arrival.content[0].text));
+    for (const seen of [undefined, { ...observed, call: 'd' }, { ...observed, call: 'other' },
+      { ...observed, inputs: new Set([first.arrival.id, notice.arrival.id]) },
+      { ...observed, inputs: new Set([second.arrival.id, notice.arrival.id]) }]) {
+      const snapshot = history.exchanges(history.read(), seen);
+      assert.equal(snapshot.interrupted, undefined);
+      assert.equal(snapshot.count, 4);
+    }
+  }
+  const { view } = interruptedChat(t, taken, resumed, { silent: true });
+  assert.deepEqual(previews(view())[0][0], taken.arrival.content[0].text.split('\n'));
+  const failed = interruptedChat(t, taken, resumed, { failed: true });
+  assert.deepEqual(previews(failed.view()), []);
+});
+
+test('a later read keeps the visible exchange until a matching history receipt replaces it', t => {
+  const { history, snapshot, peer, view, initial } = interruptedChat(t, user('我来'), user('再交给你'));
+  const preview = previews(view());
+  assert.equal(preview.length, 1);
+  history.append({ actions: [call('next', 'bash', { command: 'cat update' })] });
+  history.append(result('next', '新资料'));
+  assert.deepEqual(previews(view()), preview);
+  history.append({ actions: [call('open', 'history', {})] });
+  history.append(result('open', JSON.stringify({ count: snapshot.count })));
+  peer.opened.set('open', snapshot);
+  assert.deepEqual(previews(view()), []);
+  assert.deepEqual(view().filter(m => m.role === 'tool').map(m => m.toolCallId), ['a', 'b', 'c', 'd', 'next', 'open']);
+  assert(JSON.stringify(view()).includes(hidden));
+  assert.deepEqual(view().find(m => m.role === 'user'), initial.arrival);
+  history.append(user('有变化了'));
+  assert(!JSON.stringify(view()).includes('最初的请求'));
+});
+
+test('a different recipient or an incomplete history receipt cannot retain the private exchange', t => {
+  const { history, snapshot, peer, view } = interruptedChat(t, user('我来'), user('再交给你'));
+  assert.equal(previews(view()).length, 1);
+  const check = rows => {
+    const messages = projectHistory(rows, undefined, undefined, undefined, peer);
+    assert.deepEqual(previews(messages), []);
+    assert(!JSON.stringify(messages).includes('最初的请求'));
+  };
+  const group = { actions: [call('group', 'send', { to: 'group:7', bubbles: ['通知'] })] };
+  check([...history.read(), group]);
+  history.append({ actions: [call('open', 'history', {})] });
+  history.append(result('open', JSON.stringify({ count: snapshot.count })));
+  peer.opened.set('open', snapshot);
+  assert(JSON.stringify(view()).includes(hidden));
+  check([...history.read(), group]);
+  const incomplete = structuredClone(history.read());
+  incomplete.at(-1).returns[0].content[0].text = JSON.stringify({ count: snapshot.count - 1 });
+  check(incomplete);
+});
+
+test('the live host keeps the actual last confirmed bubbles across a large read and delivers once', async t => {
+  const { PassThrough } = await import('node:stream');
+  const home = mkdtempSync(join(tmpdir(), 'dot-issued-'));
+  const previous = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  const root = new Context();
+  t.after(async () => {
+    await root.fiber.dispose();
+    if (previous === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previous;
+    rmSync(home, { recursive: true, force: true });
+  });
+  const sent = [], requests = [];
+  let receive, early, runtime;
+  const qq = {
+    owner: '2', selfId: self, connected: true,
+    onMessage(fn, arriving) { receive = fn; early = arriving; return () => {}; },
+    async send(to, value) {
+      assert.equal(to, place);
+      sent.push(value);
+      return { sent: 1 };
+    },
+  };
+  const vm = {};
+  let reads = 0;
+  root.provide('systemPrompt', { tools() {} });
+  root.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'local', model: 'fake' }) });
+  root.provide('dshQq', qq);
+  root.provide('dshComputer', vm);
+  root.provide('subprocess', {
+    vm,
+    spawnInVm() {
+      const stdout = new PassThrough(), stderr = new PassThrough();
+      const done = Promise.withResolvers();
+      queueMicrotask(() => {
+        stdout.end((reads++ ? '乙' : '甲').repeat(44000));
+        stderr.end();
+        done.resolve({ exitCode: 0 });
+      });
+      return { stdout, stderr, done: done.promise, terminate: () => done.resolve({ exitCode: 1 }) };
+    },
+  });
+  await root.plugin(ToolsService);
+  await root.plugin(LlmRuntime);
+  const card = ['周六见', '祝你天天开心'];
+  const steps = [
+    call('original', 'send', { bubbles: ['先看看'] }), null,
+    call('card', 'send', { bubbles: card }), null,
+    call('read', 'bash', { command: 'cat notice' }),
+    call('answer', 'send', { bubbles: ['东门'] }), null,
+    call('again', 'bash', { command: 'cat update' }),
+    // The test provider must recover the text from its actual input.
+    request => {
+      const original = previews(request.messages)[0]?.at(-2)?.at(-1)?.sent;
+      if (!original) return;
+      const revision = request.messages.findLast(m => m.role === 'user').content[0].text.split('：').at(-1);
+      return call('update', 'send', { bubbles: [revision.slice(-2) + original.join('，').slice(2)] });
+    }, null,
+  ];
+  class Adapter extends LlmAdapter {
+    async resolveModel(provider, id) {
+      return { provider, id, name: id, defaultMaxTokens: 512, inputModalities: ['text'] };
+    }
+    async *stream(request) {
+      const step = steps[requests.push(request) - 1];
+      const block = typeof step === 'function' ? step(request) : step;
+      if (block) yield { type: 'block-end', index: 0, block };
+      yield { type: 'finish', reason: { kind: block ? 'tool-calls' : 'stop' } };
+    }
+  }
+  root.llm.registerAdapter(['local'], new Adapter());
+  await root.inject(['tools', 'llm', 'agentDefaultModel'], ctx => {
+    ctx.tools.setRoot({ include: () => () => {}, getAll: () => [], get: () => undefined });
+    runtime = applyTrunk(ctx, { ...defaults, home, direct: true, herEffort: 'off' }, {
+      logger: { info() {}, warn() {} },
+      deps: { createMemory: () => ({ observe() {}, tools: () => ({ tools: [] }) }), quietMs: 1 },
+    }).direct;
+  });
+  await runtime.ready;
+  for (const [words, count] of [['写张卡片', 2], ['就用这版', 4], ['看看通知', 7], ['改到周日', 10]]) {
+    const message = { kind: 'private', userId: '2', owner: true, text: words };
+    early(message);
+    receive(message);
+    await until(() => requests.length >= count && !runtime.busy);
+    assert.equal(requests.length, count);
+  }
+  const [before, reread, after] = requests.slice(-3);
+  const [visible] = previews(before.messages);
+  assert.deepEqual(visible.map(([, ...rest]) => rest), [
+    ['[他]：就用这版', { from: 'user:1', to: place, sent: card }],
+    ['[他]：看看通知'],
+  ]);
+  assert(lookup(before));
+  assert(!contains(before, '先看看'));
+  assert(!contains(before, '写张卡片'));
+  assert.deepEqual(before.messages.filter(m => m.role === 'user').map(m => m.content[0].text.split('：').at(-1)),
+    ['改到周日']);
+  assert(!contains(before, '甲甲甲'));
+  assert.deepEqual(previews(reread.messages), previews(before.messages));
+  assert.deepEqual(previews(after.messages), previews(before.messages));
+  assert.deepEqual(reread.messages.filter(m => m.role === 'tool').map(m => m.toolCallId), ['answer', 'again']);
+  assert(!contains(reread, '甲甲甲'));
+  assert(contains(reread, 'run-length'));
+  assert.equal(reads, 2);
+  assert.deepEqual(after.messages.filter(m => m.role === 'tool').map(m => m.toolCallId), ['answer', 'again', 'update']);
+  assert.deepEqual(sent, ['先看看', ...card, '东门', '周日见，祝你天天开心']);
+});
+
+test('a lossless reread retains only the exact original delivery boundary, including after an explicit history lookup', t => {
+  for (const opened of [false, true]) {
+    const { history, snapshot, peer, view, input } = interruptedChat(t, user('我来'), user('再交给你'));
+    const edge = history.read();
+    const preview = previews(view());
+    if (opened) {
+      history.append({ actions: [call('open', 'history', {})] });
+      history.append(result('open', JSON.stringify({ count: snapshot.count })));
+      peer.opened.set('open', snapshot);
+    }
+    const original = '乙'.repeat(5000);
+    history.append({ actions: [call('again', 'bash', { command: 'cat update' })] });
+    history.append(result('again', original));
+    const records = history.read(undefined, peer.interrupted);
+    assert.deepEqual(records.slice(0, edge.length), edge);
+    assert(Buffer.byteLength(JSON.stringify(records)) <= snapshot.limit);
+    const encoded = JSON.parse(records.at(-1).returns[0].content[0].text);
+    assert.equal(encoded.encoding, 'run-length');
+    assert.equal(encoded.parts.map(part => typeof part === 'string' ? part : part.text.repeat(part.repeat)).join(''), original);
+    const messages = view();
+    assert.deepEqual(previews(messages), opened ? [] : preview);
+    assert.equal(JSON.stringify(messages).includes(hidden), opened);
+    assert(!JSON.stringify(messages).includes('旧资料'));
+    assert.deepEqual(messages.filter(m => m.role === 'tool').map(m => m.toolCallId),
+      opened ? ['a', 'b', 'c', 'd', 'open', 'again'] : ['d', 'again']);
+    const changed = structuredClone(edge);
+    changed[1].arrival.content[0].text = '另一条消息';
+    for (const [reason, invalid] of [
+      ['different delivered text', { ...peer.interrupted, edge: changed }],
+      ['partial group', { ...peer.interrupted, edge: edge.slice(1) }],
+      ['switched account', { ...peer.interrupted, self: '9' }],
+      ['switched recipient', { ...peer.interrupted, place: 'user:9' }],
+      ['different input', { ...peer.interrupted, input: 'another' }],
+    ]) {
+      const rows = history.read(undefined, invalid);
+      assert.deepEqual(rows.filter(row => row.arrival), [input], reason);
+      assert(!JSON.stringify(rows).includes('已读'));
+    }
+    const limited = history.read(Buffer.byteLength(JSON.stringify(records)) - 1, peer.interrupted);
+    assert.deepEqual(limited.filter(row => row.arrival), [input]);
+    history.append(user('有变化了'));
+    assert.deepEqual(previews(view()), []);
+    assert(!JSON.stringify(view()).includes(hidden));
+  }
+});
