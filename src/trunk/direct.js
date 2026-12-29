@@ -388,7 +388,7 @@ export function createDirect(ctx, {
           source: { kind: 'dsh-dot', form: 'jobs' }, content: [textBlock(JSON.stringify({ jobs }))],
         }));
       }
-      messages.push(...projectHistory(records, selection(), snapshot, stages));
+      messages.push(...projectHistory(records, selection(), snapshot, stages, base));
       if (snapshot.size) {
         controller.seen = new Map();
         for (const { role, toolCallId } of messages) {

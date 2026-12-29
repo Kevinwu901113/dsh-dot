@@ -351,13 +351,33 @@ export function createDirectHistory(file, { legacy, evidence, logger, maxBytes =
   };
 }
 
+// A foreground command explains what is still being worked on. Only
+// annotate the latest interruption within an uninterrupted owner chat.
+// A tool's general payload (e.g. file contents or a draft) is not a label.
+function interruptedTerminal(records, groups, peer) {
+  if (!peer?.self || !peer.owner) return;
+  let personal = false, command, interrupted;
+  for (const [i, row] of records.entries()) {
+    if (isUser(row)) {
+      const src = row.arrival.source;
+      personal = src?.self === peer.self && src.place === peer.owner && src.replyTo === peer.owner && !src.idle;
+      if (!personal) command = interrupted = undefined;
+      if (command && (groups.get(command.id).end ?? Infinity) > i) interrupted = command;
+    } else if (personal && row.actions?.length === 1 && row.actions[0].name === 'bash') {
+      command = row.actions[0];
+    }
+  }
+  return interrupted;
+}
+
 /** Native DSH messages only. Tool calls and their native results are adjacent, even if the user
  * spoke while a call was running. A pending call is an observation, never a replayable proposal. */
-export function projectHistory(records, selection, partial = new Map(), stages = new Map()) {
+export function projectHistory(records, selection, partial = new Map(), stages = new Map(), peer) {
   const { groups, bubbles } = index(records);
   const source = { provider: selection?.provider || 'dsh-dot', model: selection?.model || 'direct-history' };
   const assistant = content => createAssistantMessage({ source, content });
   const text = value => ({ type: 'text', text: JSON.stringify(value) });
+  const terminal = interruptedTerminal(records, groups, peer);
   const out = [];
   for (const [i, row] of records.entries()) {
     if (isBubble(row)) {
@@ -397,8 +417,16 @@ export function projectHistory(records, selection, partial = new Map(), stages =
           }
         }
       } else if (end === undefined || records.slice(i + 1, end).some(r => isUser(r) || r.actions)) {
-        const pending = row.actions.map(({ id, name }) =>
-          stages.has(id) ? [id, name, stages.get(id).phase] : [id, name]);
+        const pending = row.actions.map(call => {
+          const { id, name, arguments: args } = call;
+          const phase = stages.get(id)?.phase;
+          // Completion belongs at the later return, independently of whether
+          // it succeeded. An open row after a restart is not a live process.
+          if (call === terminal && args.length <= 512 && (phase === 'executing' || end !== undefined)) {
+            return { id, name, arguments: args, ...(phase && { phase }) };
+          }
+          return phase ? [id, name, phase] : [id, name];
+        });
         out.push(assistant([text({ start: i + 1, pending })]));
       }
     } else {

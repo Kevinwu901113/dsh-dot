@@ -328,3 +328,46 @@ test('bad storage never becomes a fresh ledger, and a failed write cannot advanc
   assert.equal(history.version, old);
   assert.equal(createDirectHistory(file).version, old);
 });
+
+function crossInput(call, { place = 'user:2', again, more = [], phase = 'executing', completed } = {}) {
+  function incoming(where) {
+    const { arrival } = user('在看什么？');
+    return { arrival: { ...arrival, source: { ...arrival.source, place: where, replyTo: where, self: '1' } } };
+  }
+  const calls = [call, ...more];
+  const rows = [incoming('user:2'), { actions: calls }, incoming(place)];
+  if (again) rows.push(incoming('user:2'));
+  if (completed !== undefined) {
+    rows.push({ returns: calls.map(a => result(a.id, [text('实际返回')], completed)), units: [] });
+  }
+  const stages = new Map();
+  if (completed === undefined && phase) stages.set(call.id, { phase });
+  return projectHistory(rows, source, new Map(), stages, { self: '1', owner: 'user:2' });
+}
+
+test('a private interruption can see the running terminal command without inventing a result', () => {
+  const cmd = call('a', 'bash', { command: 'pwd' });
+  const messages = crossInput(cmd);
+  assert.deepEqual(messages.map(m => m.role), ['user','assistant','user']);
+  assert.deepEqual(JSON.parse(messages[1].content[0].text).pending[0],
+    { id: cmd.id, name: cmd.name, arguments: cmd.arguments, phase: 'executing' });
+  const done = crossInput(cmd, { completed: false });
+  const failed = crossInput(cmd, { completed: true });
+  assert.equal(done[1].content[0].text, failed[1].content[0].text);
+  assert.equal(JSON.parse(done[1].content[0].text).pending[0].arguments, cmd.arguments);
+  assert.equal(done.filter(m => m.toolCallId === 'a').length, 1);
+  assert.equal(failed.at(-1).isError, true);
+});
+
+test('the interruption summary omits arbitrary payloads, other audiences, long and unverified commands', () => {
+  const cmd = call('a', 'bash', { command: 'private-body' });
+  const write = call('b', 'write', { file_path:'note.txt', content:'private-body' });
+  const draft = call('c', 'send', { bubbles:['private-body'] });
+  for (const messages of [
+    crossInput(write), crossInput(draft), crossInput(cmd, { more: [write, draft] }),
+    crossInput(cmd, { place:'group:3' }), crossInput(cmd, { place:'group:3', again:true }),
+    crossInput(cmd, { place:'user:3' }), crossInput(cmd, { phase:'admitted' }),
+    crossInput(cmd, { phase:'revoked' }), crossInput(cmd, { phase:null }),
+    crossInput(call('x', 'bash', { command: 'private-body' + '长'.repeat(513) })),
+  ]) assert(!JSON.stringify(messages).includes('private-body'));
+});
