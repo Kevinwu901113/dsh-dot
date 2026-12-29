@@ -9,6 +9,7 @@ import { createScope } from '@deepseek-ai/dsh-scope';
 import { defineTool, projectToolSchema, validateJsonSchemaValue } from '@deepseek-ai/dsh-tools';
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline';
 import { scopeTools } from '../compat/tools.js';
+import { head } from '../cut.js';
 import { hasLands, isHers } from '../lands.js';
 import { isPhoneTool, isComputerTool } from '../tool-prefixes.js';
 import { WEB_TOOLS } from '../web/web.js';
@@ -21,6 +22,7 @@ const privateNames = [...FILE_TOOLS, ...SCHEDULE_TOOLS, ...WEB_TOOLS, 'bash', ..
 const device = name => hasLands(name) && (isPhoneTool(name) || isComputerTool(name) || isHers(name));
 const vmHome = '/home/gem';
 const limit = 64 * 1024;
+const previewLimit = 4096;
 
 // DSH's parameter DSL leaves the outer object open. A direct tool must not
 // accept a host, workspace, or escalation field it cannot honor.
@@ -174,17 +176,22 @@ function computerTools(ctx, { progress, identity, onJob, logger }) {
       }, cwd, { stream: !background });
       issued.add(exec.callId);
       const job = { child, owner: origin, output: '', offset: 0, callId: exec.callId };
-      let truncated = false, first = true;
+      let truncated = false, stdout = '';
+      const preview = () => stdout.length <= previewLimit && !truncated
+        ? stdout : head(stdout, previewLimit) + '\n[结果过长，后文省略]';
       for (const name of ['stdout', 'stderr']) {
         child[name].setEncoding('utf8');
         child[name].on('data', text => {
           const left = limit - job.output.length;
-          if (text.length > left) truncated = true;
-          if (left > 0) job.output += text.slice(0, left);
-          if (first && name === 'stdout' && text) {
-            first = false;
-            if (report && origin === checkOwner()) report(text.slice(0, limit));
-          }
+          if (truncated) return;
+          truncated = text.length > left;
+          const chunk = truncated ? head(text, left) : text;
+          job.output += chunk;
+          if (!report || name !== 'stdout' || !chunk || stdout.length > previewLimit) return;
+          const first = !stdout;
+          // Keep one extra unit to distinguish a full preview from a cut.
+          stdout += chunk.slice(0, previewLimit + 1 - stdout.length);
+          if (first && origin === checkOwner()) report(chunk, preview);
         });
       }
       // A local exec client's exit after cancellation says nothing conclusive
@@ -338,8 +345,8 @@ export function createDirectTools(ctx, {
     // outside the async context that invoked this specific tool.
     const onProgress = active.getStore()?.onProgress;
     if (!onProgress) return;
-    return text => {
-      try { onProgress({ callId: exec.callId, name: exec.name, text }); }
+    return (text, preview) => {
+      try { onProgress({ callId: exec.callId, name: exec.name, text }, preview); }
       catch (err) { logger?.warn?.('direct tools progress: ' + err.name); }
     };
   };
@@ -411,9 +418,12 @@ export function createDirectTools(ctx, {
     const denied = pathRefusal(herDir, exec.name, exec.arguments);
     if (denied) throw Error(denied);
     if (!exec.dotCurrent()) throw Error('判断已失效，暂停旧操作');
+    exec.dotObserve = progress(exec);
+    call.onStage?.(exec.callId, 'executing');
     return next();
   });
   scope.ctx.on('tools/result', (exec, result) => {
+    active.getStore()?.onStage?.(exec.callId, 'settled', result);
     audit('direct-tool', { session: id, tool: exec.name, callId: exec.callId, error: !!(result.isError || result.value?.error) });
   });
 
@@ -426,11 +436,11 @@ export function createDirectTools(ctx, {
     async schemas() {
       return (await definitions()).map(def => projectToolSchema(def, true));
     },
-    async execute({ calls, signal, before, current, onProgress }) {
+    async execute({ calls, signal, before, current, onProgress, onStage }) {
       const declarations = await definitions();
       const toolStep = ToolStep.capture({ getAll: () => declarations }, key);
       const cancel = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
-      const outcome = await active.run({ session: mounted, before, current, onProgress }, () => local.execute({ calls, signal: cancel, agent: key, toolStep }));
+      const outcome = await active.run({ session: mounted, before, current, onProgress, onStage }, () => local.execute({ calls, signal: cancel, agent: key, toolStep }));
       computer.announce(outcome.results);
       return outcome;
     },

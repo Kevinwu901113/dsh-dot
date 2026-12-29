@@ -68,7 +68,7 @@ async function setup(t, steps, { delayed = false, quietMs = 1, reuse } = {}) {
     vm,
     spawnInVm(options) {
       const stdout = new PassThrough(), stderr = new PassThrough(), done = hold();
-      const job = { options, stdout, stops: 0, exited: false, finish: (result = { exitCode: 0 }) => {
+      const job = { options, stdout, stderr, stops: 0, exited: false, finish: (result = { exitCode: 0 }) => {
         stdout.end();
         stderr.end();
         job.exited = true;
@@ -432,4 +432,181 @@ test('native storage failure before a send closes the record without retry or de
   assert.equal(row.returns[0].toolCallId, 'blocked');
   assert.equal(row.returns[0].isError, true);
   assert.deepEqual(row.units, []);
+});
+
+for (const speakingFirst of [false, true]) {
+  test('actual receipt after reading, with' + (speakingFirst ? '' : 'out') + ' an earlier message', async t => {
+    const prior = '白衬衫很合适，我再看一下通知。';
+    const old = '去 418 教室。';
+    const final = '明早 9:20 到 602 教室，带身份证。';
+    const prefix = speakingFirst ? [send('chat', prior)] : [];
+    const h = await setup(t, [
+      [...prefix, read('notice'), send('draft', old)],
+      [send('answer', final)], [quiet('rest')],
+    ]);
+    h.hear('查复试通知，告诉我几点去哪、带什么。白衬衫适合吗？');
+    await until(() => h.device.length === 1, 'reading did not start');
+    assert.deepEqual(h.peer.map(m => m.value), speakingFirst ? [prior] : []);
+    assert.equal(h.requests.length, 1);
+    h.device[0].stdout.write('通知原件：9:20，602 教室，携带身份证。');
+    h.device[0].finish();
+    await h.idle(3);
+    assert.deepEqual(h.attempts.map(m => m.value), speakingFirst ? [prior, final] : [final]);
+    assert.deepEqual(h.peer.map(m => m.value), speakingFirst ? [prior, final] : [final]);
+    assert.equal(h.device.length, 1);
+    const after = h.requests[1];
+    assert.match(visible(after), /通知原件：9:20，602 教室，携带身份证。/);
+    const ids = after.messages.filter(m => m.role === 'tool').map(m => m.toolCallId);
+    assert.deepEqual(ids, speakingFirst ? ['chat', 'notice'] : ['notice']);
+    assert.equal(JSON.stringify(after.messages).includes(prior), speakingFirst);
+    assert(!JSON.stringify(h.history()).includes('draft'));
+    assert(h.requests.every(r => !JSON.stringify(r.messages).includes(old)));
+    assert.deepEqual(h.events.filter(e => e.type === 'direct-prefix').map(e => e.data), [{ omitted: 1 }]);
+  });
+}
+
+test('an observation and acknowledgement do not prevent stopping a foreground process', async t => {
+  const h = await setup(t, [
+    [read('running')],
+    [call('view', 'job_list'), send('chat', '好，我来停掉。'), kill('stop', 'running')],
+    [quiet('hold')], [quiet('done')],
+  ]);
+  h.hear('处理这批文档。');
+  await until(() => h.device.length === 1, 'foreground command missing');
+  h.hear('不用了，现在停止。');
+  await until(() => h.requests.length === 3 && !h.runtime.snapshot().thinking, 'stop did not settle');
+  assert.deepEqual(h.peer.map(m => m.value), ['好，我来停掉。']);
+  assert.equal(h.device[0].stops, 1);
+  assert.equal(h.device[0].exited, false);
+  assert.match(visible(h.requests[2]), /已请求停止 running/);
+  assert.deepEqual(h.requests[2].messages.filter(m => m.role === 'tool').map(m => m.toolCallId),
+    ['view', 'chat', 'stop']);
+  h.device[0].finish({ signal: 'SIGTERM' });
+  await h.idle(4);
+  assert.equal(h.device[0].stops, 1);
+  assert(!h.events.some(e => e.type === 'direct-prefix'));
+});
+
+test('a batch containing only speech and quiet retains the ordered messages', async t => {
+  const h = await setup(t, [[quiet('pause'), send('first', '我在。'), send('second', '你说。')], [quiet('done')]]);
+  h.hear('在吗？');
+  await h.idle(2);
+  assert.deepEqual(h.peer.map(m => m.value), ['我在。', '你说。']);
+  assert.equal(h.runtime.snapshot().confirmed, 2);
+  assert(!h.events.some(e => e.type === 'direct-prefix'));
+});
+
+test('quiet cannot give a message written before an observation its evidence', async t => {
+  const h = await setup(t, [
+    [read('notice'), send('draft', '在 418。'), quiet('pause'), send('another', '带上简历。')],
+    [send('answer', '在 602，带身份证。')], [quiet('done')],
+  ]);
+  h.hear('帮我查下通知。');
+  await until(() => h.device.length === 1, 'reading did not start');
+  h.device[0].stdout.write('在 602，带身份证。');
+  h.device[0].finish();
+  await h.idle(3);
+  assert.deepEqual(h.peer.map(m => m.value), ['在 602，带身份证。']);
+  assert.equal(h.attempts.length, 1);
+  assert.match(visible(h.requests[1]), /在 602，带身份证/);
+  assert.deepEqual(h.events.filter(e => e.type === 'direct-prefix').map(e => e.data), [{ omitted: 2 }]);
+  assert(!JSON.stringify(h.history()).includes('draft'));
+  assert(!JSON.stringify(h.history()).includes('another'));
+});
+
+test('a live process offers its latest stdout and independent speech, then the command becomes available again', async t => {
+  const h = await setup(t, [[read('a')], [quiet('q')], [send('s', '总和是 107。')], [quiet('pause')], [quiet('done')]]);
+  h.hear('算一下这三项。');
+  await until(() => h.device.length === 1, 'process not running');
+  const proc = h.device[0];
+  proc.stdout.write('3 items');
+  await until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking, 'no progress');
+  proc.stdout.write('\ntotal 107');
+  await wait(50);
+  assert.equal(h.requests.length, 2);
+  proc.stderr.write('diagnostic');
+  h.hear('现在读到多少了？');
+  await until(() => h.requests.length === 4 && !h.runtime.snapshot().thinking, 'missed speech');
+  const interim = h.requests[2];
+  const names = interim.tools.map(tool => tool.name);
+  assert(!names.includes('bash'));
+  assert(['job_kill', 'job_list', 'send'].every(name => names.includes(name)));
+  const current = interim.messages.find(m => m.toolCallId === 'a');
+  assert.deepEqual(JSON.parse(text(current)), { state: 'pending', partial: '3 items\ntotal 107' });
+  assert.deepEqual(h.peer.map(m => m.value), ['总和是 107。']);
+  assert.equal(h.runtime.snapshot().progress, 1);
+  proc.finish({ exitCode: 1 });
+  await h.idle(5);
+  assert.equal(h.device.length, 1);
+  assert(h.requests.at(-1).tools.some(tool => tool.name === 'bash'));
+  assert.match(visible(h.requests.at(-1)), /exit code: 1/);
+});
+
+test('a completed sibling is visible while a second operation is still running', async t => {
+  const h = await setup(t, [[read('first'), read('second')], [quiet('chat')], [quiet('end')]]);
+  h.hear('读两份原件。');
+  await until(() => h.device.length === 1, 'missing first read');
+  h.device[0].stdout.write('first record 817');
+  h.device[0].finish();
+  await until(() => h.device.length === 2, 'missing second read');
+  assert.equal(h.requests.length, 1);
+  h.hear('第一份是什么？');
+  await until(() => h.requests.length === 2, 'no independent decision');
+  const messages = h.requests[1].messages;
+  const receipt = id => JSON.parse(text(messages.find(m => m.toolCallId === id)));
+  assert.equal(receipt('first').state, 'returned');
+  assert.match(receipt('first').text, /first record 817/);
+  assert.equal(receipt('second').state, 'pending');
+  assert(!h.requests[1].tools.some(tool => tool.name === 'bash'));
+  h.device[1].finish();
+  await h.idle(3);
+  const results = h.requests[2].messages.filter(m => m.role === 'tool' && ['first', 'second'].includes(m.toolCallId));
+  assert.equal(results.length, 2);
+  assert.match(text(results[0]), /first record 817/);
+  assert(!text(results[0]).includes('"state":"returned"'));
+});
+
+test('a completed decision consumes an identical late preview but leaves changed evidence visible', async t => {
+  for (const changed of [false, true]) {
+    await t.test(changed ? 'new output' : 'same output', async t => {
+      const timers = [];
+      const native = globalThis.setTimeout;
+      // Hold only the two native coalescing callbacks. Keep DSH and QQ on the real clock.
+      globalThis.setTimeout = (fn, ms, ...args) => {
+        if (ms !== 32 || !String(fn).includes('direct-progress')) return native(fn, ms, ...args);
+        const handle = native(() => {}, 60_000);
+        timers.push(() => {
+          clearTimeout(handle);
+          fn(...args);
+        });
+        return handle;
+      };
+      t.after(() => { globalThis.setTimeout = native; });
+      const h = await setup(t, [[read('a'), read('b')], [quiet('one')], [quiet('two')], [quiet('three')]]);
+      h.hear('查看两份文件');
+      await until(() => h.device.length === 1, 'first device missing');
+      h.device[0].stdout.write('甲');
+      h.device[0].finish();
+      await until(() => h.device.length === 2, 'second device missing');
+      h.device[1].stdout.write('乙');
+      await until(() => timers.length === 2, 'preview timers missing');
+      timers[0]();
+      await until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking &&
+        h.runtime.snapshot().inFlight === 1, 'preview decision did not finish');
+      const preview = h.requests[1].messages.find(m => m.toolCallId === 'b');
+      assert.equal(JSON.parse(text(preview)).partial, '乙');
+      if (changed) h.device[1].stdout.write('丙');
+      timers[1]();
+      assert.equal(h.runtime.snapshot().progress, changed ? 2 : 1);
+      if (changed) {
+        await until(() => h.requests.length === 3 && !h.runtime.snapshot().thinking &&
+          h.runtime.snapshot().inFlight === 1, 'new preview missing');
+        const update = h.requests[2].messages.find(m => m.toolCallId === 'b');
+        assert.equal(JSON.parse(text(update)).partial, '乙丙');
+      }
+      h.device[1].finish({ exitCode: 1 });
+      await h.idle(changed ? 4 : 3);
+      assert.match(text(h.requests.at(-1).messages.find(m => m.toolCallId === 'b')), /exit code: 1/);
+    });
+  }
 });

@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
 import { build } from '../build.js';
+import { head } from '../cut.js';
 import { writeJson } from '../fsstore.js';
 import { dshHome } from '../settings.js';
 import { isComputerTool, isPhoneTool } from '../tool-prefixes.js';
@@ -197,12 +198,30 @@ export function createDirect(ctx, {
     const calls = local.getStore()?.calls;
     return !!(calls?.length === 1 && calls[0].id === exec?.callId && calls[0].name === name);
   }
-  function observe({ callId, name, text }) {
+  function observe({ callId, name, text }, preview) {
     const batch = [...flight].find(b => b.calls.some(c => c.id === callId && c.name === name));
     if (!batch || batch.scope.invalid() || partial.has(callId) || !text || closed) return false;
-    partial.set(callId, String(text).slice(0, 4096));
+    // The observation belongs to this request only. Read a fresh, bounded copy
+    // when another decision starts. A failed optional preview falls back to the first event.
+    const clipped = '\n[结果过长，后文省略]';
+    const bounded = value => {
+      if (value.length <= 4096 || (value.length <= 4096 + clipped.length && value.endsWith(clipped))) return value;
+      return head(value, 4096) + clipped;
+    };
+    const initial = bounded(String(text));
+    const read = () => {
+      try {
+        const latest = preview?.();
+        return typeof latest === 'string' && latest ? bounded(latest) : initial;
+      } catch { return initial; }
+    };
+    partial.set(callId, read);
     const timer = setTimeout(() => {
-      if (!flight.has(batch) || !partial.has(callId) || batch.scope.invalid()) return;
+      if (!flight.has(batch) || partial.get(callId) !== read || batch.scope.invalid()) return;
+      // A concurrent request may already contain this exact preview.
+      const latest = read();
+      const seen = current?.seen?.get(callId) ?? read.seen;
+      if (seen?.stage === batch.stages.get(callId) && seen?.text === latest) return;
       stats.progress++;
       audit('direct-progress', { callId, name });
       changed();
@@ -234,7 +253,7 @@ export function createDirect(ctx, {
     const admitted = epoch;
     const invalid = () => closed || admitted !== epoch || base.identity !== identity();
     const batch = {
-      controller: new AbortController(), calls, confirmed: new Set(), timers: [],
+      controller: new AbortController(), calls, confirmed: new Set(), timers: [], stages: new Map(),
       scope: { ...base, speakers: new Set(base.speakers), places: new Set(base.places), invalid },
     };
     const before = ({ callId }) => {
@@ -257,6 +276,7 @@ export function createDirect(ctx, {
         entered = true;
         const { results, concluded: done } = await local.run(batch, () => kit.execute({
           calls, signal: batch.controller.signal, before, onProgress: observe,
+          onStage: (id, phase, result) => batch.stages.set(id, { phase, result }),
           current: () => !invalid() && host.current() && !channel.hasUnread() && !accepting,
         }));
         const returns = results.map(({ callId, result }, i) => {
@@ -301,26 +321,66 @@ export function createDirect(ctx, {
 
   // A live device operation does not block speaking. Two proposed operations
   // on a busy device must not race, nor execute later as a stored plan.
-  function available(calls) {
-    const resource = ({ name }) => {
-      if (name === 'quiet' || name === 'job_list' || name === 'job_kill') return;
-      if (name === 'send') return 'channel';
-      if (isPhoneTool(name)) return 'phone';
-      if (isComputerTool(name) || name === 'bash') return 'computer';
-      return 'other';
-    };
-    const wanted = new Set(calls.map(resource).filter(Boolean));
-    return ![...flight].some(b => b.calls.some(c => wanted.has(resource(c))));
+  function resource({ name }) {
+    if (name === 'quiet' || name === 'job_list' || name === 'job_kill') return;
+    if (name === 'send') return 'channel';
+    if (isPhoneTool(name)) return 'phone';
+    if (isComputerTool(name) || name === 'bash') return 'computer';
+    return 'other';
+  }
+  function occupied() {
+    const resources = new Set();
+    for (const batch of flight) for (const call of batch.calls) {
+      const stage = batch.stages.get(call.id);
+      if (stage?.phase === 'settled' || (!stage && batch.scope.invalid())) continue;
+      const key = resource(call);
+      if (key) resources.add(key);
+    }
+    return resources;
+  }
+  function available(calls, held) {
+    const now = occupied();
+    return calls.every(call => !held.has(resource(call)) && !now.has(resource(call)));
+  }
+  function stagesFor(base) {
+    const stages = new Map();
+    for (const batch of flight) {
+      if (batch.scope.identity !== base.identity) continue;
+      const phase = batch.scope.invalid() ? 'revoked' : 'admitted';
+      for (const { id } of batch.calls) stages.set(id, batch.stages.get(id) ?? { phase });
+    }
+    return stages;
+  }
+  function rememberProgress(controller) {
+    for (const [id, seen] of controller.seen ?? []) {
+      const read = partial.get(id);
+      if (read) read.seen = seen;
+    }
   }
   async function think(controller, base) {
     const { signal } = controller;
     try {
-      const schemas = await kit.schemas();
+      const registered = await kit.schemas();
       if (signal.aborted || channel.hasUnread() || closed || identity() !== base.identity) return;
+      // The model gets the same live availability as the admission gate.
+      // This is a request projection, not a change to the tool registry.
+      const held = occupied();
+      const schemas = registered.filter(tool => !held.has(resource(tool)));
       toolsNow = schemas.map(t => t.name);
       const records = history.read();
       if (!records.some(r => r.arrival?.role === 'user')) throw Object.assign(Error('Context too large'), { code: 'INPUT_LIMIT' });
-      const messages = [createSystemMessage(systemNow()), ...projectHistory(records, selection(), partial)];
+      // Only the first chunk wakes a decision. Freeze the latest prefix for this request.
+      const snapshot = new Map(Array.from(partial, ([id, read]) => [id, read()]));
+      const stages = stagesFor(base);
+      const messages = [createSystemMessage(systemNow()), ...projectHistory(records, selection(), snapshot, stages)];
+      if (snapshot.size) {
+        controller.seen = new Map();
+        for (const { role, toolCallId } of messages) {
+          if (role === 'tool' && snapshot.has(toolCallId)) {
+            controller.seen.set(toolCallId, { text: snapshot.get(toolCallId), stage: stages.get(toolCallId) });
+          }
+        }
+      }
       const version = history.version;
       controller.generation = ++stats.decisions;
       if (flight.size) stats.overlap++;
@@ -348,14 +408,20 @@ export function createDirect(ctx, {
         fault('generation', { code: 'MAX_TOKENS' });
         return;
       }
-      const { calls } = answer;
+      // Only the next decision can see the last operation's result.
+      // Preserve earlier, ordered actions, including intervening messages.
+      const last = answer.calls.findLastIndex(c => c.name !== 'send' && c.name !== 'quiet');
+      const calls = last < 0 ? answer.calls : answer.calls.filter((c, i) => i <= last || c.name !== 'send');
+      if (calls.length < answer.calls.length) audit('direct-prefix', { omitted: answer.calls.length - calls.length });
       if (calls.length) {
-        if (available(calls)) {
+        if (available(calls, held)) {
+          rememberProgress(controller);
           const run = track(act(calls, base));
           run.catch(err => fault('admission', err));
         } else audit('direct-busy', { count: calls.length });
         return;
       }
+      rememberProgress(controller);
       // Private text is never sent. Keep the existing explicit phone handoff
       // contract, with no automatic Home press if the choice is unknown.
       const choice = base.phone && phoneChoice(textOf(answer.blocks));

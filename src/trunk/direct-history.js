@@ -1,6 +1,7 @@
 // The single writer is the direct trunk. Its file lives beside dsh-dot-trunk.json, outside her
 // editable folder and long-term memory. Reading history never enters a turn or replays a call.
 import { createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm';
+import { head } from '../cut.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, writeJson } from '../fsstore.js';
@@ -352,7 +353,7 @@ export function createDirectHistory(file, { legacy, evidence, logger, maxBytes =
 
 /** Native DSH messages only. Tool calls and their native results are adjacent, even if the user
  * spoke while a call was running. A pending call is an observation, never a replayable proposal. */
-export function projectHistory(records, selection, partial = new Map()) {
+export function projectHistory(records, selection, partial = new Map(), stages = new Map()) {
   const { groups, bubbles } = index(records);
   const source = { provider: selection?.provider || 'dsh-dot', model: selection?.model || 'direct-history' };
   const assistant = content => createAssistantMessage({ source, content });
@@ -371,16 +372,34 @@ export function projectHistory(records, selection, partial = new Map()) {
     } else if (row.arrival) out.push(row.arrival);
     else if (row.actions) {
       const { end } = groups.get(row.actions[0].id);
-      if (end === undefined && row.actions.some(a => partial.has(a.id))) {
-        // A preview belongs to the tool, never to the assistant or user. Pair the entire model
-        // batch for this request only. A later view with real results skips this branch entirely.
-        out.push(assistant(row.actions));
+      if (end === undefined && row.actions.some(a => partial.has(a.id) || stages.get(a.id)?.result)) {
+        // One request-local view of a batch. A finished sibling can supply
+        // evidence before the slowest tool returns. Do not surface unsent text.
+        const calls = row.actions.map(call => {
+          const stage = stages.get(call.id);
+          if (!stage || partial.has(call.id) || (stage.result && call.name !== 'send')) return call;
+          return { ...call, arguments: '{}' };
+        });
+        out.push(assistant(calls));
         for (const { id } of row.actions) {
-          const observation = { state: 'pending', ...(partial.has(id) && { partial: partial.get(id) }) };
-          out.push(createToolResultMessage({ callId: id, content: [text(observation)] }));
+          const { phase, result } = stages.get(id) ?? {};
+          if (result) {
+            // Only a bounded text snapshot is exposed here. The real receipt,
+            // including any images, will be committed once by the original batch.
+            const body = result.content.filter(b => b.type === 'text').map(b => b.text).join('\\n');
+            const preview = head(body, 4096);
+            const content = [text({ state: 'returned', text: preview, ...(preview !== body && { truncated: true }) })];
+            out.push(createToolResultMessage({ callId: id, content, isError: result.isError }));
+          } else {
+            const observation = { state: 'pending', ...(phase && phase !== 'executing' && { phase }),
+              ...(partial.has(id) && { partial: partial.get(id) }) };
+            out.push(createToolResultMessage({ callId: id, content: [text(observation)] }));
+          }
         }
       } else if (end === undefined || records.slice(i + 1, end).some(r => isUser(r) || r.actions)) {
-        out.push(assistant([text({ start: i + 1, pending: row.actions.map(a => [a.id, a.name]) })]));
+        const pending = row.actions.map(({ id, name }) =>
+          stages.has(id) ? [id, name, stages.get(id).phase] : [id, name]);
+        out.push(assistant([text({ start: i + 1, pending })]));
       }
     } else {
       const { row: start, start: at } = groups.get(row.returns[0].toolCallId);
