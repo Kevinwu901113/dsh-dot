@@ -791,3 +791,48 @@ test('phone: the same control provides its accessible name at every tap address'
   }
   assert.deepEqual(f.calls, []);
 });
+
+test('phone: a checked control that changes its action needs a fresh decision at every address', async () => {
+  const action = (name, row) => printedRow('复诊', 300, {
+    control: { rid: 'action', type: B, name, row },
+  });
+  const chat = [action('查看', '我的')];
+  for (const target of [printedLabel, '[1]', 1, '复诊', [320,300], '(320,300)']) {
+    for (const next of [[action('改期', '我的')], [action('查看', '阿泽的')]]) {
+      const f = fake({screens: {chat, next}});
+      const a = {target};
+      await f.run('phone_look', {});
+      assert.match(await f.tools.lands('phone_tap', a), /复诊/);
+      f.state.at = 'next';
+      assert.ok((await f.run('phone_tap', a)).error);
+      assert.deepEqual(f.calls, []);
+    }
+  }
+});
+
+test('phone: a control can move without changing its meaning during a tap', async () => {
+  const row = {control: {rid: 'open', type: B, name: '查看', row: '我的'}};
+  const chat = [printedRow('复诊', 300, row)];
+  const next = [printedRow('取件', 300), printedRow('复诊', 450, row)];
+  for (const target of ['复诊', 1]) {
+    const f = fake({screens: {chat, next}});
+    const a = {target};
+    await f.run('phone_look', {});
+    await f.tools.lands('phone_tap', a);
+    f.state.at = 'next';
+    assert.ok(!(await f.run('phone_tap', a)).error);
+    assert.deepEqual(f.calls, [['tap',320,450]]);
+  }
+});
+
+test('phone: an unresolved label turning up later needs its own check', async () => {
+  const f = fake({screens: {chat: [printedRow('取件')], next: [printedRow()]}});
+  const a = {target: '复诊'};
+  await f.tools.lands('phone_tap', a);
+  f.state.at = 'next';
+  assert.ok((await f.run('phone_tap', a)).error);
+  assert.deepEqual(f.calls, []);
+  await f.tools.lands('phone_tap', a);
+  assert.ok(!(await f.run('phone_tap', a)).error);
+  assert.deepEqual(f.calls, [['tap',320,300]]);
+});

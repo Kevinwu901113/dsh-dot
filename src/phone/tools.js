@@ -351,23 +351,35 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
     return ref;
   }
 
+  // The control may move between the two reads. Its row and accessible
+  // action must still be the same. A point, unlike a label, stays fixed.
+  function tapIdentity(a, r, t, ref) {
+    const item = t.item ?? t.under;
+    const control = item?.control;
+    return JSON.stringify([
+      a.target, a.hold, a.twice, ref, r.app?.pkg, r.app?.name, r.window, geometry(r),
+      item?.window, item?.kind, item?.words, item && marksOf(item), !!control,
+      control?.rid, control?.type, control?.name, control?.row,
+    ]);
+  }
+
   async function resolveTap(a, r, checking = false) {
-    const value = a.target;
     const prior = checked.get(a);
     checked.delete(a);
-    const ref = printedTap(value, r);
-    if (ref === undefined && !prior) return resolve(value, r, true);
-    // Remember even a failed match so it cannot become a literal on a later frame.
-    if (checking) checked.set(a, { value, shown });
-    const conflict = { why: 'address.conflict', vars: { text: value } };
-    if (!ref || (!checking && (!prior || prior.value !== value || prior.shown !== shown))) return conflict;
     const screen = shown;
-    const t = await resolve(ref, r, true);
-    if (t.why) return t;
-    const destination = appLine(r.app) + '\n' + tapLabel(t);
-    if (screen !== shown || (!checking && (prior.destination !== destination ||
-        prior.hold !== a.hold || prior.twice !== a.twice))) return conflict;
-    if (checking) checked.set(a, { value, shown, destination, hold: a.hold, twice: a.twice });
+    const ref = printedTap(a.target, r);
+    // An unresolved address must not become a different action on the next read.
+    if (checking) checked.set(a, { screen });
+    if (ref === null || (ref && !checking && !prior)) {
+      return { why: 'address.conflict', vars: { text: a.target } };
+    }
+    const t = await resolve(ref ?? a.target, r, true);
+    if (t.why || (!checking && !prior)) return t;
+    const identity = tapIdentity(a, r, t, ref);
+    if (screen !== shown || (!checking && (prior.screen !== screen || prior.identity !== identity))) {
+      return { why: 'visual.changed' };
+    }
+    if (checking) checked.set(a, { screen, identity });
     return t;
   }
 
