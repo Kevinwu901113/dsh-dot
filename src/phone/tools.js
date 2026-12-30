@@ -395,6 +395,15 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
     }
     let t = resolveNative(target, r);
     if (checkPoint && shown && (shown.app?.pkg !== r.app?.pkg || shown.window !== r.window)) return { why: 'switched' };
+    // A point read from the last screen can change hands before lands() gets its first look.
+    if (checkPoint && !t.why && Array.isArray(target) && shown?.view?.list.length && r.view) {
+      const under = itemAt(shown.view.all, t.x, t.y, 0);
+      const current = itemAt(r.view.all, t.x, t.y, 0);
+      if ((under?.control || current?.control) &&
+        tapIdentity({ target }, shown, { under }) !== tapIdentity({ target }, r, { under: current })) {
+        return { why: 'visual.changed' };
+      }
+    }
     if (!t.why && checkPoint && Array.isArray(target) && (shown?.frame || shown?.crop) && !shown.view.list.length && r.view?.list.length) return { why: 'visual.changed', picture: true };
     if (!r.view || r.view.list.length || t.why === 'switched' || t.why === 'rotated') return t;
     const { width, height } = r.size;

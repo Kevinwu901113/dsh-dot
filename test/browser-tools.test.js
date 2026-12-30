@@ -517,3 +517,125 @@ test('cdpEndpoint: the browser\'s socket through the gateway, from the image\'s 
   assert.deepEqual(await cdpEndpoint({ base, headers, fetch: get({ '/cdp/json/version': { webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/browser/xyz' } }) }), { url: 'ws://127.0.0.1:18080/cdp/devtools/browser/xyz', headers });
   await assert.rejects(cdpEndpoint({ base, headers, fetch: get({}) }), /endpoint was not found/);
 });
+
+test('browser: text clipped from display is searchable, and still counts as present while waiting', async () => {
+  const sentence = '阿 '.repeat(210) + '定位 记录' + '乙'.repeat(200);
+  const tree = [{ role: 'paragraph', text: sentence }];
+  const f = fake({ pages: { shop: { ...SHOP, tree } } });
+  let count = 0;
+  const read = f.backend.read;
+  f.backend.read = async () => { count++; return read(); };
+  const r = await f.run('browser_look', { find: '定位记录' });
+  assert.match(r.text, /定位 记录/);
+  assert.ok(lines(r).at(-1).length <= 200);
+  count = 0;
+  const yes = await f.run('browser_act', { do: 'wait', text: '定位记录' });
+  assert.equal(yes.error, undefined);
+  assert.equal(count, 1);
+  const no = await f.run('browser_act', { do: 'wait', gone: '定位记录', seconds: 1 });
+  assert.equal(no.error, true);
+  assert.match(no.text, /没等到/);
+});
+
+test('browser look combines a document search with a single viewport shot, even on a miss', async () => {
+  const f = fake();
+  for (const find of ['评价', '缺席']) {
+    const r = await f.run('browser_look', { find, image: true });
+    assert.match(r.text, new RegExp(find));
+    assert.doesNotMatch(r.text, /加入购物车/);
+    assert.equal(r.image.name, 'browser-page');
+  }
+  assert.deepEqual(f.calls, [['picture'], ['picture']]);
+  f.backend.picture = async () => { throw Error('no viewport'); };
+  const result = await f.run('browser_look', { find: '评价', image: true });
+  assert.match(result.text, /评价[\s\S]*没取到截图/);
+  assert.equal(result.image, undefined);
+});
+
+test('browser look captures its own page after a popup, and drops a shot after navigation', async () => {
+  const calls = [];
+  let notify, url = SHOP.url;
+  const popup = { on() {}, isClosed: () => false, url: () => CART.url, title: async () => CART.title,
+    screenshot: async () => calls.push('popup') };
+  const page = {
+    on() {}, isClosed: () => false, url: () => url, title: async () => SHOP.title,
+    bringToFront: async () => {},
+    async ariaSnapshotJSON() { notify(popup); return SHOP.tree; },
+    async screenshot(options) { calls.push(options); return Buffer.from('view'); },
+  };
+  const context = { pages: () => [page], on(event, cb) { if (event === 'page') notify = cb; } };
+  const connection = { isConnected: () => true, contexts: () => [context], on() {},
+    newBrowserCDPSession: async () => ({ on() {}, send: async () => {} }) };
+  const backend = createCdpBrowser({ endpoint: async () => ({ url: 'fixture' }),
+    load: async () => ({ chromium: { connectOverCDP: async () => connection } }) });
+  const { run } = createBrowserTools({ backend });
+  const result = await run('browser_look', { find: '评价', image: true });
+  assert.equal(result.image.data.toString(), 'view');
+  assert.deepEqual(calls, [{ type: 'jpeg', quality: 70, timeout: 10000 }]);
+  await backend.switchTab(0);
+  page.screenshot = async () => { url = CART.url; return Buffer.from('other'); };
+  const changed = await run('browser_look', { find: '评价', image: true });
+  assert.equal(changed.image, undefined);
+  assert.match(changed.text, /没取到截图/);
+});
+
+test('browser: bare guest paths preserve literal URL delimiters', () => {
+  const path = '/home/gem/画面 #1%25?.html';
+  assert.equal(decodeURIComponent(new URL(normalUrl(path)).pathname), path);
+  assert.equal(normalUrl('file:///home/gem/a.html?q=1#页'), 'file:///home/gem/a.html?q=1#%E9%A1%B5');
+});
+
+test('browser: empty waits still sleep, and both nonempty conditions must hold on one read', async () => {
+  const f = fake();
+  const clock = [];
+  const tools = createBrowserTools({ backend: f.backend, sleep: async ms => clock.push(ms),
+    now: () => clock.reduce((sum, ms) => sum + ms, 0) });
+  const wait = a => tools.run('browser_act', { do: 'wait', ...a });
+  for (const a of [{}, { text: '', gone: '' }, { text: '  ', gone: '\n' }]) {
+    const r = await wait(a);
+    assert.match(r.text, /^等了 2 秒/);
+  }
+  assert.deepEqual(clock, [2000, 2000, 2000]);
+  for (const a of [{ text: '缺席', gone: '缺席' }, { text: '评价', gone: '评价' }]) {
+    const r = await wait({ ...a, seconds: 1 });
+    assert.equal(r.error, true);
+  }
+  f.state.unread = true;
+  assert.equal((await wait({ gone: '缺席', seconds: 1 })).error, true);
+  assert.deepEqual(clock.slice(3), [1000, 1000, 1000]);
+});
+
+test('browser look stops stale captures and drops late images before attachment storage', async () => {
+  for (const phase of ['read', 'picture']) {
+    for (const reason of ['current', 'abort']) {
+      const f = fake();
+      const controller = new AbortController();
+      let current = true;
+      const exec = { dotCurrent: () => current, signal: controller.signal };
+      const step = f.backend[phase];
+      f.backend[phase] = async (...args) => {
+        const result = await step(...args);
+        if (reason === 'current') current = false;
+        else controller.abort();
+        return result;
+      };
+      const result = await f.tools.run('browser_look', { find: '评价', image: true }, {}, exec);
+      assert.equal(result.error, true);
+      assert.equal(result.image, undefined);
+      assert.doesNotMatch(result.text, /评价/);
+      assert.deepEqual(f.calls, phase === 'read' ? [] : [['picture']]);
+    }
+  }
+});
+
+test('browser: a completed click retains its receipt if a later screenshot loses current', async () => {
+  const f = fake();
+  let current = true;
+  const capture = f.backend.picture;
+  f.backend.picture = async () => { current = false; return capture(); };
+  const result = await f.tools.run('browser_act', { do: 'click', target: '加入购物车', image: true },
+    {}, { dotCurrent: () => current });
+  assert.equal(result.error, undefined);
+  assert.match(result.text, /点了.*加入购物车/);
+  assert.equal(f.calls.filter(([name]) => name === 'click').length, 1);
+});

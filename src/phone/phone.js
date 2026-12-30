@@ -373,6 +373,21 @@ export function blankPng(buf) {
   return true;
 }
 
+/** Only native phone PNGs promise a complete screen at the dimensions of the current display. */
+export function screenPicture(shot, size) {
+  if (shot.mediaType !== 'image/png') return shot;
+  const bytes = shot.data;
+  const data = bytes instanceof Uint8Array && !Buffer.isBuffer(bytes)
+    ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength) : bytes;
+  if (pictureType(data) !== shot.mediaType || data.toString('latin1', data.length - 8, data.length - 4) !== 'IEND') {
+    throw new Error(phoneSaid('picture.missing'));
+  }
+  if (size?.rotation != null && (data.readUInt32BE(16) !== size.width || data.readUInt32BE(20) !== size.height)) {
+    throw new Error(phoneSaid('rotated'));
+  }
+  return data === bytes ? shot : { ...shot, data };
+}
+
 /** One screenshot; a blank one (all white/black) is taken once more after `waitMs`. */
 export async function screencapRetry(grab, { waitMs = 400, wait = sleep } = {}) {
   const png = await grab();
@@ -1066,12 +1081,12 @@ export function apply(ctx, config = {}, deps = {}) {
       return { typed, verified, submitted, field: r.password ? undefined : r.now?.slice(0, 200), cleared: verified && !text };
     },
     recognize, sameRegion,
-    picture: (size) => viaAgent(async () => {
+    picture: async (size) => screenPicture(await viaAgent(async () => {
       // Only a rotated display reading can tell us the native dimensions.
       if (size?.rotation == null) return { data: await agent.call('screenshot display=0 size=1280 q=80', 20_000), mediaType: 'image/jpeg' };
       const edge = Math.max(size.width, size.height);
       return { data: await agent.call(`screenshot display=0 size=${edge} format=png`, 20_000), mediaType: 'image/png' };
-    }, async () => ({ data: await phone.screenshot(), mediaType: 'image/png' })),
+    }, async () => ({ data: await phone.screenshot(), mediaType: 'image/png' })), size),
     zoom: async (region, size, source) => {
       const crop = async () => {
         const z = zoomPng(source?.data ?? await phone.screenshot(), region, size);

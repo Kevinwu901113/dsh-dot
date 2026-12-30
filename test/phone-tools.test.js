@@ -6,6 +6,100 @@ import { PHONE_TOOLS } from '../src/tool-prefixes.js';
 import { registerLands, hasLands, lands } from '../src/lands.js';
 import { itemsFromNodes } from '../src/phone/typing.js';
 import { money } from '../src/trunk/gate.js';
+import { encodePng, screenPicture } from '../src/phone/phone.js';
+
+test('the original screen and the frame must share a coordinate system', async () => {
+  let size = { width: 1080, height: 2400, rotation: 0 };
+  const tools = createPhoneTools({ backend: {
+    read: async () => ({ size, items: CHAT, app: { pkg: 'test', name: 'app' } }),
+    picture: async (previous) => {
+      size = { width: 2400, height: 1080, rotation: 1 };
+      const data = encodePng({ ...size, bpp: 3, pixels: Buffer.alloc(size.width * size.height * 3) });
+      return screenPicture({ data, mediaType: 'image/png' }, previous);
+    },
+  } });
+  const stale = await tools.run('phone_look', { image: true });
+  assert.ok(stale.error && !stale.image);
+  assert.match(stale.text, /方向或尺寸已变/);
+  assert.ok((await tools.run('phone_look', { image: true })).image);
+});
+
+test('a truncated frame is not presented as a screen or taken as a failed touch', async () => {
+  const png = encodePng({ width: 20, height: 30, bpp: 3, pixels: Buffer.alloc(1800) });
+  let sent = 0;
+  const tools = createPhoneTools({ backend: {
+    read: async () => ({ items: CHAT, app: { pkg: 'test', name: 'app' } }),
+    picture: async (size) => screenPicture({ data: png.subarray(0, 33), mediaType: 'image/png' }, size),
+    tap: async () => { sent++; },
+  }, sleep: async () => {} });
+  const bad = await tools.run('phone_look', { image: true });
+  assert.ok(bad.error && !bad.image);
+  const action = await tools.run('phone_tap', { target: [300, 600], image: true });
+  assert.ok(!action.error && !action.image);
+  assert.match(action.text, /没取到截图/);
+  assert.equal(sent, 1);
+});
+
+test('native screenshots preserve a Uint8Array view, including its offset and length', () => {
+  const size = { width: 20, height: 30, rotation: 1 };
+  const data = encodePng({ ...size, bpp: 3, pixels: Buffer.alloc(1800) });
+  const bytes = new Uint8Array(data.length + 6);
+  bytes.set(data, 3);
+  const shot = { data: bytes.subarray(3, 3 + data.length), mediaType: 'image/png' };
+  const checked = screenPicture(shot, size);
+  assert.deepEqual(checked.data, data);
+  assert.equal(checked.data.buffer, bytes.buffer);
+  assert.throws(() => screenPicture({ ...shot, data: bytes.subarray(3, 35) }, size), /没取到截图/);
+  assert.equal(screenPicture({ ...shot, data }, size).data, data);
+});
+
+test('native captures also reject a turn during recognition or a canvas crop', async () => {
+  const size = { width: 20, height: 30, rotation: 0 };
+  const read = async () => ({ size, items: [], window: 7, app: { pkg: 'test', name: 'app' } });
+  const shot = (width, height) => ({
+    data: encodePng({ width, height, bpp: 3, pixels: Buffer.alloc(1800) }), mediaType: 'image/png',
+  });
+  let frames = 0, taps = 0, crops = 0;
+  const tools = createPhoneTools({ backend: {
+    read, settle: read, tap: () => taps++, zoom: () => crops++,
+    picture: async (current) => screenPicture(++frames === 1 ? shot(20, 30) : shot(30, 20), current),
+    recognize: async () => [['A', .1, .1, .2, .2]],
+    sameRegion: () => true,
+  } });
+  const result = await tools.run('phone_tap', { target: 'A' });
+  assert.ok(result.error && !result.image);
+  assert.equal(frames, 2);
+  const crop = await tools.run('phone_look', { zoom: [10, 15] });
+  assert.ok(crop.error && !crop.image);
+  assert.equal(frames, 3);
+  assert.equal(taps + crops, 0);
+});
+
+test('a point cannot follow a different control into the same place before lands', async () => {
+  const button = (words, x) => ({ words, x, y: 720, w: 160, h: 80, type: B, control: { type: B, name: words } });
+  const f = fake({ screens: { chat: [button('A', 300), button('B', 600)], changed: [button('B', 300), button('A', 600)] } });
+  await f.run('phone_look');
+  f.state.at = 'changed';
+  const args = { target: [300, 720] };
+  assert.match(await f.tools.lands('phone_tap', args), /变/);
+  assert.ok((await f.run('phone_tap', args)).error);
+  assert.deepEqual(f.calls, []);
+  await f.run('phone_tap', args);
+  assert.deepEqual(f.calls, [['tap', 300, 720]]);
+});
+
+test('a point is bound to its control, not the entire screen', async () => {
+  const control = { type: B, name: 'A', row: 'first' };
+  const button = { x: 300, y: 720, w: 160, h: 80, type: B, words: 'A', control };
+  const f = fake({ screens: { chat: [button], changed: [button, { words: 'time', x: 300, y: 300 }] } });
+  await f.run('phone_look');
+  f.state.at = 'changed';
+  await f.run('phone_tap', { target: [300, 720] });
+  assert.deepEqual(f.calls, [['tap', 300, 720]]);
+  button.control = { ...control, row: 'second' };
+  assert.ok((await f.run('phone_type', { into: [300, 720], text: 'x' })).error);
+  assert.deepEqual(f.calls, [['tap', 300, 720]]);
+});
 
 const B = 'android.widget.Button', E = 'android.widget.EditText';
 const CHAT = [

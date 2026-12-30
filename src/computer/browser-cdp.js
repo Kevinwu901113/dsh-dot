@@ -82,6 +82,12 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
     return active;
   }
   const loc = async (ref, check) => (await page(check)).locator(`aria-ref=${ref}`);
+  async function pictureOf(p, url = p.url()) {
+    if (p.url() !== url) throw new Error('page changed');
+    const data = await p.screenshot({ type: 'jpeg', quality: 70, timeout: 10_000 });
+    if (p.url() !== url) throw new Error('page changed');
+    return { data, mediaType: 'image/jpeg' };
+  }
   /**
    * An action on the page, done when it is done or when it opened a dialog (which holds the page: the action cannot
    * finish until the dialog is answered, and she answers it with the next call).
@@ -126,7 +132,9 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
       const tabs = await Promise.all(all.map(async (x) => ({ url: x.url(), title: await titleOf(x) })));
       const base = { url: p.url(), title: tabs[all.indexOf(p)]?.title ?? '', tabs, tab: Math.max(0, all.indexOf(p)), dialog: d ? { type: d.type(), message: d.message() } : null, chooser: choosers.has(p), downloads: [...saved.values()].map((x) => ({ ...x })) };
       if (d) return { ...base, tree: null };
-      return { ...base, tree: await p.ariaSnapshotJSON({ mode: 'ai', timeout: ACTION_MS }) };
+      // A popup may become active after the read. Capture the page that supplied the text.
+      return { ...base, tree: await p.ariaSnapshotJSON({ mode: 'ai', timeout: ACTION_MS }),
+        picture: () => pictureOf(p, base.url) };
     },
     async settle() {
       const p = await page();
@@ -229,7 +237,7 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
       dialogs.delete(p);
       await (accept ? d.accept() : d.dismiss());
     },
-    async picture() { return { data: await (await page()).screenshot({ type: 'jpeg', quality: 70, timeout: 10_000 }), mediaType: 'image/jpeg' }; },
+    async picture() { return pictureOf(await page()); },
     /** Let go of the browser (it keeps running in her computer, pages and all). */
     async disconnect() { const b = browser; browser = null; context = null; active = null; dialogs.clear(); choosers.clear(); await b?.close().catch(() => {}); },
   };

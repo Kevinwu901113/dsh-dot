@@ -19,6 +19,7 @@
 //   click(ref) · fill(ref, text) → the field's value after · select(ref, text) → [chosen] · press(key, ref?) · hover(ref)
 //   scrollTo(ref) · scroll('up' | 'down') · upload(ref, paths) → [paths] · dialog(accept) · picture() → { data, mediaType }
 import { head } from '../cut.js';
+import { pathToFileURL } from 'node:url';
 import { deviceTools } from '../lands.js';
 import { withPicture } from '../pictures.js';
 import { fill, prompt, table } from '../prompts.js';
@@ -53,8 +54,10 @@ function wordsOf(n) {
 export function outline(tree) {
   const lines = [], els = [], byRef = new Map();
   const roles = table('computer.roles');
+  // Display limits must not turn a match into a negative observation.
+  const prose = (source, max = 200) => ({ text: cut(source, max), source });
   const walk = (n, inEl) => {
-    if (typeof n === 'string') { if (!inEl && n.trim()) lines.push({ text: cut(n, 200) }); return; }
+    if (typeof n === 'string') { if (!inEl && n.trim()) lines.push(prose(n)); return; }
     if (!n || typeof n !== 'object') return;
     if (n.ref) byRef.set(n.ref, n);
     const acts = !inEl && n.ref && (ACTIONABLE.has(n.role) || n.cursor === 'pointer');
@@ -70,15 +73,27 @@ export function outline(tree) {
       return;
     }
     if (!inEl) {
-      if (n.role === 'row') { const cells = (n.children ?? []).map(wordsOf).map((w) => cut(w, 40)).filter(Boolean); if (cells.length) lines.push({ text: cells.join(' | ') }); for (const c of n.children ?? []) walk(c, true); return; }
-      if (n.role === 'heading' && n.name) lines.push({ text: `# ${cut(n.name, 120)}` });
+      if (n.role === 'row') { const cells = (n.children ?? []).map(wordsOf).filter(Boolean); if (cells.length) lines.push({ text: cells.map((w) => cut(w, 40)).join(' | '), source: cells.join(' | ') }); for (const c of n.children ?? []) walk(c, true); return; }
+      if (n.role === 'heading' && n.name) lines.push(prose(`# ${n.name}`, 122));
       else if (n.role === 'img' && n.name) lines.push({ text: said('img', { words: cut(n.name) }) });
-      else if (typeof n.text === 'string' && n.text.trim()) lines.push({ text: cut(n.text, 200) });
+      else if (typeof n.text === 'string' && n.text.trim()) lines.push(prose(n.text));
     }
     for (const c of n.children ?? []) walk(c, inEl || (n.role === 'heading' && Boolean(n.name)));
   };
   for (const n of [].concat(tree ?? [])) walk(n, false);
-  return { lines, els, byRef, sig: lines.map((l) => (l.el ? `${l.el.ref}|${l.el.words}|${l.el.value}` : l.text)).join('\n') };
+  return { lines, els, byRef, sig: lines.map((l) => (l.el ? `${l.el.ref}|${l.el.words}|${l.el.value}` : l.source ?? l.text)).join('\n') };
+}
+
+const searchable = (l) => l.el ? `${l.el.words}${l.el.value}` : l.source ?? l.text;
+
+function excerpt(l, want) {
+  if (!l.source || squash(l.text).includes(want)) return l.text;
+  const text = l.source.replace(/\s+/g, ' ').trim();
+  let index = squash(text).indexOf(want);
+  let i = 0;
+  while (index > 0 && i < text.length) if (text[i++] !== ' ') index--;
+  const from = Math.max(0, i - 40);
+  return (from ? '…' : '') + cut(text.slice(from), from ? 198 : 199);
 }
 
 /** One element as she reads it: [ref] kind「words」, the value in it, and the states that hold. */
@@ -107,8 +122,11 @@ export function normalUrl(raw) {
   const s = String(raw ?? '').trim();
   if (!s) return '';
   if (s === 'about:blank') return s;
-  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(s) ? s : s.startsWith('/') ? `file://${s}` : `https://${s}`;
-  try { const u = new URL(withScheme); return ['http:', 'https:', 'file:'].includes(u.protocol) ? u.href : ''; } catch { return ''; }
+  try {
+    if (s.startsWith('/')) return pathToFileURL(s, { windows: false }).href;
+    const u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(s) ? s : `https://${s}`);
+    return ['http:', 'https:', 'file:'].includes(u.protocol) ? u.href : '';
+  } catch { return ''; }
 }
 
 /**
@@ -225,7 +243,7 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
   }
   const label = (t) => elName(t.el);
   const has = (v) => v !== undefined && v !== null && v !== '';
-  const shows = (r, text) => Boolean(r.view?.lines.some((l) => squash(l.el ? `${l.el.words}${l.el.value}` : l.text).includes(squash(text))));
+  const shows = (r, text) => Boolean(r.view?.lines.some((l) => squash(searchable(l)).includes(squash(text))));
   const pathsOf = (files) => [].concat(files ?? []).map((f) => String(f).trim()).filter(Boolean).map((f) => (f.startsWith('/') ? f : `${HOME}/${f.replace(/^~\//, '').replace(/^\.\//, '')}`));
 
   const acts = {
@@ -304,12 +322,12 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
       return done(await settled(), said('uploaded', { files: [].concat(sent ?? files).join('、'), what: t ? label(t) : said('chooser.it') }), before);
     },
     async wait(a, r, before) {
-      const want = has(a.text) ? String(a.text) : '', gone = has(a.gone) ? String(a.gone) : '';
+      const want = String(a.text ?? '').trim(), gone = String(a.gone ?? '').trim();
       const limit = Math.min(WAIT_MAX_S, Math.max(1, Number(a.seconds) > 0 ? Number(a.seconds) : want || gone ? 10 : 2));
       const start = now();
       if (!want && !gone) { await sleep(limit * 1000); return done(await read(), said('waited', { s: limit }), before); }
       const met = (x) => (want ? shows(x, want) : true) && (gone ? Boolean(x.view) && !shows(x, gone) : true);
-      let x = await read();
+      let x = met(r) ? r : await read();
       while (!met(x) && now() - start < limit * 1000) { await sleep(1000); x = await read(); }
       const what = want && gone ? said('wait.both', { text: want, gone }) : want ? said('wait.appear', { text: want }) : said('wait.gone', { text: gone });
       return met(x) ? done(x, said('wait.met', { what, s: Math.round((now() - start) / 1000) }), before) : fail(x, 'wait.timeout', { what, s: limit });
@@ -339,18 +357,26 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
       if (a.new_tab) await backend.newTab(url, check); else await backend.open(url, check);
       return done(await settled(), said(a.new_tab ? 'opened.tab' : 'opened', { url }), before);
     },
-    async browser_look(a) {
-      const r = await read();
+    async browser_look(a, check) {
+      const r = await read(check);
+      check();
+      const finish = async (text) => {
+        if (!a.image) return { text };
+        const result = await withPicture({ text }, {
+          backend: r.picture ? r : backend, name: 'browser-page', said, optional: true,
+        });
+        check();
+        return result;
+      };
       if (has(a.find) && r.view) {
         const want = squash(a.find);
-        const hits = r.view.lines.filter((l) => squash(l.el ? `${l.el.words}${l.el.value}` : l.text).includes(want));
+        const hits = r.view.lines.filter((l) => squash(searchable(l)).includes(want));
         remember(r);
-        const list = hits.slice(0, FIND_MAX).map((l) => (l.el ? offer(r, l.el) : l.text));
+        const list = hits.slice(0, FIND_MAX).map((l) => (l.el ? offer(r, l.el) : excerpt(l, want)));
         const found = hits.length ? [said('found', { text: String(a.find), n: hits.length }), ...list, ...(hits.length > list.length ? [said('found.more', { n: hits.length - list.length })] : [])] : [said('found.none', { text: String(a.find) })];
-        return { text: [...top(r), ...found].join('\n') };
+        return finish([...top(r), ...found].join('\n'));
       }
-      const out = { text: give(r, '', { body: 'page' }) };
-      return a.image ? withPicture(out, { backend, name: 'browser-page', said }) : out;
+      return finish(give(r, '', { body: 'page' }));
     },
     async browser_act(a, check) {
       const what = String(a.do ?? '');
