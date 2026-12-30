@@ -202,3 +202,81 @@ test('retained calls share the same live session until rest; ordinary calls rele
   assert.equal(h.trace.filter(s => s === 'open').length, 2);
   assert.equal(h.trace.filter(s => s === 'close').length, 2);
 });
+
+test('a blocked desktop turn can be followed by a new lease while the old operation is still waiting', async t => {
+  const h = await setup(t);
+  const parked = h.pause(), resume = h.pause();
+  const prepare = h.sessions.prepare.bind(h.sessions);
+  h.sessions.prepare = (...args) => {
+    const session = prepare(...args);
+    const append = session.append.bind(session);
+    session.append = (...event) => { append(...event); };
+    return session;
+  };
+  let stale = false;
+  const old = h.run(async session => {
+    assert.equal(h.host.current(), true);
+    parked.resolve(session);
+    await resume.promise;
+    stale = !h.host.current();
+  }, { retain: true });
+  const session = await parked.promise;
+  const turn = h.events.at(-1).data.turn;
+  session.append('turn/start', { turn });
+  session.append('turn/end', { turn, reason: { kind: 'blocked' } });
+  await h.run(async next => {
+    assert.equal(next, session);
+    assert.equal(h.events.at(-1).data.turn, turn + 1);
+    assert.equal(h.host.current(), true);
+    resume.resolve();
+    await old;
+    assert.equal(stale, true);
+    assert.equal(h.host.current(), true);
+  }, { retain: true });
+  await h.host.rest();
+  h.released();
+  assert.deepEqual(h.events.map(e => [e.type, e.data.turn]), [
+    ['turn/start', turn], ['turn/start', turn], ['turn/end', turn],
+    ['turn/start', turn + 1], ['turn/end', turn + 1],
+  ]);
+});
+
+for (const offset of [0, 1]) {
+  test('another open turn cannot be borrowed or closed, even with the same number (' + offset + ')', async t => {
+    const h = await setup(t);
+    const session = await h.run(s => s, { retain: true });
+    const turn = h.events.at(-1).data.turn + offset;
+    session.append('turn/start', { turn });
+    const before = [...h.events];
+    let entered = false;
+    await assert.rejects(h.run(() => { entered = true; }, { retain: true }));
+    assert.equal(entered, false);
+    await h.host.rest();
+    assert.deepEqual(h.events, before);
+    h.released();
+  });
+}
+
+test('a failed checkpoint after the desktop turn never admits a later call into the uncommitted turn', async t => {
+  const h = await setup(t);
+  const session = await h.run(s => s, { retain: true });
+  const turn = h.events.at(-1).data.turn;
+  session.append('turn/start', { turn });
+  session.append('turn/end', { turn, reason: { kind: 'blocked' } });
+  const flush = h.sessions.flush.bind(h.sessions);
+  let first = true;
+  h.sessions.flush = async s => {
+    if (first) { first = false; throw Error('checkpoint failed'); }
+    return flush(s);
+  };
+  let entered = 0;
+  const use = () => h.run(() => { entered++; }, { retain: true });
+  await assert.rejects(use(), /checkpoint failed/);
+  await assert.rejects(use());
+  assert.equal(entered, 0);
+  assert.equal(h.events.at(-1).data.turn, turn + 1);
+  assert.equal(h.events.at(-1).type, 'turn/start');
+  await h.host.rest();
+  assert.equal(h.events.at(-1).data.reason.kind, 'interrupted');
+  h.released();
+});

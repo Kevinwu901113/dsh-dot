@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 // DSH checkpoints tools against the object registered with SessionStore.
 // Only a storage handle is needed. No Agent, driver or model is started here.
 function boundary(ctx, session) {
@@ -11,6 +13,7 @@ function boundary(ctx, session) {
 export function directStorage(ctx, key, { active, anchor, checked, ready }) {
   const view = key.session, id = view.id;
   let mounted, retained, transition = Promise.resolve();
+  const executing = new AsyncLocalStorage();
 
   // Serialize ownership changes, never the tools or a wait for approval.
   function exclusive(fn) {
@@ -55,10 +58,10 @@ export function directStorage(ctx, key, { active, anchor, checked, ready }) {
     mounted = undefined;
     key.session = view;
     try {
-      if (entry.turn) {
-        const { openTurnStartSeq, lastTurn } = boundary(ctx, entry.session);
-        if (openTurnStartSeq == null || lastTurn !== entry.turn) throw Error('Dot storage turn changed');
-        entry.session.append('turn/end', { turn: entry.turn, reason: { kind: entry.failed ? 'interrupted' : 'completed' } });
+      // End only the native turn opened by this writer. A desktop turn
+      // may have superseded it, including another start with the same number.
+      if (owns(entry)) {
+        entry.session.append('turn/end', { turn: entry.turn.number, reason: { kind: entry.failed ? 'interrupted' : 'completed' } });
       }
       if (entry.turn || entry.detach) await checkpoint(entry);
     } finally {
@@ -66,12 +69,17 @@ export function directStorage(ctx, key, { active, anchor, checked, ready }) {
     }
   }
 
-  function current() {
-    if (!mounted) return !ctx.get('sessions');
-    const { session, turn } = mounted;
+  function owns(entry) {
+    const { session, turn } = entry;
     if (!turn || ctx.get('sessions')?.get(id) !== session || ctx.get('agents')?.get(id)?.status === 'running') return false;
     const at = boundary(ctx, session);
-    return at.openTurnStartSeq != null && at.lastTurn === turn;
+    return at.openTurnStartSeq === turn.start && at.lastTurn === turn.number;
+  }
+
+  function current() {
+    if (!ctx.get('sessions')) return !mounted;
+    const lease = executing.getStore();
+    return !!lease?.turn.durable && lease.entry === mounted && lease.turn === mounted.turn && owns(mounted);
   }
 
   function acquire(tool, signal, retain) {
@@ -88,25 +96,31 @@ export function directStorage(ctx, key, { active, anchor, checked, ready }) {
         active();
         checked(session.header);
         if (sessions.get(id) !== session) throw Error('Dot storage detached');
-        if (tool && !entry.turn) {
+        if (tool && !owns(entry)) {
           // Approval events are valid only inside an open turn. Never take
           // ownership of a turn opened by the desktop or another caller.
           const at = boundary(ctx, session);
           if (at.openTurnStartSeq != null) throw Error('Dot storage is in use');
           ctx.get('permissionPresets')?.pinInitialPermission?.(session);
-          session.append('turn/start', { turn: at.lastTurn + 1 });
-          entry.turn = at.lastTurn + 1;
+          // The next event sequence is the identity of the start even if
+          // append has no return value. Do not borrow a later projection.
+          const turn = { number: at.lastTurn + 1, start: session.seq, durable: false };
+          if (!Number.isSafeInteger(turn.start) || turn.start < 0) throw Error('Missing Dot turn sequence');
+          session.append('turn/start', { turn: turn.number });
+          entry.turn = turn;
+          entry.failed = false;
           await checkpoint(entry);
+          turn.durable = true;
           key.session = session;
         }
-        if (tool && !current()) throw Error('Dot storage changed before execution');
+        if (tool && (!entry.turn?.durable || !owns(entry))) throw Error('Dot storage changed before execution');
         // Native fs observations are keyed by the exact session. Keep them
         // across successive reads and edits of one continuous activity.
         if (retain && !retained) {
           entry.refs++;
           retained = entry;
         }
-        return { session, release: () => exclusive(() => release(entry)) };
+        return { session, entry, turn: entry.turn, release: () => exclusive(() => release(entry)) };
       } catch (err) {
         entry.failed = true;
         await release(entry);
@@ -129,7 +143,7 @@ export function directStorage(ctx, key, { active, anchor, checked, ready }) {
     const lease = await acquire(true, signal, retain);
     try {
       signal?.throwIfAborted();
-      return await fn();
+      return await executing.run(lease, fn);
     } finally { await lease.release(); }
   }
   return { current, execute, rest, reminder: () => acquire(false) };
