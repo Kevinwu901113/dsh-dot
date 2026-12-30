@@ -141,13 +141,13 @@ test('reopening the actual history cannot present an interrupted device as live'
   const file = join(dir, 'history.json');
   const history = createDirectHistory(file);
   history.isolate(peer.self, peer.owner);
-  const a = call('a', 'browser_act', { do: 'click', target: 'e12' });
+  const a = call('a', 'browser_act', { do: 'click', target: 'e123456789012' });
   for (const row of [input(), { actions: [a] }, input()]) history.append(row);
   assert.equal(pending(project(history.read(), running(a)))[0].arguments, a.arguments);
   const reopened = createDirectHistory(file);
   const view = project(reopened.read());
   assert.deepEqual(pending(view), [['a', 'browser_act']]);
-  assert(!JSON.stringify(view).includes('e12'));
+  assert(!JSON.stringify(view).includes('e123456789012'));
 });
 
 test('the real tool pipeline passes an address only while the action is executing', async t => {

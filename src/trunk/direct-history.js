@@ -709,6 +709,10 @@ export function projectHistory(records, selection, partial = new Map(), stages =
   const assistant = content => createAssistantMessage({ source, content });
   const text = value => ({ type: 'text', text: JSON.stringify(value) });
   const interrupted = privateInterval(records, groups, peer);
+  // In a live private exchange, speech already received is an utterance.
+  // Leave the stored call and its actual receipt intact for future reads.
+  const ownerChat = interrupted?.until !== undefined && !peer.opened?.size && !peer.interrupted;
+  let readingUntil = -1;
   const out = [];
   for (const [i, row] of records.entries()) {
     if (isBubble(row)) {
@@ -723,16 +727,24 @@ export function projectHistory(records, selection, partial = new Map(), stages =
     } else if (row.arrival) out.push(row.arrival);
     else if (row.actions) {
       const { end } = groups.get(row.actions[0].id);
+      // Only speech that actually overlapped this read has a different
+      // presentation. A regular completed turn keeps its native history.
+      if (ownerChat && i > interrupted.until && row.actions.every(c => c.name === 'read')) {
+        if (end !== undefined) readingUntil = Math.max(readingUntil, end);
+        else if (row.actions.some(c => stages.get(c.id)?.phase === 'executing')) readingUntil = Infinity;
+      }
       if (end === undefined && row.actions.some(a => partial.has(a.id) || stages.get(a.id)?.result)) {
-        // One request-local view of a batch. A finished sibling can supply
-        // evidence before the slowest tool returns. Do not surface unsent text.
-        const calls = row.actions.map(call => {
+        // A completed read can be shown without inventing a tool result
+        // for its unfinished sibling. A pending permission has no address.
+        const reads = row.actions.every(a => a.name === 'read');
+        const ready = reads ? row.actions.filter(a => stages.get(a.id)?.result) : row.actions;
+        const calls = ready.map(call => {
           const stage = stages.get(call.id);
           if (!stage || partial.has(call.id) || (stage.result && call.name !== 'send')) return call;
           return { ...call, arguments: '{}' };
         });
-        out.push(assistant(calls));
-        for (const { id } of row.actions) {
+        if (calls.length) out.push(assistant(calls));
+        for (const { id } of ready) {
           const { phase, result } = stages.get(id) ?? {};
           if (result) {
             // Only a bounded text snapshot is exposed here. The real receipt,
@@ -746,6 +758,13 @@ export function projectHistory(records, selection, partial = new Map(), stages =
               ...(partial.has(id) && { partial: partial.get(id) }) };
             out.push(createToolResultMessage({ callId: id, content: [text(observation)] }));
           }
+        }
+        if (reads && ready.length !== row.actions.length) {
+          const pending = row.actions.filter(a => !stages.get(a.id)?.result).map(({ id, name }) => {
+            const phase = stages.get(id)?.phase;
+            return phase ? [id, name, phase] : [id, name];
+          });
+          out.push(assistant([text({ start: i + 1, pending })]));
         }
       } else if (end === undefined || records.slice(i + 1, end).some(r => isUser(r) || r.actions)) {
         const pending = row.actions.map(call => {
@@ -767,6 +786,13 @@ export function projectHistory(records, selection, partial = new Map(), stages =
       }
     } else {
       const { row: start, start: at } = groups.get(row.returns[0].toolCallId);
+      if (ownerChat && at > interrupted.until && at < readingUntil && start.actions.length === 1 && start.actions[0].name === 'send') {
+        const words = confirmedBubbles(records, groups, bubbles, start.actions[0].id, peer.self, peer.owner);
+        if (words) {
+          for (const body of words) out.push(assistant([{ type: 'text', text: body }]));
+          continue;
+        }
+      }
       out.push(start.original ?? assistant(start.actions));
       const crossed = records.slice(at + 1, i).some(r => isUser(r) || r.actions);
       for (const result of row.returns) {

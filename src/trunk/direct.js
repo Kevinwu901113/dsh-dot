@@ -202,9 +202,29 @@ export function createDirect(ctx, {
     const calls = local.getStore()?.calls;
     return !!(calls?.length === 1 && calls[0].id === exec?.callId && calls[0].name === name);
   }
+  // One live read batch, one current view. Opening a second file is not
+  // new information. A settled result (including failure) is. The native
+  // batch always commits the complete receipt and wakes a final decision.
+  function inputChanged(batch, callId, delay) {
+    const input = batch.input;
+    clearTimeout(input.timer);
+    input.timer = setTimeout(() => {
+      if (batch.scope.invalid() || !flight.has(batch) || input.seen) return;
+      input.ready = true;
+      stats.progress++;
+      audit('direct-progress', { callId, name: 'read' });
+      flush();
+    }, delay);
+  }
   function observe({ callId, name, text }, preview) {
     const batch = [...flight].find(b => b.calls.some(c => c.id === callId && c.name === name));
-    if (!batch || batch.scope.invalid() || partial.has(callId) || !text || closed) return false;
+    if (!batch || batch.scope.invalid() || partial.has(callId) || closed) return false;
+    if (text === undefined && !batch.input && batch.calls.every(c => c.name === 'read')) {
+      batch.input = {};
+      inputChanged(batch, callId, batch.openDelay);
+      return true;
+    }
+    if (!text) return false;
     // The observation belongs to this request only. Read a fresh, bounded copy
     // when another decision starts. A failed optional preview falls back to the first event.
     const clipped = '\n[结果过长，后文省略]';
@@ -253,11 +273,11 @@ export function createDirect(ctx, {
 
   // Once accepted, every possible side effect has a durable call ID. The host
   // checks the same binding again inside tools/execute, after permission waits.
-  async function act(calls, base, exchanges) {
+  async function act(calls, base, exchanges, openDelay, observedInput) {
     const admitted = epoch;
     const invalid = () => closed || admitted !== epoch || base.identity !== identity();
     const batch = {
-      controller: new AbortController(), calls, exchanges, confirmed: new Set(), timers: [], stages: new Map(),
+      controller: new AbortController(), calls, exchanges, openDelay, confirmed: new Set(), timers: [], stages: new Map(),
       scope: { ...base, speakers: new Set(base.speakers), places: new Set(base.places), invalid },
     };
     const before = ({ callId }) => {
@@ -280,7 +300,13 @@ export function createDirect(ctx, {
         entered = true;
         const { results, concluded: done } = await local.run(batch, () => kit.execute({
           calls, signal: batch.controller.signal, before, onProgress: observe,
-          onStage: (id, phase, result, pending) => batch.stages.set(id, { phase, result, pending }),
+          onStage(id, phase, result, pending) {
+            batch.stages.set(id, { phase, result, pending });
+            if (phase === 'settled' && batch.input && id !== calls.at(-1).id) {
+              batch.input.seen = false;
+              inputChanged(batch, id, PIPE_SETTLE_MS);
+            }
+          },
           current: () => !invalid() && host.current() && !channel.hasUnread() && !accepting,
         }));
         const returns = results.map(({ callId, result }, i) => {
@@ -310,7 +336,12 @@ export function createDirect(ctx, {
         stats.returned += results.length;
         stats.failures += results.filter(({ result }) => result.isError || result.value?.error).length;
         audit('direct-returned', { count: returns.length, confirmed: units.length, version: history.version });
-        return done;
+        // The utterance has already been saved. It can share the next
+        // observation only while the input it saw is still running. An
+        // error or partial acknowledgement must be seen immediately.
+        const delivered = units.length && calls.every((c, i) => units.includes(c.id) ||
+          (c.name === 'quiet' && !returns[i].isError && results[i].result.value?.status === 'quiet'));
+        return done || (delivered && !invalid() && flight.has(observedInput));
       }, batch.controller.signal, { retain: true });
       // An actual result, even a send, can reveal a next step. A quiet
       // conclusion never swallows another operation's result or a new input.
@@ -326,6 +357,7 @@ export function createDirect(ctx, {
       }
       if (!closed) fault(entered ? 'execute' : 'storage', err);
     } finally {
+      clearTimeout(batch.input?.timer);
       for (const timer of batch.timers) clearTimeout(timer);
       for (const call of calls) partial.delete(call.id);
       flight.delete(batch);
@@ -394,6 +426,11 @@ export function createDirect(ctx, {
       // Only the first chunk wakes a decision. Freeze the latest prefix for this request.
       const snapshot = new Map(Array.from(partial, ([id, read]) => [id, read()]));
       const stages = stagesFor(base);
+      const observedInput = !held.has('channel') && [...flight].find(b => b.input && !b.scope.invalid());
+      if (observedInput) {
+        observedInput.input.seen = true;
+        observedInput.input.ready = false;
+      }
       const messages = [createSystemMessage(systemNow())];
       if (jobs.length) {
         // This request-local observation is independent of chat history.
@@ -425,7 +462,12 @@ export function createDirect(ctx, {
         spend.spent(usage);
         onContext(usage);
       }
-      const answer = await decide({ messages, tools: schemas, signal }).catch(err => {
+      // Coalesce short I/O before spending a request on an empty input.
+      // A real result never waits for this estimate.
+      const start = performance.now();
+      let openDelay;
+      const onChunk = () => { openDelay ??= Math.max(PIPE_SETTLE_MS, performance.now() - start); };
+      const answer = await decide({ messages, tools: schemas, signal, onChunk }).catch(err => {
         account(err?.usage);
         throw err;
       });
@@ -438,14 +480,19 @@ export function createDirect(ctx, {
         fault('generation', { code: 'MAX_TOKENS' });
         return;
       }
-      // Only the next decision can see the last operation's result.
-      // Preserve earlier, ordered actions, including intervening messages.
-      // History reads are bound to this exact view. A previous action
-      // invalidates it, and later actions have not seen the read yet.
+      // A history lookup is bound to this view. A reply written after an
+      // operation in the same generation has not seen its result either.
+      // Keep the opening words and stop at that reply, before any later
+      // effects. Listing the live jobs only repeats the current snapshot.
       const lookup = answer.calls.findIndex(c => c.name === 'history');
       const prefix = lookup < 0 ? answer.calls : answer.calls.slice(0, lookup || 1);
-      const last = prefix.findLastIndex(c => c.name !== 'send' && c.name !== 'quiet');
-      const calls = last < 0 ? prefix : prefix.filter((c, i) => i <= last || c.name !== 'send');
+      const action = c => c.name !== 'quiet' && c.name !== 'send';
+      const first = prefix.findIndex(c => action(c) && c.name !== 'job_list');
+      const end = prefix.findLastIndex(action);
+      const stop = prefix.findIndex((c, i) => c.name === 'send' && first >= 0 && i > first && i < end);
+      const calls = stop >= 0 ? prefix.slice(0, stop)
+        : end < 0 ? prefix : prefix.filter((c, i) => i <= end || c.name !== 'send');
+      const last = calls.findLastIndex(action);
       if (calls.length < answer.calls.length) audit('direct-prefix', { omitted: answer.calls.length - calls.length });
       if (calls.length) {
         if (available(calls, held)) {
@@ -458,7 +505,7 @@ export function createDirect(ctx, {
               inputs: new Set(messages.filter(m => m.role === 'user').map(m => m.id)),
             };
           }
-          const run = track(act(calls, base, lookup === 0 ? exchanges : undefined));
+          const run = track(act(calls, base, lookup === 0 ? exchanges : undefined, openDelay, observedInput));
           run.catch(err => fault('admission', err));
         } else audit('direct-busy', { count: calls.length });
         return;
@@ -486,6 +533,15 @@ export function createDirect(ctx, {
       queued = false;
       if (closed) return;
       if (accepting || channel.hasUnread()) { publish(); return; }
+      // A new file result need not interrupt an independent thought or
+      // start a request that cannot yet speak. Recheck after either ends.
+      const ready = !current && [...flight].find(b => b.input?.ready && !b.scope.invalid());
+      if (ready && !occupied().has('channel')) {
+        // Consume this wake even if preparing schemas or history fails.
+        // A failed request must not immediately retry the same observation.
+        ready.input.ready = false;
+        dirty = true;
+      }
       if (dirty && !current && streams.size < 2) {
         // At most one current request and one cancelled stream winding down.
         // No generator runs just to wait for the next event.

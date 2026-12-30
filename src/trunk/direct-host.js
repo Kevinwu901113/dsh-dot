@@ -51,6 +51,10 @@ function fileTool(ctx, herDir, name) {
           throw Error('文件不存在');
         }
         if (info.type !== 'file' || info.size > 2 * 1024 * 1024) throw Error('只读普通文本文件，最多 2 MiB');
+        // Only an authorised, ordinary file can be observed as an open input.
+        // Its contents and version are still unknown.
+        currentCall(exec);
+        exec.dotObserve?.();
         const data = await fs.readText(target, exec.signal);
         observe(info.version);
         const lines = data.split(/\r?\n/);

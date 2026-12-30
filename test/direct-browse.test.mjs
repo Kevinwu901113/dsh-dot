@@ -599,3 +599,48 @@ test('a lossless reread retains only the exact original delivery boundary, inclu
     assert(!JSON.stringify(view()).includes(hidden));
   }
 });
+
+test('an active read shows only the real returned sibling and the speaker’s verified original words', () => {
+  const first = call('a', 'read', { file_path: 'first.txt' });
+  const next = call('b', 'read', { file_path: 'private-path.txt' });
+  const rows = [user('看两份材料'), { actions: [first, next] },
+    ...send('s', '收到', '原文\n下一行'), ...send('t', '收到')];
+  const original = structuredClone(rows);
+  const peer = { self, owner: place };
+  const stages = new Map([
+    ['a', { phase: 'settled', result: result('a', '真实内容').returns[0] }],
+    ['b', { phase: 'executing', reading: true }],
+  ]);
+  const project = (entries = rows, scope = peer) => projectHistory(entries, undefined, undefined, stages, scope);
+  const messages = project();
+  assert.deepEqual(messages.filter(m => m.role === 'tool').map(m => m.toolCallId), ['a']);
+  assert.deepEqual(messages.flatMap(m => m.content.filter(b => b.type === 'tool-call')), [first]);
+  assert.deepEqual(JSON.parse(messages[2].content[0].text), { state: 'returned', text: '真实内容' });
+  assert.deepEqual(JSON.parse(messages[3].content[0].text), { start: 2, pending: [['b', 'read', 'executing']] });
+  assert.deepEqual(messages.slice(4).map(m => [m.role, m.content[0].text]),
+    [['assistant', '收到'], ['assistant', '原文\n下一行'], ['assistant', '收到']]);
+  assert(!JSON.stringify(messages).includes('private-path.txt'));
+  assert.deepEqual(rows, original);
+  stages.set('b', { phase: 'admitted' });
+  assert(!JSON.stringify(project()).includes('private-path.txt'));
+  assert.deepEqual(project().filter(m => m.role === 'tool').map(m => m.toolCallId), ['a', 's', 't']);
+  stages.set('b', { phase: 'executing', reading: true });
+  const other = structuredClone(rows);
+  other[3].arrival.source.to = 'user:9';
+  const missed = structuredClone(rows);
+  missed.at(-1).units = [];
+  const media = structuredClone(rows);
+  media.at(-2).arrival.source.picture = true;
+  for (const [entries, scope, id] of [[other, peer, 's'], [missed, peer, 't'], [media, peer, 't'],
+    [rows, { ...peer, owner: 'user:9' }, 's'], [rows, { ...peer, self: '9' }, 't']]) {
+    assert(project(entries, scope).some(m => m.toolCallId === id));
+  }
+  const after = project([...rows, {
+    returns: [result('a', '真实内容').returns[0], result('b', '第二份').returns[0]], units: [],
+  }]);
+  assert.deepEqual(after.filter(m => m.role === 'tool').map(m => m.toolCallId), ['a', 'b']);
+  assert.deepEqual(after.flatMap(m => m.content.filter(b => b.type === 'text' && b.text === '收到')).length, 2);
+  assert.equal(after.filter(m => m.role === 'assistant' && m.content[0]?.text === '原文\n下一行').length, 1);
+  assert.deepEqual(project([...rows, user('新的要求')]).filter(m => m.role === 'tool').map(m => m.toolCallId),
+    ['a', 's', 't']);
+});

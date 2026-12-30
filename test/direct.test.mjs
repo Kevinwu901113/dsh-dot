@@ -774,3 +774,282 @@ test('one clipped send keeps the actual result for each bubble without taking sp
     assert.deepEqual(history.read(), original);
   }
 });
+
+// Use the real Direct file tool. Only the file system controls when a read returns.
+import { writeFileSync } from 'node:fs';
+
+const fileRead = (id, file_path = 'north.txt') => call(id, 'read', { file_path });
+const filePair = () => [fileRead('north'), fileRead('west', 'west.txt')];
+const delivered = h => h.peer.map(m => m.value);
+const receipt = (request, id) => request.messages.find(m => m.role === 'tool' && m.toolCallId === id);
+const saved = (h, id) => {
+  const state = h.history();
+  return state.accounts[state.active].find(row => row.returns?.some(m => m.toolCallId === id));
+};
+
+async function fileScene(t, steps, { fast = false, fail = false } = {}) {
+  const h = await setup(t, steps, { delayed: true });
+  const dir = join(h.home, 'her');
+  const north = join(dir, 'north.txt'), west = join(dir, 'west.txt');
+  writeFileSync(north, '北门 817');
+  writeFileSync(west, '西门 161');
+  const reads = [], gates = [h.hold(), h.hold()];
+  h.root.provide('fs', {
+    async resolve(name, { cwd }) {
+      assert.equal(cwd, dir);
+      return join(cwd, name);
+    },
+    processPath: path => path,
+    async stat(path) {
+      assert([north, west].includes(path));
+      return { type: 'file', size: readFileSync(path).length, version: String(reads.length) };
+    },
+    async readText(path, signal) {
+      const number = reads.push(path) - 1;
+      const content = readFileSync(path, 'utf8');
+      if (!fast) await gates[number].promise;
+      signal.throwIfAborted();
+      if (fail) throw Error('读取中断');
+      return content;
+    },
+  });
+  await h.start();
+  h.hear('帮我看看取件通知。');
+  await until(() => reads.length === 1, 'file was not opened');
+  return { h, reads, gates, north };
+}
+
+async function whileReading(h, count) {
+  await until(() => h.requests.length >= count && h.runtime.snapshot().inFlight === 1 &&
+    !h.runtime.snapshot().thinking, 'decision did not settle while reading');
+  assert.equal(h.requests.length, count);
+}
+
+test('a confirmed reply while reading waits for new evidence and the complete file is delivered once', async t => {
+  const { h, gates, reads } = await fileScene(t, [
+    [fileRead('north')], [send('waiting', '我在看。')], [send('answer', '北门 817。')], [quiet('end')],
+  ]);
+  await whileReading(h, 2);
+  const open = h.requests[1];
+  assert(!open.tools.some(tool => tool.name === 'read'));
+  assert(open.tools.some(tool => tool.name === 'send'));
+  assert(!receipt(open, 'north'));
+  assert.doesNotMatch(visible(open), /817/);
+  assert.deepEqual(delivered(h), ['我在看。']);
+  assert.deepEqual(saved(h, 'waiting').units, ['waiting']);
+  gates[0].resolve();
+  await h.idle(4);
+  assert.equal(reads.length, 1);
+  assert.match(text(receipt(h.requests[2], 'north')), /北门 817/);
+  assert.match(visible(h.requests[2]), /我在看/);
+  assert.deepEqual(delivered(h), ['我在看。', '北门 817。']);
+});
+
+test('a fast file brings a single complete observation', async t => {
+  const { h } = await fileScene(t, [[fileRead('north')], [send('answer', '北门 817。')], [quiet('end')]], { fast: true });
+  await h.idle(3);
+  assert.equal(h.runtime.snapshot().progress, 0);
+  assert.match(text(receipt(h.requests[1], 'north')), /北门 817/);
+  assert.deepEqual(delivered(h), ['北门 817。']);
+});
+
+for (const together of [false, true]) {
+  test('two slow reads support ' + (together ? 'one combined answer' : 'a separate first answer'), async t => {
+    const first = together ? quiet('first') : send('first', '北门 817。');
+    const last = together ? '北门 817，西门 161。' : '西门 161。';
+    const { h, gates, reads } = await fileScene(t, [
+      filePair(), [quiet('open')], [first], [send('answer', last)], [quiet('end')],
+    ]);
+    await whileReading(h, 2);
+    gates[0].resolve();
+    await until(() => reads.length === 2, 'second file was not opened');
+    await whileReading(h, 3);
+    const partial = h.requests[2];
+    assert.match(text(receipt(partial, 'north')), /北门 817/);
+    assert(!receipt(partial, 'west'));
+    assert.doesNotMatch(visible(partial), /161/);
+    assert.deepEqual(delivered(h), together ? [] : ['北门 817。']);
+    gates[1].resolve();
+    await h.idle(5);
+    assert.match(text(receipt(h.requests[3], 'west')), /西门 161/);
+    assert.deepEqual(saved(h, 'north').returns.map(m => m.toolCallId), ['north', 'west']);
+    assert.deepEqual(delivered(h), together ? [last] : ['北门 817。', last]);
+  });
+}
+
+test('a second read through a path alias observes the new contents in order', async t => {
+  const { h, gates, reads, north } = await fileScene(t, [
+    [fileRead('old'), fileRead('new', './north.txt')], [quiet('open')], [quiet('next')], [quiet('end')],
+  ]);
+  await whileReading(h, 2);
+  assert.deepEqual(reads, [north]);
+  writeFileSync(north, '北门 841');
+  gates[0].resolve();
+  await until(() => reads.length === 2, 'second read missing');
+  await whileReading(h, 3);
+  gates[1].resolve();
+  await h.idle(4);
+  assert.deepEqual(reads, [north, north]);
+  const [old, fresh] = saved(h, 'old').returns;
+  assert.match(text(old), /817/);
+  assert.match(text(fresh), /841/);
+});
+
+test('withdrawal during a read invalidates the old reply and prevents the second read', async t => {
+  let pause;
+  const { h, gates, reads } = await fileScene(t, [
+    filePair(), async function* () {
+      yield { type: 'block-end', index: 0, block: send('stale', '我在看。') };
+      await pause.promise;
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+    }, [quiet('cancel')], [quiet('end')],
+  ]);
+  pause = h.hold();
+  await until(() => h.requests.length === 2, 'no open-file decision');
+  h.hear('不用查了，我已经取到了。');
+  await until(() => h.requests[1].signal.aborted, 'obsolete reply survived');
+  pause.resolve();
+  await whileReading(h, 3);
+  assert.match(visible(h.requests[2]), /已经取到了/);
+  gates[0].resolve();
+  await h.idle(4);
+  assert.equal(reads.length, 1);
+  assert.equal(receipt(h.requests[3], 'west').isError, true);
+  assert.deepEqual(h.attempts, []);
+});
+
+test('a delayed acknowledgement shares the next view of a newly returned file', async t => {
+  let thinking;
+  const { h, gates, reads } = await fileScene(t, [
+    filePair(), async function* () {
+      await thinking.promise;
+      yield { type: 'block-end', index: 0, block: send('waiting', '我在看。') };
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+    }, [send('first', '北门 817。')], [send('last', '西门 161。')], [quiet('end')],
+  ]);
+  thinking = h.hold();
+  const ack = h.hold();
+  h.qq.onSend = async (to, value) => {
+    if (value === '我在看。') await ack.promise;
+    h.peer.push({ to, value });
+    return { sent: 1 };
+  };
+  await until(() => h.requests.length === 2, 'no initial judgment');
+  gates[0].resolve();
+  await until(() => reads.length === 2 && h.runtime.snapshot().progress === 2, 'second observation missing');
+  thinking.resolve();
+  await until(() => h.attempts.length === 1 && !h.runtime.snapshot().thinking, 'waiting message did not start');
+  assert.equal(h.requests.length, 2);
+  assert.deepEqual(delivered(h), []);
+  ack.resolve();
+  await whileReading(h, 3);
+  assert.match(visible(h.requests[2]), /我在看/);
+  assert.match(text(receipt(h.requests[2], 'north')), /817/);
+  assert.deepEqual(delivered(h), ['我在看。', '北门 817。']);
+  gates[1].resolve();
+  await h.idle(5);
+  assert.deepEqual(delivered(h), ['我在看。', '北门 817。', '西门 161。']);
+});
+
+for (const uncertain of [false, true]) {
+  test('an incomplete ' + (uncertain ? 'unknown' : 'failed') + ' receipt cannot silence a later read error', async t => {
+    const { h, gates } = await fileScene(t, [
+      [fileRead('north')], [send('waiting', '收到。', '我在看。')], [quiet('pause')],
+      [send('failure', '文件没读到。')], [quiet('end')],
+    ], { fail: true });
+    h.qq.onSend = (to, value) => {
+      if (value === '我在看。') throw Object.assign(Error('连接中断'), { sent: uncertain });
+      h.peer.push({ to, value });
+      return { sent: 1 };
+    };
+    await whileReading(h, 3);
+    const row = saved(h, 'waiting');
+    assert.deepEqual(row.units, []);
+    assert.deepEqual(row.delivery[0].bubbles, ['confirmed', uncertain ? 'unknown' : 'failed']);
+    assert.deepEqual(delivered(h), ['收到。']);
+    gates[0].resolve();
+    await h.idle(5);
+    assert.equal(receipt(h.requests[3], 'north').isError, true);
+    assert.deepEqual(delivered(h), ['收到。', '文件没读到。']);
+  });
+}
+
+
+for (const first of [fileRead('north'), read('north')]) {
+  test(first.name + ' preserves the opening message but cuts off an unseen answer and its suffix', async t => {
+    const batch = [send('hello', '我先看一下。'), first, quiet('pause'),
+      send('guess', '北门 418。'), fileRead('west', 'west.txt')];
+    const steps = [batch, [send('answer', '北门 817。')], [quiet('end')]];
+    const { h, reads, gates } = first.name === 'read'
+      ? await fileScene(t, steps) : { h: await setup(t, steps) };
+    if (reads) {
+      gates[0].resolve();
+      await until(() => reads.length > 1 || !!saved(h, 'north'), 'no file result');
+      assert.equal(reads.length, 1);
+    } else {
+      h.hear('看通知。');
+      await until(() => h.device.length === 1, 'command not started');
+      h.device[0].stdout.write('北门 817');
+      h.device[0].finish();
+    }
+    await h.idle(3);
+    assert.deepEqual(delivered(h), ['我先看一下。', '北门 817。']);
+    const row = saved(h, 'north');
+    assert.deepEqual(row.returns.map(r => r.toolCallId), ['hello', 'north', 'pause']);
+    assert.deepEqual(row.units, ['hello']);
+    assert.match(text(receipt(h.requests[1], 'north')), /北门 817/);
+    assert.doesNotMatch(JSON.stringify(h.history()), /北门 418|guess|west\.txt/);
+    assert.deepEqual(h.events.filter(e => e.type === 'direct-prefix').map(e => e.data), [{ omitted: 2 }]);
+  });
+}
+
+for (const mode of ['withdraw', 'pending', 'open']) {
+  test('read visibility at the file boundary: ' + mode, async t => {
+    const withdraw = mode === 'withdraw';
+    const steps = withdraw
+      ? [[fileRead('north')], [quiet('stop')], [quiet('end')]]
+      : [filePair(), [quiet('first')], [quiet('open')], [quiet('end')]];
+    const h = await setup(t, steps, { delayed: true });
+    const stat = h.hold(), readGate = h.hold(), touched = [];
+    let checking = false;
+    h.root.provide('fs', {
+      async resolve(name, { cwd }) { return join(cwd, name); },
+      processPath: path => path,
+      async stat(path) {
+        checking = true;
+        if (withdraw || (mode === 'pending' && path.endsWith('west.txt'))) await stat.promise;
+        return { type: 'file', size: 10, version: '1' };
+      },
+      async readText(path) {
+        touched.push(path);
+        if (path.endsWith('west.txt')) await readGate.promise;
+        return path.endsWith('west.txt') ? '西门 161' : '北门 817';
+      },
+    });
+    await h.start();
+    h.hear('看取件通知。');
+    await until(() => checking, 'stat did not start');
+    if (withdraw) {
+      h.hear('不用读了。');
+      await whileReading(h, 2);
+      assert.doesNotMatch(visible(h.requests[1]), /north\.txt|817/);
+      stat.resolve();
+      await h.idle(3);
+      assert.deepEqual(touched, []);
+      assert.equal(h.runtime.snapshot().progress, 0);
+      assert.equal(receipt(h.requests[2], 'north').isError, true);
+    } else {
+      await whileReading(h, 2);
+      const open = h.requests[1];
+      assert.equal(touched.length, mode === 'open' ? 2 : 1);
+      assert.doesNotMatch(visible(open), /west\.txt/);
+      assert.match(text(receipt(open, 'north')), /817/);
+      assert(!receipt(open, 'west'));
+      assert.doesNotMatch(visible(open), /161/);
+      stat.resolve();
+      readGate.resolve();
+      await h.idle(3);
+      assert.match(text(receipt(h.requests[2], 'west')), /161/);
+    }
+  });
+}

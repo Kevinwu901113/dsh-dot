@@ -29,7 +29,7 @@ She remembers you, and has her own QQ, phone and computer.
 
 ---
 
-> **Direct mode in 1.4 dev** is opt-in. Turn on `dot.direct` in Dot settings and restart DSH. Dot can use her devices and QQ directly, take a correction during generation, and act on output from a running command. Status shows overlapping decisions and confirmed sends. The rest of this page describes the default compatibility mode. [Details and rollback in Chinese](docs/DIRECT.md)
+> **Dot 1.4.0 offers optional Direct mode.** Enable `dot.direct` in Dot settings, then fully quit and restart DSH. Dot can operate her phone, computer and QQ herself. You can interrupt her while she works. She can use output from a running command as it arrives or wait for the full result. The rest of this page describes the default compatibility mode. [How Direct works and how to switch back](docs/DIRECT.md)
 
 ## ✨ What makes her different
 
@@ -61,7 +61,9 @@ The phone and the computer each have a power switch (`/phone off`, `/computer of
 
 ### Install
 
-**For DSH 0.4 Alpha 1 or Alpha 2, install `dsh-dot-life@1.3.1`, fully quit DSH and restart it.** Routine automatic compaction now keeps recent messages verbatim in Dot's main conversation, including recent corrections and results from her hands when they fit. Keep your existing conversation and memory. After chatting, run `/dot doctor` to check the active policy. Custom presets can override it. Long conversations may use more tokens. This setting disables DSH’s recent quotes. After a context overflow, manual compaction or nightly cleanup, fewer original messages may remain visible.
+**To upgrade to 1.4.0**, use your usual installation method, then fully quit and restart DSH. Check the installed version with `/dot status`. Keep your existing settings, devices and memory. We recommend DSH 0.4.0-rc.1 for Direct mode.
+
+On DSH 0.4 Alpha 1 or Alpha 2, the compatibility mode can retain recent messages verbatim during routine automatic compaction. After chatting, run `/dot doctor` to check the active policy. Custom presets can override it. Long conversations may use more tokens. This setting disables DSH’s recent quotes. Emergency, manual or nightly compaction may leave fewer original messages visible.
 
 For DSH 0.3, update Dot to 1.2.1 or later and restart DSH. To stay on 0.26, install `dsh-dot-life@legacy` for the [0.26 maintenance release](https://github.com/Kevinwu901113/dsh-dot/tree/v0.26.8).
 
