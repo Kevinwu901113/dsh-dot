@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { apply, classify, hiddenFor, findRoot, readBridge, botUins, doctor, isDotTool, isDeviceTool, BRIDGE_ID_RE, BRIDGE_TOOL_PREFIXES } from '../src/compat/qq-bridge.js';
 import { DOT_TOOLS, COMPUTER_TOOLS, PHONE_TOOLS } from '../src/tool-prefixes.js';
 import { toolDefs } from '../src/phone/tools.js';
+import { accountTool } from '../src/phone/accounts.js';
 import { toolDefs as browserDefs } from '../src/computer/browser.js';
 import DshComputerSubprocess from '../src/computer/subprocess.js';
 import { registerLands } from '../src/lands.js';
@@ -37,6 +38,7 @@ test('tool-prefixes: every tool src/ registers is classified as dot\'s own or a 
   const names = new Set();
   const walk = (dir) => { for (const f of readdirSync(dir, { withFileTypes: true })) { const p = join(dir, f.name); if (f.isDirectory()) walk(p); else if (f.name.endsWith('.js')) for (const m of readFileSync(p, 'utf8').matchAll(/tools\.register\(\{\s*name:\s*(?:'([^']+)'|([A-Z_]+))/g)) names.add(m[1] ?? m[2]); } };
   walk('src');
+  names.add(accountTool().name); // registered by its factory, like the device definitions below
   for (const d of [...toolDefs(), ...browserDefs()]) names.add(d.name); // the phone's seven and the browser's three, registered from their definitions (phone.js, vm.js)
   assert.ok(names.size >= 8, `found ${[...names]}`);
   assert.deepEqual(toolDefs().map((d) => d.name), PHONE_TOOLS);

@@ -1,7 +1,7 @@
 // The single writer is the direct trunk. Its file lives beside dsh-dot-trunk.json, outside her
 // editable folder and long-term memory. Reading history never enters a turn or replays a call.
 import { createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm';
-import { head } from '../cut.js';
+import { head, tail as lastChars } from '../cut.js';
 import { rejectReason } from '../memory-main/store.js';
 import { beforeRecall, bubbleLines, sentText } from './text.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -516,7 +516,7 @@ function windowOf(rows, limit, recovered, account, interrupted) {
     returns: r.returns.map(m => ({
       ...m,
       content: m.content.map(b => b.type !== 'text' || b.text.length <= length ? b : {
-        ...b, text: b.text.slice(0, length) + '\n[结果过长，后文省略]',
+        ...b, text: head(b.text, Math.ceil(length / 2)) + '\n[结果过长，后文省略一部分，以下是末尾]\n' + lastChars(b.text, Math.floor(length / 2)),
       }),
     })),
   });
@@ -586,7 +586,35 @@ function windowOf(rows, limit, recovered, account, interrupted) {
  * A damaged snapshot is kept aside by fsstore and the open fails, rather than assuming no effects.
  * A failed write throws before the new version is published; callers must not dispatch on failure.
  */
-export function createDirectHistory(file, { legacy, evidence, logger, maxBytes = WINDOW } = {}) {
+// Credential fields are not conversation history. Keep the call ID, kind and
+// original success bit. A later user input must not inherit a previous grant.
+function confidentialRecord(row, open, sensitive) {
+  const hidden = new Set(row.sensitive);
+  if (row.actions?.some(c => hidden.has(c.id) || sensitive?.(c.name))) {
+    const actions = row.actions.map(call => {
+      if (!hidden.has(call.id) && !sensitive?.(call.name)) return call;
+      open.add(call.id);
+      hidden.add(call.id);
+      return { ...call, arguments: '{}' };
+    });
+    const { original, ...rest } = row;
+    return { ...rest, actions, sensitive: [...hidden] };
+  }
+  if (row.returns?.some(r => open.has(r.toolCallId))) {
+    return { ...row, returns: row.returns.map((r, i) => {
+      if (!open.delete(r.toolCallId)) return r;
+      const receipt = row.access?.[i];
+      const outcome = { retained: false, succeeded: !r.isError };
+      if (receipt) Object.assign(outcome, receipt);
+      return createToolResultMessage({ callId: r.toolCallId,
+        content: [{ type: 'text', text: JSON.stringify(outcome) }],
+        isError: !!r.isError });
+    }) };
+  }
+  return row;
+}
+
+export function createDirectHistory(file, { legacy, evidence, logger, sensitive, maxBytes = WINDOW } = {}) {
   const got = readJson(file, null, {
     valid: value => value?.format === 1 && typeof value.active === 'string' && value.accounts &&
       Object.values(value.accounts).every(Array.isArray) && Object.hasOwn(value.accounts, value.active) &&
@@ -602,6 +630,10 @@ export function createDirectHistory(file, { legacy, evidence, logger, maxBytes =
     state = next;
   }
   const recovered = new Set();
+  // Upgrade the *view* of pre-1.4.3 rows without rewriting the original
+  // evidence on another arrival. No new sensitive fields reach the store.
+  const legacyViews = new WeakMap();
+  const visible = () => state.accounts[state.active].map(row => legacyViews.get(row) ?? row);
   let restored = 0;
   if (got.state === 'missing') {
     const active = evidence?.key ?? '';
@@ -610,6 +642,13 @@ export function createDirectHistory(file, { legacy, evidence, logger, maxBytes =
     state = { format: 1, legacy: legacy?.id ?? null, version: 0, active, accounts: { [active]: [] } };
   } else {
     for (const records of Object.values(state.accounts)) {
+      const pending = new Set();
+      // The old plugin wrote these rows before sensitivity was declared.
+      const hidden = name => name === 'account' || sensitive?.(name);
+      for (const row of records) {
+        const view = confidentialRecord(row, pending, hidden);
+        if (row !== view) legacyViews.set(row, view);
+      }
       for (const id of index(records).open.keys()) recovered.add(id);
     }
   }
@@ -661,7 +700,12 @@ export function createDirectHistory(file, { legacy, evidence, logger, maxBytes =
         if (owners.length !== 1) throw new Error('Unknown or ambiguous Dot call owner');
         key = owners[0];
       }
-      const records = [...state.accounts[key], structuredClone(record)];
+      const pending = new Set();
+      if (record.returns) {
+        const { open } = index(state.accounts[key]);
+        for (const r of record.returns) if (open.get(r.toolCallId)?.row.sensitive?.includes(r.toolCallId)) pending.add(r.toolCallId);
+      }
+      const records = [...state.accounts[key], structuredClone(confidentialRecord(record, pending, sensitive))];
       const accounts = { ...state.accounts, [key]: tail(records, RETAIN, recovered, true) };
       // Only changes visible to this identity can invalidate its current generation.
       save({ ...state, version: state.version + Number(key === state.active), accounts });
@@ -669,11 +713,11 @@ export function createDirectHistory(file, { legacy, evidence, logger, maxBytes =
     },
     exchanges(records, observed) {
       if (!isUser(records.at(-1) ?? {})) return;
-      return privateExchanges(state.accounts[state.active], records, maxBytes, recovered, state.active, false, observed);
+      return privateExchanges(visible(), records, maxBytes, recovered, state.active, false, observed);
     },
     read(limit = maxBytes, interrupted) {
       if (!Number.isSafeInteger(limit) || limit < 0) throw new RangeError('Invalid Dot history budget');
-      return structuredClone(windowOf(state.accounts[state.active], limit, recovered, state.active, interrupted));
+      return structuredClone(windowOf(visible(), limit, recovered, state.active, interrupted));
     },
   };
 }
@@ -724,8 +768,12 @@ export function projectHistory(records, selection, partial = new Map(), stages =
           records.slice(i + 1, end).some(isUser)) {
         out.push(assistant([text({ confirmed: i + 1, callId, ...where }), ...row.arrival.content]));
       }
-    } else if (row.arrival) out.push(row.arrival);
-    else if (row.actions) {
+    } else if (row.arrival) {
+      // Only an actual recall from ingress gets a separate source. Never
+      // parse a delimiter in user content, nor count a recall as sent speech.
+      if (isUser(row) && row.recalled) out.push(assistant([text({ recalled: row.recalled })]));
+      out.push(row.arrival);
+    } else if (row.actions) {
       const { end } = groups.get(row.actions[0].id);
       // Only speech that actually overlapped this read has a different
       // presentation. A regular completed turn keeps its native history.

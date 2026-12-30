@@ -543,3 +543,34 @@ test('late native file observers keep only their own projection and do not start
   assert.equal(await observed, original);
   assert.deepEqual(key.inbox.nextStep, []);
 });
+
+test('a short foreground view points back to the same bounded capture, including late stderr', async t => {
+  let epoch = 1, runs = 0;
+  const { ctx, direct, execute } = await setup(t, { observation: () => epoch });
+  const vm = {};
+  ctx.provide('dshComputer', vm);
+  ctx.provide('subprocess', { vm, spawnInVm() {
+    runs++;
+    const stdout = new PassThrough(), stderr = new PassThrough();
+    return { stdout, stderr, done: Promise.resolve().then(() => {
+      stdout.end('开头' + '🎥'.repeat(40000));
+      stderr.write('第二段');
+      stderr.end('结束信号');
+      return { exitCode: 0 };
+    }) };
+  } });
+  const invoke = async c => (await execute([c])).results[0].result;
+  const short = await invoke(call('bash', { command: 'fixture', outputLimit: 8, outputFrom:'end' },'original'));
+  const job_id = /job_id=([\w-]+)/.exec(short.content[0].text)[1];
+  assert.match(short.content[0].text, /结束信号/);
+  assert.match(short.content[0].text, /原输出中间已截断/);
+  const full = await invoke(call('job_output', {job_id}, 'full'));
+  assert.match(full.content[0].text, /^开头.*中间输出已截断.*第二段结束信号.*exit code: 0/s);
+  assert(full.content[0].text.isWellFormed());
+  const live = async () => direct.controlView(await direct.schemas()).schemas.some(s => s.name === 'job_output');
+  assert(await live());
+  epoch++;
+  assert(!await live());
+  assert((await invoke(call('job_output', {job_id}, 'late'))).isError);
+  assert.equal(runs, 1);
+});

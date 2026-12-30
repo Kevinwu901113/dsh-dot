@@ -608,15 +608,26 @@ test('account tool: get hands out the number or the login and never a password, 
   const tool = h.tools.find((t) => t.name === 'account');
   assert.ok(tool, 'registered');
   const render = (v) => tool.output.render({}, v)[0].text;
-  const g = await tool.execute({ action: 'get', app: '小红书' });
+  const previous = h.ctx.get;
+  const decisions = [];
+  h.ctx.get = name => name === 'approval' ? { request: async q => {
+    decisions.push(q);
+    return 'allowed-once';
+  } } : previous(name);
+  const run = args => tool.execute(args, { agent: {}, signal: new AbortController().signal,
+    name: tool.name, callId: 'account-' + decisions.length });
+  await assert.rejects(tool.execute({ action: 'get', app: '小红书' }), /授权/);
+  const g = await run({ action: 'get', app: '小红书' });
   assert.equal(g.found, false); assert.equal(g.number, '13800138000'); assert.equal(g.password, undefined);
   assert.equal(render(g), '小红书 还没记过账号。注册用：手机号 13800138000；密码不给你看：点进密码框，打字的工具写 account: "小红书"，它替你打。注册好了用 account set 记下登录名。');
   const secret = h.ctx.dshPhone.accounts.secret('小红书'); assert.match(secret, /^[A-HJ-NP-Za-km-np-z2-9]{12}$/);
-  assert.equal(render(await tool.execute({ action: 'set', app: '小红书', login: '13800138000', password: 'Forced-Other-1' })), '记下了：小红书（登录名、密码）');
-  const g2 = await tool.execute({ action: 'get', app: '小红书' });
+  assert.equal(render(await run({ action: 'set', app: '小红书', login: '13800138000', password: 'Forced-Other-1' })), '记下了：小红书（登录名、密码）');
+  const g2 = await run({ action: 'get', app: '小红书' });
   assert.equal(render(g2), '小红书：登录名 13800138000。密码不给你看：点进密码框，打字的工具写 account: "小红书"，它替你打。'); assert.ok(!JSON.stringify(g2).includes('Forced-Other-1'));
-  assert.equal(render(await tool.execute({ action: 'list' })), '- 小红书：13800138000');
-  assert.match(render(await tool.execute({ action: 'set', app: 'x' })), /^account: nothing to record/);
+  assert.equal(render(await run({ action: 'list' })), '- 小红书：13800138000');
+  await assert.rejects(run({ action: 'set', app: 'x' }), /参数不完整/);
+  assert.equal(decisions.length, 4);
+  assert(!JSON.stringify(decisions).includes('Forced-Other-1'));
   assert.match((await h.cmd().handler({ rawInput: '' })).text, /accounts: 1 app\(s\)/);
   const log = readFileSync(join(process.env.DSH_HOME, 'dsh-phone-audit.jsonl'), 'utf8');
   assert.match(log, /"kind":"account-get"/); assert.match(log, /"kind":"account-set"/);

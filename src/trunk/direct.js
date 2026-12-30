@@ -11,9 +11,10 @@ import { writeJson } from '../fsstore.js';
 import { dshHome } from '../settings.js';
 import { isComputerTool, isPhoneTool } from '../tool-prefixes.js';
 import { placeKey } from './channel.js';
+import { namedFiles } from './files.js';
 import { phoneChoice, tokensOf } from './hands.js';
 import { textOf } from './probe.js';
-import { envelope, MESSAGE_SOURCE, withImages, withRecall } from './text.js';
+import { envelope, MESSAGE_SOURCE, withImages } from './text.js';
 
 const inactive = '判断所依据的现场已经改变，动作没有发出';
 // Coalesce adjacent pipe writes and process exit, not the user's interruption.
@@ -96,6 +97,7 @@ export function createDirect(ctx, {
   }
   function arriving() {
     if (closed) return;
+    for (const batch of flight) batch.approval?.abort();
     // A QQ claim is visible before image download, batching or recall. Block
     // discharge immediately, but never start a new model on a half message.
     cancel();
@@ -119,7 +121,7 @@ export function createDirect(ctx, {
     const q = qq();
     return {
       self: q?.selfId, owner: placeKey('owner', q?.owner), identity: identity(),
-      places: new Set(), speakers: new Set(), opened: new Map(), to: '', spent: 0,
+      places: new Set(), speakers: new Set(), opened: new Map(), vault: new Map(), denied: new Set(), to: '', spent: 0,
     };
   }
   // Serialize only the admission of incoming observations, never their model or I/O.
@@ -150,7 +152,7 @@ export function createDirect(ctx, {
         const found = box('recentPrivate', { ...idle, maxChars, visible });
         if (typeof found === 'string' && found.length <= maxChars) recalled = found;
       }
-      const text = withRecall(envelope(e), recalled);
+      const text = envelope(e);
       const content = e.images?.length
         ? [...withImages(text, e.images), ...e.images.filter(b => b?.type === 'image')]
         : [textBlock(text)];
@@ -158,11 +160,18 @@ export function createDirect(ctx, {
         ...MESSAGE_SOURCE, place: e.place ?? '', self: qq()?.selfId,
         ...(e.replyTo === undefined ? {} : { replyTo: e.replyTo }), ...(idle ? { idle } : {}),
       } });
-      save({ arrival });
+      // The transport owns the utterance. Memory can supply context, never
+      // additional words from the speaker (even when it quotes this chat).
+      save({ arrival, ...(recalled && { recalled }) });
       epoch++;
       turn ??= scene();
       turn.opened.clear();
+      turn.vault.clear();
+      turn.observations = new Map();
+      turn.privateAccess = e.kind === 'message' && e.from === 'owner' && (e.place === 'dsh' ||
+        (!!turn.self && !!turn.owner && e.place === turn.owner && e.replyTo === turn.owner));
       turn.interrupted = undefined;
+      if (turn.privateAccess) turn.denied.clear();
       if (ticket) ticket.id = arrival.id;
       channel.entered(arrival, turn);
       if (e.speaker) turn.speakers.add(e.speaker);
@@ -172,6 +181,8 @@ export function createDirect(ctx, {
         reply(turn.to);
       }
       if (ticket?.self && e.from === 'owner') e.chat = privateChat(ticket.self, e.place, arrival.id);
+      turn.material = turn.self && turn.owner && turn.places.size === 1 && turn.places.has(turn.owner) &&
+        e.from === 'owner' && ticket?.words ? { id: arrival.id, words: ticket.words } : undefined;
       observed(e, recalled);
       audit('direct-admitted', { kind: e.kind, version: history.version, idle: !!idle });
       changed();
@@ -290,7 +301,10 @@ export function createDirect(ctx, {
       stats.actions++;
     };
     let entered = false;
-    save({ actions: calls });
+    const access = new Map(), visible = new Map();
+    const sensitive = new Set(calls.filter(c => kit.sensitive(c.name)).map(c => c.id));
+    if (sensitive.size) batch.approval = new AbortController();
+    save({ actions: calls, ...(sensitive.size && { sensitive: [...sensitive] }) });
     flight.add(batch);
     publish();
     try {
@@ -299,9 +313,18 @@ export function createDirect(ctx, {
       const concluded = await host.execute(async signal => {
         entered = true;
         const { results, concluded: done } = await local.run(batch, () => kit.execute({
-          calls, signal, before, onProgress: observe,
+          calls, signal, before, onProgress: observe, observations: base.observations,
+          privateAccess: () => base.privateAccess && !invalid(), approvalSignal: batch.approval?.signal,
+          available: (name, operation, target) => !base.denied.has(JSON.stringify([name, operation, target])),
+          authorization(exec, operation, approval, target) {
+            access.set(exec.callId, { operation, approval });
+            const args = exec.definition.dotAccess?.visible?.(exec.arguments);
+            if (args) visible.set(exec.callId, JSON.stringify(args));
+            if (!invalid() && approval === 'rejected') base.denied.add(JSON.stringify([exec.name, operation, target]));
+          },
           onStage(id, phase, result, pending) {
-            batch.stages.set(id, { phase, result, pending });
+            const vault = sensitive.has(id);
+            batch.stages.set(id, { phase, result: vault ? undefined : result, pending });
             if (phase === 'settled' && batch.input && id !== calls.at(-1).id) {
               batch.input.seen = false;
               inputChanged(batch, id, PIPE_SETTLE_MS);
@@ -324,7 +347,17 @@ export function createDirect(ctx, {
         const units = [...batch.confirmed].filter(id => returns.some(m => m.toolCallId === id && !m.isError));
         const previous = history.version;
         const delivery = results.map(({ result }, i) => deliveryEvidence(calls[i], result));
-        const revision = save({ returns, units, ...(delivery.some(Boolean) && { delivery }) });
+        for (const [i, call] of calls.entries()) {
+          if (sensitive.has(call.id) && !invalid() && !returns[i].isError && !results[i].result.value?.error) {
+            const receipt = access.get(call.id);
+            if (receipt) base.vault.set(call.id, {
+              args: visible.get(call.id),
+              result: { ...returns[i], content: [textBlock(JSON.stringify(receipt)), ...returns[i].content] },
+            });
+          }
+        }
+        const revision = save({ returns, units, ...(delivery.some(Boolean) && { delivery }),
+          ...(access.size && { access: calls.map(c => access.get(c.id) ?? null) }) });
         // A standalone quiet closes an earlier decision. Its acknowledgement
         // adds a history row, but no external fact. Carry a live decision
         // across this one append only. Never bridge a gap or a changed input.
@@ -406,12 +439,21 @@ export function createDirect(ctx, {
   async function think(controller, base) {
     const { signal } = controller;
     try {
-      const registered = await kit.schemas();
+      const files = await namedFiles(ctx.get('fs'), herDir, base.material, memory, signal);
+      const registered = await kit.schemas((name, operation) =>
+        base.privateAccess && !base.denied.has(JSON.stringify([name, operation, undefined])));
       if (signal.aborted || channel.hasUnread() || closed || identity() !== base.identity) return;
       // The model gets the same live availability as the admission gate.
       // This is a request projection, not a change to the tool registry.
       const held = occupied();
       const records = history.read(undefined, base.interrupted);
+      if (base.vault.size) for (const row of records) {
+        if (row.actions) for (const call of row.actions) {
+          const args = base.vault.get(call.id)?.args;
+          if (args) call.arguments = args;
+        }
+        if (row.returns) row.returns = row.returns.map(r => base.vault.get(r.toolCallId)?.result ?? r);
+      }
       const exchanges = !base.opened.size && !flight.size && records.at(-1)?.arrival?.role === 'user'
         ? history.exchanges(records, beforeAction) : undefined;
       const { schemas, jobs } = kit.controlView(registered.filter(tool =>
@@ -424,7 +466,8 @@ export function createDirect(ctx, {
       toolsNow = schemas.map(t => t.name);
       if (!records.some(r => r.arrival?.role === 'user')) throw Object.assign(Error('Context too large'), { code: 'INPUT_LIMIT' });
       // Only the first chunk wakes a decision. Freeze the latest prefix for this request.
-      const snapshot = new Map(Array.from(partial, ([id, read]) => [id, read()]));
+      const snapshot = new Map(kit.passive());
+      for (const [id, read] of partial) snapshot.set(id, read());
       const stages = stagesFor(base);
       const observedInput = !held.has('channel') && [...flight].find(b => b.input && !b.scope.invalid());
       if (observedInput) {
@@ -439,6 +482,18 @@ export function createDirect(ctx, {
         }));
       }
       messages.push(...projectHistory(records, selection(), snapshot, stages, base));
+      // Bind both ends of an observation to the current private input.
+      // Neither the address nor the material can originate in a recall.
+      const readable = files.length && schemas.some(s => s.name === 'read');
+      if (base.material && (readable || base.vault.size)) {
+        const at = messages.findIndex(m => m.id === base.material.id);
+        const replyTo = base.privateAccess && qq()?.connected && schemas.some(s => s.name === 'send')
+          ? { tool: 'send', to: 'owner' } : undefined;
+        if (at >= 0) messages.splice(at, 0, createUserMessage({
+          source: { kind: 'dsh-dot', form: readable ? 'files' : 'address' },
+          content: [textBlock(JSON.stringify({ files: readable ? files : undefined, replyTo }))],
+        }));
+      }
       if (snapshot.size) {
         controller.seen = new Map();
         for (const { role, toolCallId } of messages) {
@@ -580,7 +635,10 @@ export function createDirect(ctx, {
     if (closed) return;
     if (!ctx.get('tools') || !ctx.get('llm') || !selection()?.model) throw Error('Missing Dot host services');
     kit = io.createDirectTools(ctx, { home, herDir, id, tools, audit, memoryCheck, channel, valve, logger,
-      provider: () => selection()?.provider, identity, onJob });
+      provider: () => selection()?.provider, identity, onJob,
+      observation: () => turn?.owner && sameChat(turn.self, turn.owner) &&
+        turn.places.size === 1 && turn.places.has(turn.owner) &&
+        turn.privateAccess && (!turn.speakers.size || (turn.speakers.size === 1 && turn.speakers.has(turn.owner))) ? turn : undefined });
     host = bridge.createDirectHost(ctx, { scope: kit.scope, herDir, store, deliver, logger, audit, qq });
     await host.ready;
     const file = join(dshHome(), 'dsh-dot-direct.json');
@@ -588,7 +646,7 @@ export function createDirect(ctx, {
     const legacy = log.needsLegacyRepair(file, session) ? await log.readLegacy(ctx, session) : undefined;
     if (closed) return;
     const evidence = log.checkedExchanges(memory, legacy);
-    history = log.createDirectHistory(file, { legacy, evidence, logger });
+    history = log.createDirectHistory(file, { legacy, evidence, logger, sensitive: kit.sensitive });
     isolate();
     kit.register(io.historyTool(callId => {
       const batch = local.getStore();

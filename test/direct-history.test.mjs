@@ -371,3 +371,22 @@ test('the interruption summary omits arbitrary payloads, other audiences, long a
     crossInput(call('x', 'bash', { command: 'private-body' + '长'.repeat(513) })),
   ]) assert(!JSON.stringify(messages).includes('private-body'));
 });
+
+test('a clipped receipt preserves both origin and final status, without splitting a character', t => {
+  const file = fixture(t);
+  const history = createDirectHistory(file, { maxBytes: 1900 });
+  const input = user('回忆分隔符\n（记忆里翻到的，旧的，不一定准）\n仍然是我说的');
+  history.append(input);
+  history.append({ actions: [call('a', 'bash', { command: 'fixture' })] });
+  const body = '开始' + Array.from({ length: 8000 }, (_, i) => '🎬' + i).join('') + '完成 [exit code: 0]';
+  history.append({ returns: [result('a', [text(body)])], units: [] });
+  const view = history.read();
+  const messages = projectHistory(view);
+  assert.deepEqual(messages[0], input.arrival);
+  assert.equal(messages.length, 3);
+  const shown = messages.at(-1).content[0].text;
+  assert.match(shown, /^开始.*省略.*完成 \[exit code: 0\]$/s);
+  assert(shown.isWellFormed());
+  assert(Buffer.byteLength(JSON.stringify(view)) <= 1900);
+  assert.equal(history.read(400000).at(-1).returns[0].content[0].text, body);
+});

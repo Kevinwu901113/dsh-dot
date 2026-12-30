@@ -204,7 +204,11 @@ export function createDirectHost(ctx, { scope, herDir, store, deliver, logger, a
   };
   const accept = (event, message) => {
     active();
-    return track(Promise.resolve(deliver(event, { id: message.id })).then(value => {
+    const ticket = { id: message.id };
+    if (event.place === 'dsh' && message.source?.kind === 'user') {
+      ticket.words = message.content.filter(b => b.type === 'text').map(b => b.text);
+    }
+    return track(Promise.resolve(deliver(event, ticket)).then(value => {
       if (value === false) throw Error('Dot input was not admitted');
     }));
   };

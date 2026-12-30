@@ -28,7 +28,7 @@ import { createShadeWatch, createPolicy, parseShade } from './notifications.js';
 import { dshHome, fileError, sectionOf, settingPath, setValues, writeSections } from '../settings.js';
 import { doctorFor, FIXES, freeBytesAt, noRoom, phoneNeedGb, report as doctorReport } from '../doctor.js';
 import { prompt } from '../prompts.js';
-import { createAccounts, renderAccount } from './accounts.js';
+import { createAccounts, accountTool } from './accounts.js';
 
 /** The virtual scene's "wall" poster, moved to 1.5 m straight in front of the camera's start pose (1 m square). */
 const WALL_POSTER = ['poster wall', 'size 1 1', 'position 0 0 -1.5', 'rotation 0 0 0', 'default poster.png', ''].join('\n');
@@ -1124,21 +1124,7 @@ export function apply(ctx, config = {}, deps = {}) {
   ctx.effect(() => { const offs = [registerLands('account', async () => null), registerHers('account')]; return () => { for (const f of offs) f(); }; }, 'dsh-dot/phone: account is hers and her hands\'');
   // No password is in what she reads or in the audit log: the typing tools type it (accounts.secret).
   ctx.inject(['tools'], (scope) => {
-    scope.effect(() => scope.tools.register({
-      name: 'account',
-      description: '你各个 App 的账号密码（存在主机上，不进记忆）。action：get 取某个 App 的登录名——没记过的会给你手机号，拿去注册；密码不给你看，打字的工具写 account: "App 名" 就替你打进密码框。set 在注册成功后马上记下 login（密码已经是替你打的那个，不用填；App 逼你换了别的密码才填 password）；list 列出记过哪些 App 和登录名。app 写 App 的名字，比如 "小红书"。',
-      parameters: { type: 'object', properties: { action: { type: 'string', enum: ['get', 'set', 'list'] }, app: { type: 'string' }, login: { type: 'string' }, password: { type: 'string' }, note: { type: 'string' } }, required: ['action'], additionalProperties: false },
-      output: { schema: { type: 'object', properties: { action: { type: 'string' } }, required: ['action'], additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: renderAccount(v) }] },
-      async execute(args) {
-        const action = args.action;
-        try {
-          if (action === 'list') return { action, accounts: phone.accounts.list() };
-          if (action === 'get') { const r = phone.accounts.get(args.app); audit({ kind: 'account-get', app: r.app, found: r.found }); return { action, ...r }; }
-          if (action === 'set') { const r = phone.accounts.set(args.app, args); audit({ kind: 'account-set', app: r.app, login: args.login, changed: r.changed }); return { action, ...r }; }
-          return { action: String(action), error: 'action: get, set or list' };
-        } catch (err) { return { action: String(action), error: err.message }; }
-      },
-    }), 'dsh-dot/phone: account tool');
+    scope.effect(() => scope.tools.register(accountTool(ctx, phone.accounts, audit)), 'dsh-dot/phone: account tool');
   });
 
   // The seven tools (tools.js). A picture goes through the attachment store, like any tool's, and is kept as a file

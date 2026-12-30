@@ -203,6 +203,10 @@ export function createChannel({ qq, deliver, replyTo, onBubble, onArrival, onDro
     if (closed) return;
     // A text-only transcript cannot reproduce a picture or the context of a quotation.
     if (ticket && (quotes.size || items.some(m => m.images?.length))) ticket.self = undefined;
+    if (onArrival && ticket?.self && items.every(m => m.kind === 'private' && m.owner &&
+        placeKey(m.userId) === placeKey('owner', qq()?.owner))) {
+      ticket.words = items.map(m => String(m.text ?? ''));
+    }
     await deliver({ at: Number.isFinite(at) ? at : Date.now(), kind: 'message', place, label: whereOf(first), from: items.some((m) => m.owner) ? 'owner' : String(first.userId ?? ''), text, images, replyTo: place }, ticket);
     for (const check of typing) check();
     audit('trunk-message', { place, count: items.length, quotes: quotes.size, images: images.length });
@@ -226,6 +230,7 @@ export function createChannel({ qq, deliver, replyTo, onBubble, onArrival, onDro
     const to = String(args.to ?? '').trim() || from;
     if (!to) return refused(prompt('dot.trunk.send.nowhere').trim());
     const key = placeKey(to, q.owner);
+    if (scope()?.vault?.size && key !== placeKey('owner', q.owner)) return refused('本次查看的账号资料仅限本人');
     if (!key) return refused(prompt('dot.trunk.send.to', { to }).trim());
     // qq.send splits a text on <sep/> (several bubbles in one text): a bubble here is one
     // QQ message, so a <sep/> inside one is made a space rather than let split it.

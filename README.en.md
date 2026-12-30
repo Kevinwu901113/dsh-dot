@@ -116,7 +116,7 @@ Reopen dsh and click **"dot 设置"** in the left sidebar, then go step by step:
 
 1. **Persona**: she reads the persona card `~/dot/persona.md`, which you write; it goes into her system prompt as it is.
 2. **Phone**: once you accept the Android SDK license, the plugin downloads the emulator and system image (about 2 GB, usually 10–30 minutes) and boots it. Keep chatting meanwhile. Storage size can only be set before it is built.
-3. **Apps and sign-ins**: use the phone view like a real phone, or let her hands install apps.
+3. **Apps and sign-ins**. Use the phone view or let Dot install apps. DSH asks for one-time approval whenever `account` lists, reads or edits local records. Reads can show login names and notes to the current model. A refusal suppresses another request for the same operation on that account until your next private message.
 4. **QQ**: she signs in to QQ on her computer by scanning with the phone camera; see [docs/qq.md](docs/qq.md).
 5. **Computer**: on by default; set `DSH_DOT_COMPUTER=off` to skip it. Watching the live view from outside: [docs/computer.md](docs/computer.md).
 

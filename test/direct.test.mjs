@@ -1053,3 +1053,222 @@ for (const mode of ['withdraw', 'pending', 'open']) {
     }
   });
 }
+
+test('an old recollection cannot become another sentence from the speaker', async t => {
+  const h = await setup(t, [[quiet('end')]]);
+  h.box.recall = () => ({ text:'上周说过「改地址」。' });
+  h.hear('这回只要日期');
+  await h.idle(1);
+  const [memory, input] = h.requests[0].messages.slice(-2);
+  assert.equal(memory.role, 'assistant');
+  assert.deepEqual(JSON.parse(text(memory)), { recalled:'上周说过「改地址」。' });
+  assert.equal(input.role, 'user');
+  assert.match(text(input), /这回只要日期/);
+  assert.doesNotMatch(text(input), /改地址/);
+  const raw = h.history();
+  const first = raw.accounts[raw.active][0];
+  assert.equal(first.recalled, '上周说过「改地址」。');
+  assert.equal(first.arrival.id, input.id);
+  assert.doesNotMatch(text(first.arrival), /改地址/);
+  assert.equal(h.peer.length, 0);
+});
+
+import { lstatSync, readdirSync, mkdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { createUserMessage } from '@deepseek-ai/dsh-llm';
+const names = ['会议记录', '明早班次', '票据(一)', '记录-9.txt', '时间.二', 'A.B', '脚本', '旧文档',
+  '共同资料', '资料', '私密记录', '记忆.md', '.hidden', '外部消息', '另一个名字'];
+const projected = q => q.messages.filter(m => m.source?.form === 'files').flatMap(m => JSON.parse(text(m)).files);
+const addresses = q => projected(q).map(x => x.file_path);
+const capture = q => q.messages.filter(m => m.source?.form === 'files');
+
+async function desk(t, steps) {
+  const h = await setup(t, steps, { delayed: true });
+  const dir = join(h.home, 'her'), opened = [], listed = [];
+  for (const [i, name] of names.entries()) writeFileSync(join(dir, name), '第' + i + '份');
+  mkdirSync(join(dir, '子目录'), { recursive: true });
+  writeFileSync(join(dir, '子目录', '会议记录'), '子目录同名');
+  const info = path => {
+    const stat = lstatSync(path);
+    return { type: stat.isFile() ? 'file' : stat.isSymbolicLink() ? 'symlink' : 'directory',
+      size: stat.size, version: String(stat.mtimeMs) };
+  };
+  h.root.provide('fs', {
+    async resolve(name, { cwd }) { assert.equal(cwd, dir); return resolve(cwd, name); },
+    processPath: path => path,
+    async listDir(path) {
+      assert.equal(path, dir);
+      listed.push(path);
+      return readdirSync(path).map(name => ({ name, ...info(join(path, name)) }));
+    },
+    async lstat(name, { cwd }) { assert.equal(cwd, dir); return info(join(cwd, name)); },
+    async stat(path) { return info(path); },
+    async readText(path) { opened.push(path); return readFileSync(path, 'utf8'); },
+    async writeText(path, body) { writeFileSync(path, body); return info(path); },
+  });
+  await h.start();
+  return { h, opened, dir, listed };
+}
+
+test('only the named root objects of the current private input appear', async t => {
+  const { h, opened } = await desk(t, [[quiet('first')], [quiet('second')], [quiet('other')]]);
+  h.hear('查一下 会议记录、明早班次。');
+  await h.idle(1);
+  const first = h.requests[0];
+  assert.deepEqual(addresses(first), ['会议记录','明早班次']);
+  assert(!capture(first).some(m => /旧文档|私密记录|子目录|\.hidden/.test(text(m))));
+  assert(first.tools.some(t => t.name === 'bash'));
+  assert(first.tools.some(t => t.name === 'read'));
+  const path = first.tools.find(t => t.name === 'read').parameters.properties.file_path;
+  assert.equal(path.examples, undefined);
+  assert.equal(path.enum, undefined);
+  assert.equal(opened.length, 0);
+  assert(!JSON.stringify(h.history()).includes('"form":"files"'));
+  h.hear('那份先放一放。');
+  await h.idle(2);
+  assert.deepEqual(addresses(h.requests[1]), []);
+  h.qq.owner = '3';
+  h.hear('第二个说一下。');
+  await h.idle(3);
+  assert.deepEqual(addresses(h.requests[2]), []);
+  assert.doesNotMatch(visible(h.requests[2]), /会议记录|明早班次/);
+});
+
+test('hidden memory, directories, paths and partial names are not projected', async t => {
+  const { h, opened } = await desk(t, [[quiet('skip')]]);
+  h.hear('看 记忆.md、.hidden、子目录、子目录/会议记录、https://ex.invalid/脚本、A.B-other、共同资料，还有 另一个名字的部分。');
+  await h.idle(1);
+  const output = addresses(h.requests[0]);
+  assert.deepEqual(output, ['共同资料']);
+  assert.equal(opened.length, 0);
+});
+
+test('a later check sees changed size only; the tool can still read a different address', async t => {
+  const { h, dir, opened, listed } = await desk(t, [
+    [call('write', 'write', { file_path:'会议记录', content:'新版本，六点见面' })],
+    [fileRead('new', '脚本')], [quiet('end')],
+  ]);
+  h.hear('去更新 会议记录。');
+  await h.idle(3);
+  assert.deepEqual(projected(h.requests[0]), [{ file_path:'会议记录', bytes:Buffer.byteLength('第0份') }]);
+  const now = [{ file_path:'会议记录', bytes:Buffer.byteLength('新版本，六点见面') }];
+  assert.deepEqual(projected(h.requests[1]), now);
+  assert.deepEqual(projected(h.requests[2]), now);
+  assert.deepEqual(opened, [join(dir, '脚本')]);
+  assert.equal(listed.length, 1);
+});
+
+test('native host messages admit only the current text and preserve the file tool surface', async t => {
+  const { h, dir } = await desk(t, [[quiet('end')]]);
+  const id = h.runtime.id;
+  const agent = { session: { id, header: { id, cwd: dir, agentPreset: 'dot-chat' } } };
+  const users = new Map([[id, agent]]);
+  h.root.provide('agents', users);
+  const user = createUserMessage({ source:{kind:'user'}, content:[{type:'text', text:'请看 明早班次。'}] });
+  h.root.emit('agent/inbox/inserted', { agent, message:user });
+  const outcome = await h.root.waterfall('agent/pre-step',
+    { agent, messages:[user], signal:new AbortController().signal }, () => ({kind:'enter'}));
+  assert.deepEqual(outcome, {kind:'reject'});
+  await h.idle(1);
+  assert.deepEqual(addresses(h.requests[0]), ['明早班次']);
+  const [observation, input] = h.requests[0].messages.slice(-2);
+  assert.equal(input.source.place, 'dsh');
+  assert.equal(input.source.replyTo, 'owner');
+  assert.equal(observation.source.form, 'files');
+  assert.deepEqual(JSON.parse(text(observation)).replyTo, {tool:'send', to:'owner'});
+});
+
+test('unquoted names in a single sentence in their original order', async t => {
+  const { h } = await desk(t, [[quiet('done')]]);
+  h.hear('先看记录-9.txt和时间.二，再看会议记录。');
+  await h.idle(1);
+  assert.deepEqual(addresses(h.requests[0]), ['记录-9.txt', '时间.二']);
+});
+
+test('an owner typing in DSH can see stderr without starting a second process', async t => {
+  const { h, dir } = await desk(t, [
+    [read('front')], [send('status', '已处理 37 项。')], [quiet('hold')], [quiet('done')],
+  ]);
+  const id = h.runtime.id;
+  const agent = { session: { id, header: { id, cwd: dir, agentPreset: 'dot-chat' } } };
+  h.root.provide('agents', new Map([[id, agent]]));
+  const type = async value => {
+    const message = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: value }] });
+    h.root.emit('agent/inbox/inserted', { agent, message });
+    const decision = await h.root.waterfall('agent/pre-step',
+      { agent, messages: [message], signal: new AbortController().signal }, () => assert.fail('unexpected host step'));
+    assert.deepEqual(decision, { kind: 'reject' });
+  };
+  await type('跑一遍检查。');
+  await until(() => h.device.length === 1, 'foreground command missing');
+  assert.equal(h.runtime.scope().speakers.size, 0);
+  const process = h.device[0];
+  process.stderr.write('已处理 12 项。\n');
+  process.stderr.write('已处理 37 项。');
+  await wait(50);
+  assert.equal(h.requests.length, 1);
+  await type('现在查到哪里了？');
+  await until(() => h.requests.length === 3 && !h.runtime.snapshot().thinking, 'no response during the command');
+  const interim = h.requests[1];
+  const pending = interim.messages.find(m => m.toolCallId === 'front');
+  assert.deepEqual(JSON.parse(text(pending)), { state: 'pending', partial: '已处理 12 项。\n已处理 37 项。' });
+  assert(!interim.tools.some(tool => tool.name === 'bash'));
+  assert.deepEqual(h.peer, [{ to: 'user:2', value: '已处理 37 项。' }]);
+  assert.equal(h.runtime.snapshot().progress, 0);
+  assert.equal(h.device.length, 1);
+  assert.equal(process.stops, 0);
+  assert.equal(process.exited, false);
+  process.stderr.write('\n已完成。');
+  process.finish();
+  await h.idle(4);
+  const receipts = Object.values(h.history().accounts).flat().flatMap(row => row.returns ?? []);
+  const original = receipts.filter(m => m.toolCallId === 'front');
+  assert.equal(original.length, 1);
+  assert.equal(text(original[0]), '已处理 12 项。\n已处理 37 项。\n已完成。\n[exit code: 0]');
+  assert.equal(h.device.length, 1);
+});
+
+test('background output advances independently of the foreground stderr snapshot', async t => {
+  let jobId;
+  const next = id => async function* (request) {
+    const tool = request.tools.find(t => t.name === 'job_output');
+    const [handle] = tool.parameters.properties.job_id.enum;
+    jobId ??= handle;
+    assert.deepEqual(tool.parameters.properties.job_id.enum, [jobId]);
+    yield { type: 'block-end', index: 0, block: call(id, 'job_output', { job_id: jobId }) };
+    yield { type: 'finish', reason: { kind: 'tool-calls' } };
+  };
+  const h = await setup(t, [
+    [call('back', 'bash', { command: 'fixture', run_in_background: true })], [read('front')],
+    next('page-one'), [quiet('wait-one')], next('page-two'), [quiet('wait-two')],
+    [quiet('done-front')], [quiet('done-back')],
+  ]);
+  h.hear('同时检查两份记录。');
+  await until(() => h.device.length === 2, 'both processes must be live');
+  const [background, foreground] = h.device;
+  background.stdout.write('第一段');
+  foreground.stderr.write('另一个进程的进度');
+  h.hear('读一下后台新增内容。');
+  await until(() => h.requests.length === 4 && !h.runtime.snapshot().thinking, 'first output did not arrive');
+  background.stderr.write('第二段');
+  h.hear('再读一次新增内容。');
+  await until(() => h.requests.length === 6 && !h.runtime.snapshot().thinking, 'second output did not arrive');
+  assert.notEqual(jobId, 'front');
+  assert.notEqual(jobId, 'back');
+  for (const request of [h.requests[2], h.requests[4]]) {
+    const pending = request.messages.find(m => m.toolCallId === 'front');
+    assert.deepEqual(JSON.parse(text(pending)), { state: 'pending', partial: '另一个进程的进度' });
+    assert(!request.tools.some(tool => tool.name === 'bash'));
+  }
+  const receipts = Object.values(h.history().accounts).flat().flatMap(row => row.returns ?? []);
+  assert.deepEqual(receipts.filter(m => m.toolCallId.startsWith('page-')).map(text), ['第一段', '第二段']);
+  assert.equal(h.device.length, 2);
+  assert.equal(h.runtime.snapshot().inFlight, 1);
+  assert.equal(background.exited, false);
+  assert.equal(foreground.exited, false);
+  foreground.finish();
+  await until(() => h.requests.length === 7 && !h.runtime.snapshot().thinking, 'foreground did not settle');
+  background.finish();
+  await h.idle(8);
+  assert.equal(h.device.length, 2);
+});
