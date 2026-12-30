@@ -280,3 +280,69 @@ test('a failed checkpoint after the desktop turn never admits a later call into 
   assert.equal(h.events.at(-1).data.reason.kind, 'interrupted');
   h.released();
 });
+
+test('the resident driver owns the turn and cancellation reaches pending work before turn/end', async t => {
+  const delivered = [];
+  const h = await setup(t, { external: true, deliver: async (event, ticket) => delivered.push(ticket.id) });
+  const controller = new AbortController();
+  const ready = h.pause(), removed = [];
+  let running, marker;
+  const agent = {
+    session: h.session, status: 'idle',
+    inbox: { remove: id => removed.push(id) },
+    followup(input) {
+      marker = input;
+      this.status = 'running';
+      this.session.append('turn/start', { turn: 4 });
+      running = h.ctx.waterfall('agent/pre-step',
+        { agent, turn: 4, messages: [input], signal: controller.signal },
+        () => assert.fail('host model must not receive the storage marker')).then(decision => {
+        assert.deepEqual(decision, { kind: 'reject' });
+        this.session.append('turn/end', { turn: 4, reason: { kind: 'blocked' } });
+        this.status = 'idle';
+      });
+    },
+    whenIdle: () => running,
+  };
+  const agents = h.ctx.get('agents');
+  agents.set(id, agent);
+  const operation = h.host.execute(async combined => {
+    assert(h.host.current());
+    ready.resolve();
+    await new Promise(resolve => combined.addEventListener('abort', resolve, { once: true }));
+    assert.equal(h.host.current(), false);
+    assert.equal(h.events.at(-1).type, 'turn/start');
+  }, signal(), { retain: true });
+  await ready.promise;
+  assert.equal(marker.source.kind, 'dsh-dot');
+  const message = { id: 'unique', source: { kind: 'user' }, content: [{ type: 'text', text: '先等等' }] };
+  h.ctx.emit('agent/inbox/inserted', { agent, message });
+  await tick();
+  h.ctx.emit('agent/inbox/inserted', { agent, message });
+  await tick();
+  assert.deepEqual(delivered, ['unique']);
+  assert(removed.includes('unique'));
+  const disposed = h.host.dispose();
+  controller.abort();
+  await operation;
+  await disposed;
+  assert.deepEqual(h.events.slice(2).map(e => [e.type, e.data.turn]), [['turn/start', 4], ['turn/end', 4]]);
+  agents.delete(id);
+  h.released();
+});
+
+test('a desktop agent appearing during attachment is rechecked before any turn is written', async t => {
+  const h = await setup(t, { external: true });
+  const agents = h.ctx.get('agents');
+  const get = h.sessions.get;
+  h.sessions.get = target => {
+    const session = get(target);
+    if (session && !agents.has(id)) agents.set(id, { session, status: 'running' });
+    return session;
+  };
+  await assert.rejects(h.run(() => assert.fail('an external turn may not be used')), /Old Dot agent is running/);
+  assert.equal(h.events.length, 2);
+  h.sessions.get = get;
+  agents.delete(id);
+  h.released();
+});

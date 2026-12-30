@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createUserMessage } from '@deepseek-ai/dsh-llm';
 
-// DSH checkpoints tools against the object registered with SessionStore.
-// Only a storage handle is needed. No Agent, driver or model is started here.
+// A cold writer owns its native turn. A resident DSH agent alone opens and
+// closes its turns. No additional agent or model is started for storage.
 function boundary(ctx, session) {
   const at = ctx.get('agents')?.turnBoundaryOf?.(session);
   if (at) return at;
@@ -55,31 +56,76 @@ export function directStorage(ctx, key, { active, anchor, checked, ready }) {
 
   async function release(entry) {
     if (--entry.refs) return;
-    mounted = undefined;
     key.session = view;
     try {
-      // End only the native turn opened by this writer. A desktop turn
-      // may have superseded it, including another start with the same number.
-      if (owns(entry)) {
+      // A resident driver settles its own native turn after the last tool.
+      const driver = entry.turn?.driver;
+      if (driver) {
+        driver.finish.resolve();
+        await driver.done;
+        if (boundary(ctx, entry.session).openTurnStartSeq != null) throw Error('Dot native turn is still open');
+      } else if (owns(entry)) {
         entry.session.append('turn/end', { turn: entry.turn.number, reason: { kind: entry.failed ? 'interrupted' : 'completed' } });
       }
       if (entry.turn || entry.detach) await checkpoint(entry);
     } finally {
+      mounted = undefined;
       try { entry.detach?.(); } finally { await entry.data?.close(); }
     }
   }
 
   function owns(entry) {
     const { session, turn } = entry;
-    if (!turn || ctx.get('sessions')?.get(id) !== session || ctx.get('agents')?.get(id)?.status === 'running') return false;
+    if (!turn || ctx.get('sessions')?.get(id) !== session) return false;
+    const agent = ctx.get('agents')?.get(id);
+    if (turn.driver ? (agent !== turn.driver.agent || agent.status !== 'running' || turn.driver.cancelled) : !!agent) return false;
     const at = boundary(ctx, session);
     return at.openTurnStartSeq === turn.start && at.lastTurn === turn.number;
+  }
+
+  // The resident DSH driver owns its counter. Borrow its pre-step without
+  // starting a call to the model, and keep approvals inside its native turn.
+  async function borrow(entry, agent, number, signal) {
+    if (agent.session !== entry.session || agent.status !== 'idle') throw Error('Dot resident is unavailable');
+    const marker = createUserMessage({ source: {kind:'dsh-dot',form:'storage'},
+      content: [{type:'text',text:'Dot 本地操作'}] });
+    const driver = { agent, marker, accepted: new Set(), start: Promise.withResolvers(), finish: Promise.withResolvers() };
+    const turn = entry.turn = { number, driver, durable: false };
+    agent.followup(marker);
+    driver.done = agent.whenIdle().finally(() => driver.start.resolve(false));
+    const cancel = () => driver.start.resolve(false);
+    signal?.addEventListener('abort',cancel,{once:true});
+    try {
+      if (!(await driver.start.promise)) throw Error('Dot resident did not open a turn');
+      signal?.throwIfAborted();
+      if (!owns(entry)) throw Error('Dot native boundary changed');
+    } finally { signal?.removeEventListener('abort',cancel); }
+    return turn;
+  }
+
+  async function hold(payload) {
+    const turn = mounted?.turn, driver = turn?.driver;
+    if (!driver || driver.agent !== payload.agent ||
+        !payload.messages.some(message => message.id === driver.marker.id && message.source?.form === 'storage' &&
+          message.source?.kind === 'dsh-dot')) return;
+    const at = boundary(ctx, mounted.session);
+    if (payload.turn !== turn.number || at.openTurnStartSeq == null || at.lastTurn !== turn.number ||
+        payload.signal.aborted) return;
+    turn.start = at.openTurnStartSeq;
+    driver.signal = payload.signal;
+    // A pending native approval must settle before turn/end. Revoke the
+    // operation immediately, but let the last lease finish the audit pair.
+    const cancel = () => { driver.cancelled = true; };
+    payload.signal.addEventListener('abort',cancel,{once:true});
+    driver.start.resolve(true);
+    try { await driver.finish.promise; }
+    finally { payload.signal.removeEventListener('abort',cancel); }
   }
 
   function current() {
     if (!ctx.get('sessions')) return !mounted;
     const lease = executing.getStore();
-    return !!lease?.turn.durable && lease.entry === mounted && lease.turn === mounted.turn && owns(mounted);
+    return !!lease?.turn.durable && lease.entry === mounted && mounted.refs > 0 && lease.turn === mounted.turn && owns(mounted);
   }
 
   function acquire(tool, signal, retain) {
@@ -88,7 +134,6 @@ export function directStorage(ctx, key, { active, anchor, checked, ready }) {
       active();
       signal?.throwIfAborted();
       const sessions = ctx.get('sessions');
-      if (ctx.get('agents')?.get(id)?.status === 'running') throw Error('Old Dot agent is running');
       const entry = mounted ??= await attach(sessions, signal);
       entry.refs++;
       try {
@@ -96,21 +141,33 @@ export function directStorage(ctx, key, { active, anchor, checked, ready }) {
         active();
         checked(session.header);
         if (sessions.get(id) !== session) throw Error('Dot storage detached');
+        signal?.throwIfAborted();
+        const agents = ctx.get('agents');
+        const agent = agents?.get(id);
+        if (agent?.status === 'running' && agent !== entry.turn?.driver?.agent) throw Error('Old Dot agent is running');
         if (tool && !owns(entry)) {
           // Approval events are valid only inside an open turn. Never take
           // ownership of a turn opened by the desktop or another caller.
           const at = boundary(ctx, session);
           if (at.openTurnStartSeq != null) throw Error('Dot storage is in use');
+          // Another owner's Session may already be published while its
+          // Agent is still being initialized. Only our own writer is cold.
+          if (!agent && !entry.detach && agents?.turnBoundaryOf) throw Error('Dot storage owner is not ready');
           ctx.get('permissionPresets')?.pinInitialPermission?.(session);
+          if (ctx.get('agents')?.get(id) !== agent || sessions.get(id) !== session) throw Error('Dot storage owner changed');
           // The next event sequence is the identity of the start even if
           // append has no return value. Do not borrow a later projection.
-          const turn = { number: at.lastTurn + 1, start: session.seq, durable: false };
-          if (!Number.isSafeInteger(turn.start) || turn.start < 0) throw Error('Missing Dot turn sequence');
-          session.append('turn/start', { turn: turn.number });
-          entry.turn = turn;
+          if (agent) {
+            await borrow(entry,agent,at.lastTurn + 1,signal);
+          } else {
+            const turn = { number: at.lastTurn + 1, start: session.seq, durable: false };
+            if (!Number.isSafeInteger(turn.start) || turn.start < 0) throw Error('Missing Dot turn sequence');
+            session.append('turn/start', { turn: turn.number });
+            entry.turn = turn;
+          }
           entry.failed = false;
           await checkpoint(entry);
-          turn.durable = true;
+          entry.turn.durable = true;
           key.session = session;
         }
         if (tool && (!entry.turn?.durable || !owns(entry))) throw Error('Dot storage changed before execution');
@@ -139,12 +196,15 @@ export function directStorage(ctx, key, { active, anchor, checked, ready }) {
 
   async function execute(fn, signal, { retain = false } = {}) {
     // The standalone tools SDK can also run with no storage plugins installed.
-    if (!ctx.get('sessions') && !ctx.get('sessionData') && !ctx.get('sessionPersistence')) return fn();
+    if (!ctx.get('sessions') && !ctx.get('sessionData') && !ctx.get('sessionPersistence')) return fn(signal);
     const lease = await acquire(true, signal, retain);
     try {
       signal?.throwIfAborted();
-      return await executing.run(lease, fn);
+      const native = lease.turn?.driver?.signal;
+      const combined = native && signal ? AbortSignal.any([signal, native]) : native ?? signal;
+      combined?.throwIfAborted();
+      return await executing.run(lease, fn, combined);
     } finally { await lease.release(); }
   }
-  return { current, execute, rest, reminder: () => acquire(false) };
+  return { current, execute, rest, hold, driver: () => mounted?.turn?.driver, reminder: () => acquire(false) };
 }

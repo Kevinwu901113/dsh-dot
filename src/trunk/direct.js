@@ -296,10 +296,10 @@ export function createDirect(ctx, {
     try {
       // Record evidence before releasing the native writer. Even a failed
       // final checkpoint must not erase a confirmed external effect.
-      const concluded = await host.execute(async () => {
+      const concluded = await host.execute(async signal => {
         entered = true;
         const { results, concluded: done } = await local.run(batch, () => kit.execute({
-          calls, signal: batch.controller.signal, before, onProgress: observe,
+          calls, signal, before, onProgress: observe,
           onStage(id, phase, result, pending) {
             batch.stages.set(id, { phase, result, pending });
             if (phase === 'settled' && batch.input && id !== calls.at(-1).id) {

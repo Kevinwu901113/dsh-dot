@@ -239,31 +239,50 @@ export function createDirectHost(ctx, { scope, herDir, store, deliver, logger, a
 
   // Only insertions observed in this process qualify. Cold queues and retries
   // are never silently promoted into new commands on an ordinary UI resume.
+  const storage = directStorage(ctx, scope.key, { active, anchor, checked, ready });
+  async function typed(agent, message, signal) {
+    const queue = fresh.get(agent);
+    const original = queue?.get(message.id);
+    if (signal?.aborted || !queue?.delete(message.id) || message.source?.kind !== 'user') return false;
+    const q = qq();
+    if (original !== JSON.stringify([q?.selfId, q?.owner])) return false;
+    checked(agent.session.header);
+    const event = typedEvent(message);
+    event.images = message.content.filter(c => c.type === 'image');
+    await accept(event, message);
+    return true;
+  }
+  const rejectTyped = err => audit('direct-host-rejected', { where: 'typed', why: err.code ?? err.name });
   on('agent/inbox/inserted', ({ agent, message }) => {
     if (agent?.session?.id !== id || message?.source?.kind !== 'user' || ctx.get('agents')?.get(id) !== agent) return;
     if (!fresh.has(agent)) fresh.set(agent, new Map());
     const q = qq();
     fresh.get(agent).set(message.id, JSON.stringify([q?.selfId, q?.owner]));
+    const driver = storage.driver();
+    if (agent === driver?.agent && !driver.cancelled) {
+      if (driver.accepted.has(message.id)) {
+        agent.inbox.remove(message.id);
+        return;
+      }
+      driver.accepted.add(message.id);
+      track(typed(agent, message).then(accepted => {
+        if (accepted && ctx.get('agents')?.get(id) === agent) agent.inbox.remove(message.id);
+      })).catch(rejectTyped);
+    }
   });
   on('agent/inbox/discarded', ({ agent, message }) => fresh.get(agent)?.delete(message?.id));
   on('agent/pre-step', async (payload, next) => {
     const agent = payload.agent;
     if (agent?.session?.id !== id) return next();
-    const queue = fresh.get(agent);
     try {
       await ready;
       checked(agent.session.header);
       for (const message of payload.messages ?? []) {
-        const original = queue?.get(message.id);
-        if (payload.signal?.aborted || !queue?.delete(message.id) || message.source?.kind !== 'user') continue;
-        const q = qq();
-        if (original !== JSON.stringify([q?.selfId, q?.owner])) continue;
-        const event = typedEvent(message);
-        event.images = message.content.filter(c => c.type === 'image');
-        await accept(event, message);
+        await typed(agent, message, payload.signal);
       }
+      await storage.hold(payload);
     } catch (err) {
-      audit('direct-host-rejected', { where: 'typed', why: err.code ?? err.name });
+      rejectTyped(err);
     }
     return { kind: 'reject' };
   });
@@ -274,7 +293,6 @@ export function createDirectHost(ctx, { scope, herDir, store, deliver, logger, a
     return next();
   });
 
-  const storage = directStorage(ctx, scope.key, { active, anchor, checked, ready });
   // Calendar receipts and concurrent tool calls share a single native writer.
   on('schedule/resolve-agent', async (targetId, next) => {
     if (targetId !== id) return next();
