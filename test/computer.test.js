@@ -385,3 +385,48 @@ test('msb: grow an existing managed root only when smaller, never recreate or re
   assert.deepEqual((await boot(4096, { kind: 'tmpfs' })).changes, []);
   assert.ok((await boot(4096, { fail: true })).warnings.length);
 });
+
+test('Direct waits for the guest command in both pipe modes without changing regular subprocesses or terminals', async t => {
+  const { default: Subprocess } = await import('../src/computer/subprocess.js');
+  const { createMicrosandboxBackend } = await import('../src/computer/backends/microsandbox.js');
+  const { createDockerBackend } = await import('../src/computer/backends/docker.js');
+  const parent = Object.getPrototypeOf(Subprocess.prototype);
+  const launches = [];
+  t.mock.method(parent, 'spawn', spec => {
+    launches.push(spec.argv);
+    return { done: Promise.resolve({ exitCode: 17, signal: null }), terminate() {} };
+  });
+  t.mock.method(parent, 'spawnTerminal', async spec => {
+    launches.push(spec.argv);
+    return {};
+  });
+  const command = ['/bin/bash', '-c', 'exit 17'];
+  const spec = { cwd: '/home/gem', argv: command, stdio: { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' } };
+  for (const create of [createMicrosandboxBackend, createDockerBackend]) {
+    const backend = create({ name: 'fixture-vm' }, {});
+    const runner = Object.assign(Object.create(Subprocess.prototype), {
+      vm: { user: 'gem', isReady: true, isShared: () => true, lockFile: '/nonexistent/lock' },
+      backend, compat: () => undefined, killRemote: async () => {},
+    });
+    for (const stream of [false, true]) {
+      const result = await runner.spawnInVm(spec, spec.cwd, { stream }).done;
+      assert.equal(result.exitCode, 17);
+      const argv = launches.pop();
+      const at = argv.indexOf('setsid');
+      assert.deepEqual(argv.slice(at, at + 4), ['setsid', '-w', '/bin/sh', '-c']);
+      assert.match(argv[at + 4], /echo \$\$ > .*; exec "\$@"/);
+      assert.deepEqual(argv.slice(-3), command);
+      assert.equal(argv.includes('--stream'), stream && backend.kind === 'microsandbox');
+      assert.equal(argv.includes('-it') || argv.includes('-t'), false);
+    }
+    await runner.spawn(spec).done;
+    const ordinary = launches.pop();
+    assert.deepEqual(ordinary.slice(ordinary.indexOf('setsid'), ordinary.indexOf('setsid') + 3),
+      ['setsid', '/bin/sh', '-c']);
+    await runner.spawnTerminal(spec);
+    const tty = launches.pop();
+    assert.equal(tty.includes('setsid'), false);
+    assert.ok(tty.includes(backend.kind === 'docker' ? '-it' : '-t'));
+    assert.deepEqual(tty.slice(-3), command);
+  }
+});

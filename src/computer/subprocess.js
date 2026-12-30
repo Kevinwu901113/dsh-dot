@@ -79,9 +79,11 @@ export default class DshComputerSubprocess extends LocalSubprocessRuntime {
 
   // Ending the host-side exec client does not reliably stop the process inside the VM, so every
   // process starts in its own session with its group id recorded; teardown signals that group.
-  wrap(argv, id) {
+  wrap(argv, id, wait = false) {
     const script = `mkdir -p ${PROC_DIR}; echo $$ > ${PROC_DIR}/${id}; exec "$@"`;
-    return ['setsid', '/bin/sh', '-c', script, 'dsh-computer', ...argv];
+    // A session leader can fork before exec. Wait for that child so Direct
+    // receives the command's status even when the launcher would exit zero.
+    return ['setsid', ...(wait ? ['-w'] : []), '/bin/sh', '-c', script, 'dsh-computer', ...argv];
   }
 
   async killRemote(id, signal) {
@@ -121,16 +123,16 @@ export default class DshComputerSubprocess extends LocalSubprocessRuntime {
 
   spawn(spec) {
     if (this.routeFor(spec.cwd) === 'host') return this.spawnOnHost(spec);
-    return DshComputerSubprocess.prototype.spawnInVm.call(this, spec, this.vmCwd(spec.cwd));
+    return DshComputerSubprocess.prototype.spawnInVm.call(this, spec, this.vmCwd(spec.cwd), { wait: false });
   }
 
   // Direct tools take a guest directory. No host workspace lookup, implicit
   // share, or QQ-owner route applies to this entry point.
-  spawnInVm(spec, cwd = VM_HOME, { stream = false } = {}) {
+  spawnInVm(spec, cwd = VM_HOME, { stream = false, wait = true } = {}) {
     const id = randomUUID();
     this.vm.audit?.({ kind: 'exec', argv: clip(spec.argv.join(' ')), cwd });
     const inner = this.backend.execArgv({
-      user: this.vm.user, cwd, env: spec.env, argv: this.wrap(spec.argv, id),
+      user: this.vm.user, cwd, env: spec.env, argv: this.wrap(spec.argv, id, wait),
       stream: stream && spec.stdio?.stdin === 'ignore' && spec.stdio?.stdout === 'pipe',
     });
     const argv = this.holdUntilReady(inner);
