@@ -4,12 +4,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
 import { build } from '../build.js';
 import { head } from '../cut.js';
 import { writeJson } from '../fsstore.js';
 import { dshHome } from '../settings.js';
-import { isComputerTool, isPhoneTool } from '../tool-prefixes.js';
+import { isComputerTool, isPhoneTool, QQ_TOOL_PREFIX } from '../tool-prefixes.js';
 import { placeKey } from './channel.js';
 import { namedFiles } from './files.js';
 import { phoneChoice, tokensOf } from './hands.js';
@@ -22,6 +23,13 @@ const inactive = '判断所依据的现场已经改变，动作没有发出';
 const PIPE_SETTLE_MS = 32;
 const atLimit = (n, max) => max > 0 && n >= max;
 const textBlock = text => ({ type: 'text', text });
+
+// A transport refusal can change which part still needs delivery. It cannot
+// supply new arguments, an alternate recipient or a new device operation.
+const retryDelivery = {
+  name: 'retry_delivery', description: '重发本次明确未发出的原文。',
+  parameters: { type: 'object', properties: {}, additionalProperties: false },
+};
 
 export function createDirect(ctx, {
   cfg, home, herDir, store, channel, qq, memory, memoryCheck, tools, valve, observed, recall, box,
@@ -43,7 +51,7 @@ export function createDirect(ctx, {
   const selection = () => ctx.get('agentDefaultModel')?.currentSelection?.();
   const statusFile = join(dshHome(), 'dsh-dot-direct-status.json');
   let published;
-  const stats = { decisions: 0, stale: 0, tokens: 0, unreported: 0, actions: 0, returned: 0, failures: 0, confirmed: 0, progress: 0, overlap: 0 };
+  const stats = { delivery: null, decisions: 0, stale: 0, tokens: 0, unreported: 0, actions: 0, returned: 0, failures: 0, confirmed: 0, progress: 0, overlap: 0 };
   let kit, host, history, projectHistory, deliveryEvidence, decide, turn, current, toolsNow = [], route;
   let closed = false, loaded = false, error = null, stopped, accepting = 0;
   let beforeAction;
@@ -110,6 +118,7 @@ export function createDirect(ctx, {
       epoch++;
       cancel();
       turn = undefined;
+      stats.delivery = null;
       dirty = false;
       partial.clear();
       beforeAction = undefined;
@@ -284,18 +293,21 @@ export function createDirect(ctx, {
 
   // Once accepted, every possible side effect has a durable call ID. The host
   // checks the same binding again inside tools/execute, after permission waits.
-  async function act(calls, base, exchanges, openDelay, observedInput) {
+  async function act(calls, base, exchanges, openDelay, observedInput, recovery) {
     const admitted = epoch;
     const invalid = () => closed || admitted !== epoch || base.identity !== identity();
     const batch = {
       controller: new AbortController(), calls, exchanges, openDelay, confirmed: new Set(), timers: [], stages: new Map(),
       scope: { ...base, speakers: new Set(base.speakers), places: new Set(base.places), invalid },
     };
+    let withheld;
     const before = ({ callId }) => {
       if (invalid() || !host.current() || channel.hasUnread() || accepting) return inactive;
       const at = calls.findIndex(c => c.id === callId);
       if (at < 0) return inactive;
       if (calls.slice(0, at).some(c => c.name === 'send' && !batch.confirmed.has(c.id))) {
+        // Keep the first blocked choice, never a queue of executable calls.
+        withheld ??= calls[at];
         return '前一条发送尚未完整确认，后续动作未发出';
       }
       stats.actions++;
@@ -323,6 +335,16 @@ export function createDirect(ctx, {
             if (!invalid() && approval === 'rejected') base.denied.add(JSON.stringify([exec.name, operation, target]));
           },
           onStage(id, phase, result, pending) {
+            // A later tool in this batch may outlive another send. Update
+            // the last receipt when the channel is released, in wire order.
+            if (phase === 'settled' && result?.value && base.identity === identity() &&
+                calls.some(c => c.id === id && c.name === 'send')) {
+              const v = result.value;
+              if (batch.confirmed.has(id)) stats.delivery = 'confirmed';
+              else if (v.unknown?.length) stats.delivery = 'unknown';
+              else if (v.sent) stats.delivery = 'partial';
+              else if (v.status === 'refused') stats.delivery = 'refused';
+            }
             const vault = sensitive.has(id);
             batch.stages.set(id, { phase, result: vault ? undefined : result, pending });
             if (phase === 'settled' && batch.input && id !== calls.at(-1).id) {
@@ -374,6 +396,27 @@ export function createDirect(ctx, {
         // error or partial acknowledgement must be seen immediately.
         const delivered = units.length && calls.every((c, i) => units.includes(c.id) ||
           (c.name === 'quiet' && !returns[i].isError && results[i].result.value?.status === 'quiet'));
+        // A refused transmission grants a choice about its exact suffix only.
+        // Unknown delivery cannot safely be replayed. Neither outcome closes
+        // independent work or replaces the wake for a newer observation.
+        for (const [i, { result }] of results.entries()) {
+          if (calls[i].name !== 'send' || !result.value || base.identity !== identity()) continue;
+          const v = result.value;
+          if (invalid() || (!v.rejected && !v.unknown?.length)) continue;
+          const evidence = delivery[i];
+          const first = evidence?.bubbles.indexOf('failed') ?? -1;
+          const args = first >= 0 && (!recovery || first > 0)
+            ? { to: evidence.to, bubbles: v.unsent } : undefined;
+          // A missing receipt says nothing about the work that the sender
+          // blocked. Let a fresh decision reconsider that exact action.
+          const next = recovery?.pending ?? withheld;
+          // A second route into QQ has no proof of non-delivery either.
+          const pending = next && next.name !== 'send' && next.name !== 'quiet' &&
+            !next.name.startsWith(QQ_TOOL_PREFIX) && !kit.sensitive(next.name) ? next : undefined;
+          if (!args && !pending) return true;
+          base.delivery = { revision, args, pending };
+          return false;
+        }
         return done || (delivered && !invalid() && flight.has(observedInput));
       }, batch.controller.signal, { retain: true });
       // An actual result, even a send, can reveal a next step. A quiet
@@ -413,6 +456,7 @@ export function createDirect(ctx, {
       const stage = batch.stages.get(call.id);
       if (stage?.phase === 'settled' || (!stage && batch.scope.invalid())) continue;
       const key = resource(call);
+      if (key === 'channel' && batch.scope.identity !== identity()) continue;
       if (key) resources.add(key);
     }
     return resources;
@@ -456,8 +500,12 @@ export function createDirect(ctx, {
       }
       const exchanges = !base.opened.size && !flight.size && records.at(-1)?.arrival?.role === 'user'
         ? history.exchanges(records, beforeAction) : undefined;
-      const { schemas, jobs } = kit.controlView(registered.filter(tool =>
+      const { schemas: ordinary, jobs } = kit.controlView(registered.filter(tool =>
         !held.has(resource(tool)) && (tool.name !== 'history' || exchanges)));
+      const recovery = base.delivery?.revision === history.version ? base.delivery : undefined;
+      base.delivery = undefined;
+      const schemas = recovery ? ordinary.filter(t => t.name === 'quiet' || t.name === recovery.pending?.name) : ordinary;
+      if (recovery?.args) schemas.push(retryDelivery);
       if (exchanges) {
         exchanges.version = history.version;
         base.interrupted = exchanges.interrupted && schemas.some(t => t.name === 'history') &&
@@ -535,6 +583,17 @@ export function createDirect(ctx, {
         fault('generation', { code: 'MAX_TOKENS' });
         return;
       }
+      if (recovery) {
+        const [choice] = answer.calls;
+        if (answer.calls.length !== 1 || !schemas.some(t => t.name === choice.name)) return;
+        const args = JSON.parse(choice.arguments);
+        if (choice.name === recovery.pending?.name) {
+          if (!isDeepStrictEqual(args, JSON.parse(recovery.pending.arguments))) return;
+        } else if (Object.keys(args).length) return;
+        if (choice.name === 'retry_delivery') {
+          answer.calls = [{ ...choice, name: 'send', arguments: JSON.stringify(recovery.args) }];
+        }
+      }
       // A history lookup is bound to this view. A reply written after an
       // operation in the same generation has not seen its result either.
       // Keep the opening words and stop at that reply, before any later
@@ -560,7 +619,7 @@ export function createDirect(ctx, {
               inputs: new Set(messages.filter(m => m.role === 'user').map(m => m.id)),
             };
           }
-          const run = track(act(calls, base, lookup === 0 ? exchanges : undefined, openDelay, observedInput));
+          const run = track(act(calls, base, lookup === 0 ? exchanges : undefined, openDelay, observedInput, recovery));
           run.catch(err => fault('admission', err));
         } else audit('direct-busy', { count: calls.length });
         return;

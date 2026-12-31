@@ -795,6 +795,125 @@ test('qq send results: a request written and not answered (no reply in time, the
   k.stop();
 });
 
+test('qq.send only confirms a usable OneBot message id and never retries an unconfirmed write', async t => {
+  const h = harness({}, { owner: '20002', requestTimeoutMs: 80 });
+  t.after(h.stop);
+  h.ready(); await tick(30);
+  const sock = FakeSocket.last, q = h.ctx.dshQq;
+  const picture = 'https://example.com/picture.png';
+  const ok = message_id => ({ status: 'ok', retcode: 0, data: { message_id } });
+  const refused = { status: 'failed', retcode: 1200, message: 'remote refusal' };
+  const audit = () => readFileSync(join(process.env.DSH_HOME, 'dsh-qq-audit.jsonl'), 'utf8')
+    .trim().split('\n').map(line => JSON.parse(line))
+    .filter(row => ['sent', 'send-failed', 'send-unknown'].includes(row.kind));
+  let response;
+  sock.send = raw => {
+    const request = JSON.parse(raw);
+    sock.sent.push(request);
+    if (response) sock.emit('message', JSON.stringify({ echo: request.echo, ...response }));
+  };
+  for (const [reply, text, images, expected] of [
+    [ok(undefined), '甲\n乙', [picture], 'send-unknown'],
+    [ok(null), '', [picture], 'send-unknown'],
+    [ok(''), '甲', [], 'send-unknown'],
+    [ok(1.5), '甲', [], 'send-unknown'],
+    [{ status: 'async', retcode: 1 }, '甲', [], 'send-unknown'],
+    [null, '甲\n乙', [], 'send-unknown'],
+    [{ status: 'failed', retcode: 0, data: { message_id: 81 } }, '甲', [], 'send-unknown'],
+    [{ status: 'ok', retcode: 1200, data: { message_id: 82 } }, '甲', [], 'send-unknown'],
+    [{ status: 'async', retcode: 0, data: { message_id: 83 } }, '', [picture], 'send-unknown'],
+    [{ status: 'failed' }, '甲', [], 'send-unknown'],
+    [{ status: 'failed', retcode: 1 }, '甲', [], 'send-unknown'],
+    [{ status: 'failed', retcode: 1200, data: { message_id: 84 } }, '甲', [], 'send-unknown'],
+    [refused, '甲', [], 'send-failed'],
+    [refused, '', [picture], 'send-failed'],
+  ]) {
+    response = reply;
+    const before = sock.sent.length, records = audit().length;
+    await assert.rejects(q.send('owner', text, images), err => {
+      if (expected === 'send-unknown') return err.sent === true;
+      return !err.sent && err.code === 'QQ_REMOTE_REJECTED' && err.retcode === 1200;
+    });
+    // A late echo cannot turn the earlier failure into a confirmation.
+    sock.emit('message', JSON.stringify({ echo: sock.sent.at(-1).echo, ...ok(99) }));
+    assert.equal(sock.sent.length, before + 1);
+    assert.deepEqual(audit().slice(records).map(row => row.kind), [expected]);
+  }
+  response = ok(-71);
+  const text = await q.send('owner', '甲');
+  assert.deepEqual(text.messageIds, [-71]);
+  response = ok('72');
+  const image = await q.send('owner', '', [picture]);
+  assert.deepEqual(image.messageIds, ['72']);
+  assert.deepEqual(plain(image), { sent: 1, said: [], imagesSent: 1, images: [picture] });
+  assert.deepEqual(sock.sent.at(-1).params.message, [{ type: 'image', data: { file: picture } }]);
+  assert.deepEqual(audit().slice(-2).map(row => [row.kind, row.ids]), [['sent', [-71]], ['sent', ['72']]]);
+});
+
+test('qq.send records only the confirmed prefix when a later bubble has no receipt', async t => {
+  const h = harness({}, { owner: '20002', requestTimeoutMs: 80 });
+  t.after(h.stop);
+  h.ready(); await tick(30);
+  const sock = FakeSocket.last;
+  sock.send = raw => {
+    const request = JSON.parse(raw);
+    sock.sent.push(request);
+    const data = sock.sent.length === 1 ? { message_id: 15 } : {};
+    sock.emit('message', JSON.stringify({ echo: request.echo, status: 'ok', retcode: 0, data }));
+  };
+  const result = await h.ctx.dshQq.send('owner', '甲\n乙\n丙', ['face:14']);
+  assert.equal(sock.sent.length, 2);
+  assert.equal(result.interrupted, true);
+  assert.deepEqual(result.messageIds, [15]);
+  assert.deepEqual(result.said, ['甲']);
+  assert.deepEqual(result.unknown, ['乙']);
+  assert.deepEqual(result.unsent, ['丙', '[图 face:14]']);
+  const records = readFileSync(join(process.env.DSH_HOME, 'dsh-qq-audit.jsonl'), 'utf8')
+    .trim().split('\n').map(line => JSON.parse(line)).filter(row => row.kind === 'sent');
+  assert.equal(records.length, 1);
+  assert.equal(records[0].interrupted, true);
+  assert.equal(records[0].text, '甲');
+  assert.equal(records[0].unsent, 2);
+});
+
+test('qq.send keeps confirmed images and stops on an uncertain image without resending it', async t => {
+  const h = harness({}, { owner: '20002', requestTimeoutMs: 80 });
+  t.after(h.stop);
+  h.ready(); await tick(30);
+  const sock = FakeSocket.last;
+  sock.send = raw => {
+    const request = JSON.parse(raw);
+    sock.sent.push(request);
+    const data = sock.sent.length === 1 ? { message_id: 17 } : {};
+    sock.emit('message', JSON.stringify({ echo: request.echo, status: 'ok', retcode: 0, data }));
+  };
+  const result = await h.ctx.dshQq.send('owner', '', ['face:1', 'face:2', 'face:3']);
+  assert.equal(sock.sent.length, 2);
+  assert.equal(result.interrupted, true);
+  assert.deepEqual(result.messageIds, [17]);
+  assert.deepEqual(result.images, ['face:1']);
+  assert.deepEqual(result.unknown, ['[图 face:2]']);
+  assert.deepEqual(result.unsent, ['[图 face:3]']);
+});
+
+test('qq non-send queries still accept the existing OneBot response forms without a message id', async t => {
+  const h = harness({}, { owner: '20002', requestTimeoutMs: 80 });
+  t.after(h.stop);
+  h.ready(); await tick(30);
+  const sock = FakeSocket.last;
+  sock.send = raw => {
+    const request = JSON.parse(raw);
+    sock.sent.push(request);
+    const status = sock.sent.length === 1 ? { status: 'ok' } : { retcode: 0 };
+    sock.emit('message', JSON.stringify({ echo: request.echo, ...status, data: [{ group_id: 200, group_name: '测试' }] }));
+  };
+  for (const expected of [1, 2]) {
+    assert.deepEqual(await h.ctx.dshQq.groups(), [{ gid: '200', name: '测试' }]);
+    assert.equal(sock.sent.length, expected);
+    assert.equal(sock.sent.at(-1).action, 'get_group_list');
+  }
+});
+
 test('qq: a queued bubble and a prepared image can still be withheld before the socket write', async (t) => {
   const h = harness({}, { owner: '20002' });
   t.after(h.stop);

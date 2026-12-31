@@ -2672,3 +2672,20 @@ test('duplex: a cancelled pre-step does not unbind a claimed message returned to
   assert.equal((await send.execute({ to: 'owner', bubbles: ['旧原件'] })).status, 'refused');
   assert.equal(h.qq.sent.length, 0);
 });
+
+test('an ambiguous image receipt stops further writes even without an interruption', async t => {
+  const qq = fakeQq();
+  const ch = createChannel({ qq: () => qq, replyTo: () => 'owner', duplex: true });
+  t.after(() => ch.stop());
+  let writes = 0;
+  qq.send = async () => {
+    writes++;
+    throw Object.assign(new Error('timeout'), { sent: true });
+  };
+  const result = await ch.send({ images: ['face:1', 'face:2'] });
+  assert.equal(writes, 1);
+  assert.equal(result.status, 'unknown');
+  assert.deepEqual(result.unknown, ['[图 face:1]']);
+  assert.deepEqual(result.unsent, ['[图 face:2]']);
+  assert.equal(result.cancelled, 0);
+});

@@ -235,7 +235,7 @@ export function deliveryEvidence(call, result) {
   const { said = [], unknown = [], unsent = [] } = v;
   if (!sameIds(bubbles, [...said, ...unknown, ...unsent])) return;
   const states = [...said.map(() => 'confirmed'), ...unknown.map(() => 'unknown'),
-    ...unsent.map((_, i) => v.failed && i === 0 ? 'failed' : 'unsent')];
+    ...unsent.map((_, i) => (v.failed || v.rejected) && i === 0 ? 'failed' : 'unsent')];
   return { to: v.to, bubbles: states };
 }
 

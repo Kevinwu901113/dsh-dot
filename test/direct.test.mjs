@@ -187,9 +187,10 @@ for (const outcome of ['schema', 'refused', 'unknown']) {
     assert.equal(h.peer.length, 0);
     assert.equal(h.device.length, 0);
     assert.equal(h.runtime.snapshot().confirmed, 0);
-    assert.deepEqual(h.requests[1].messages.slice(-2).map(m => m.toolCallId), ['s', 'r']);
-    assert.equal(h.requests[1].messages.at(-1).isError, true);
-    assert.match(text(h.requests[1].messages.at(-1)), /前一条发送尚未完整确认/);
+    const results = h.requests[1].messages.slice(-2);
+    assert.deepEqual(results.map(m => m.toolCallId), ['s', 'r']);
+    assert.equal(results.at(-1).isError, true);
+    assert.match(text(results.at(-1)), /前一条发送尚未完整确认/);
   });
 }
 
@@ -753,7 +754,7 @@ test('one clipped send keeps the actual result for each bubble without taking sp
       throw Object.assign(new Error('连接中断'), { sent: uncertain });
     };
     h.hear('帮我看一下明天的安排。');
-    await h.idle(2);
+    await h.idle(uncertain ? 1 : 2);
     assert.deepEqual(h.attempts.map(x => x.value), [first, '南门']);
     const stored = h.history();
     const records = stored.accounts[stored.active];
@@ -762,7 +763,7 @@ test('one clipped send keeps the actual result for each bubble without taking sp
     assert.deepEqual(row.delivery, [receipt]);
     const native = row.returns[0].content[0].text;
     assert(native.includes(first));
-    assert.equal(text(h.requests[1].messages.find(m => m.toolCallId === 's')), native);
+    if (!uncertain) assert.equal(text(h.requests[1].messages.find(m => m.toolCallId === 's')), native);
     const file = join(h.home, 'dsh-dot-direct.json');
     const history = createDirectHistory(file);
     const original = history.read();
@@ -989,7 +990,7 @@ test('a delayed acknowledgement shares the next view of a newly returned file', 
 for (const uncertain of [false, true]) {
   test('an incomplete ' + (uncertain ? 'unknown' : 'failed') + ' receipt cannot silence a later read error', async t => {
     const { h, gates } = await fileScene(t, [
-      [fileRead('north')], [send('waiting', '收到。', '我在看。')], [quiet('pause')],
+      [fileRead('north')], [send('waiting', '收到。', '我在看。')], ...(uncertain ? [] : [[quiet('pause')]]),
       [send('failure', '文件没读到。')], [quiet('end')],
     ], { fail: true });
     h.qq.onSend = (to, value) => {
@@ -997,14 +998,15 @@ for (const uncertain of [false, true]) {
       h.peer.push({ to, value });
       return { sent: 1 };
     };
-    await whileReading(h, 3);
+    const beforeError = uncertain ? 2 : 3;
+    await whileReading(h, beforeError);
     const row = saved(h, 'waiting');
     assert.deepEqual(row.units, []);
     assert.deepEqual(row.delivery[0].bubbles, ['confirmed', uncertain ? 'unknown' : 'failed']);
     assert.deepEqual(delivered(h), ['收到。']);
     gates[0].resolve();
-    await h.idle(5);
-    assert.equal(receipt(h.requests[3], 'north').isError, true);
+    await h.idle(beforeError + 2);
+    assert.equal(receipt(h.requests[beforeError], 'north').isError, true);
     assert.deepEqual(delivered(h), ['收到。', '文件没读到。']);
   });
 }
@@ -1307,3 +1309,223 @@ test('background output advances independently of the foreground stderr snapshot
   await h.idle(8);
   assert.equal(h.device.length, 2);
 });
+
+const deliveryRetry = id => call(id, 'retry_delivery');
+const remoteRefusal = () => Object.assign(Error('远端诊断文本'), {
+  code: 'QQ_REMOTE_REJECTED', retcode: 100,
+});
+
+test('only the undelivered suffix can be sent to the original recipient after a refusal', async t => {
+  const h = await setup(t, [
+    [send('original', '第一条', '第二条', '第三条')], [deliveryRetry('retry')], [quiet('end')],
+  ]);
+  h.qq.onSend = (to, value) => {
+    if (h.attempts.length === 2) throw remoteRefusal();
+    h.peer.push({ to, value });
+    return { sent: 1 };
+  };
+  h.hear('分三条告诉我。');
+  await h.idle(3);
+  assert.deepEqual(h.requests[1].tools.map(tool => tool.name).sort(), ['quiet', 'retry_delivery']);
+  assert.doesNotMatch(visible(h.requests[1]), /远端诊断文本/);
+  assert.deepEqual(delivered(h), ['第一条', '第二条', '第三条']);
+  assert.deepEqual(h.attempts.map(m => m.value), ['第一条', '第二条', '第二条', '第三条']);
+  assert(h.attempts.every(m => m.to === 'user:2'));
+  assert.deepEqual(saved(h, 'original').delivery[0].bubbles, ['confirmed', 'failed', 'unsent']);
+  assert.deepEqual(saved(h, 'retry').units, ['retry']);
+});
+
+test('a repeated refusal leaves the same text undelivered without another judgment', async t => {
+  const h = await setup(t, [[send('original', '甲')], [deliveryRetry('retry')]]);
+  h.qq.onSend = () => { throw remoteRefusal(); };
+  h.hear('把甲发给我。');
+  await h.idle(2);
+  assert.deepEqual(h.attempts.map(m => m.value), ['甲', '甲']);
+  assert.deepEqual(delivered(h), []);
+  assert.deepEqual(saved(h, 'retry').units, []);
+});
+
+for (const choice of [
+  [call('extra', 'retry_delivery', { to: 'group:3' })],
+  [deliveryRetry('a'), deliveryRetry('b')],
+  [deliveryRetry('c'), quiet('d')],
+]) {
+  test('a refusal cannot authorize extra arguments or multiple actions: ' + choice[0].id, async t => {
+    const h = await setup(t, [[send('original', '甲')], choice]);
+    h.qq.onSend = () => { throw remoteRefusal(); };
+    h.hear('告诉我结果。');
+    await h.idle(2);
+    assert.equal(h.attempts.length, 1);
+    assert.deepEqual(delivered(h), []);
+  });
+}
+
+test('a fresh request revokes an outstanding retry and can still read and reply', async t => {
+  let decision;
+  const h = await setup(t, [[send('old', '旧结果')], async function* () {
+    await decision.promise;
+    yield { type: 'block-end', index: 0, block: deliveryRetry('stale') };
+    yield { type: 'finish', reason: { kind: 'tool-calls' } };
+  }, [read('new')], [send('answer', '新结果')], [quiet('end')]]);
+  decision = h.hold();
+  h.qq.onSend = (to, value) => {
+    if (value === '旧结果') throw remoteRefusal();
+    h.peer.push({ to, value });
+    return { sent: 1 };
+  };
+  h.hear('把旧结果发给我。');
+  await until(() => h.requests.length === 2, 'retry not offered');
+  h.hear('先别发了，帮我查新的。');
+  await until(() => h.requests[1].signal.aborted, 'old choice remained active');
+  decision.resolve();
+  await until(() => h.device.length === 1, 'new read did not start');
+  h.device[0].finish();
+  await h.idle(5);
+  assert.deepEqual(h.attempts.map(m => m.value), ['旧结果', '新结果']);
+  assert.deepEqual(delivered(h), ['新结果']);
+  assert(!h.requests[2].tools.some(tool => tool.name === 'retry_delivery'));
+});
+
+for (const during of [false, true]) {
+  test('an independent observation survives a refusal ' + (during ? 'during the choice' : 'after a second rejection'), async t => {
+    let decision;
+    const retry = during ? async function* () {
+      await decision.promise;
+      yield { type: 'block-end', index: 0, block: deliveryRetry('stale') };
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+    } : [deliveryRetry('retry')];
+    const { h, gates } = await fileScene(t, [
+      [fileRead('north')], [send('opening', '我在查。')], retry,
+      [send('answer', '北门 817。')], [quiet('end')],
+    ]);
+    decision = h.hold();
+    h.qq.onSend = (to, value) => {
+      if (value === '我在查。') throw remoteRefusal();
+      h.peer.push({ to, value });
+      return { sent: 1 };
+    };
+    if (during) await until(() => h.requests.length === 3, 'retry choice did not start');
+    else await whileReading(h, 3);
+    gates[0].resolve();
+    if (during) {
+      await until(() => h.requests[2].signal.aborted, 'old reply survived the file observation');
+      decision.resolve();
+    }
+    await h.idle(5);
+    assert.match(text(receipt(h.requests[3], 'north')), /817/);
+    assert(h.requests[3].tools.some(tool => tool.name === 'send'));
+    assert(!h.requests[3].tools.some(tool => tool.name === 'retry_delivery'));
+    assert.deepEqual(delivered(h), ['北门 817。']);
+    assert.equal(h.attempts.length, during ? 2 : 3);
+  });
+}
+
+// Declining or losing a receipt must not run the next call in the same batch.
+// Its original arguments are available only for a fresh, explicit choice.
+{
+  async function interruptedBatch(t, steps, refused = false) {
+    const h = await setup(t, [[send('notice', '我去查。'), read('r')], ...steps]);
+    h.qq.onSend = () => {
+      if (refused) throw remoteRefusal();
+      throw Object.assign(Error('回执丢失'), { sent: true });
+    };
+    h.hear('先回我一句，再查通知。');
+    await until(() => h.requests.length >= (refused ? 3 : 2) || !h.runtime.busy, 'choice after failed send');
+    assert.equal(h.requests.length, refused ? 3 : 2, 'the blocked read needs a fresh choice');
+    assert.equal(h.device.length, 0);
+    assert.deepEqual(h.attempts.map(m => m.value), refused ? ['我去查。', '我去查。'] : ['我去查。']);
+    assert.deepEqual(saved(h, 'notice').units, []);
+    const blocked = receipt(h.requests[1], 'r');
+    assert.equal(blocked.isError, true);
+    assert.match(text(blocked), /前一条发送尚未完整确认/);
+    assert.deepEqual(h.requests[1].tools.map(tool => tool.name).sort(),
+      refused ? ['bash', 'quiet', 'retry_delivery'] : ['bash', 'quiet']);
+    return h;
+  }
+
+  for (const refused of [false, true]) {
+    test('a blocked sibling needs a fresh choice after ' + (refused ? 'two refusals' : 'an unknown receipt'), async t => {
+      const choice = Promise.withResolvers();
+      const select = async function* () {
+        await choice.promise;
+        yield { type: 'block-end', index: 0, block: read('chosen') };
+        yield { type: 'finish', reason: { kind: 'tool-calls' } };
+      };
+      const steps = [...(refused ? [[deliveryRetry('retry')]] : []), select, [quiet('end')]];
+      const h = await interruptedBatch(t, steps, refused);
+      t.after(() => choice.resolve());
+      if (refused) {
+        await until(() => h.requests.length >= 3 || !h.runtime.busy, 'choice after repeated refusal');
+        assert.equal(h.requests.length, 3);
+        assert.deepEqual(h.requests[2].tools.map(tool => tool.name).sort(), ['bash', 'quiet']);
+        assert.deepEqual(saved(h, 'retry').units, []);
+      }
+      assert.equal(h.device.length, 0);
+      assert.equal(h.attempts.length, refused ? 2 : 1);
+      choice.resolve();
+      await until(() => h.device.length || !h.runtime.busy, 'explicit selection of the original read');
+      assert.equal(h.device.length, 1);
+      assert.equal(h.device[0].options.argv.at(-1), 'cat notice.txt');
+      h.device[0].finish();
+      await h.idle(steps.length + 1);
+      assert.equal(h.device.length, 1);
+      assert.equal(h.attempts.length, refused ? 2 : 1);
+      assert.equal(receipt(h.requests.at(-1), 'chosen').isError, false);
+      assert.deepEqual(delivered(h), []);
+    });
+  }
+
+  for (const [label, action] of [
+    ['a different command', call('changed', 'bash', { command: 'cat other.txt' })],
+    ['an extra argument', call('expanded', 'bash', { command: 'cat notice.txt', run_in_background: true })],
+    ['an unrelated action', fileRead('other', 'other.txt')],
+    ['a repeated send', send('repeat', '我去查。')],
+    ['a retry of an uncertain send', deliveryRetry('uncertain')],
+    ['quiet', quiet('stop')],
+  ]) {
+    test('an unknown receipt cannot release a blocked sibling through ' + label, async t => {
+      const h = await interruptedBatch(t, [[action]]);
+      await until(() => !h.runtime.busy || h.device.length, 'selection did not settle');
+      assert.equal(h.device.length, 0);
+      assert.equal(h.requests.length, 2);
+      assert.equal(h.attempts.length, 1);
+      assert.deepEqual(delivered(h), []);
+      assert(!saved(h, action.id) || action.name === 'quiet');
+    });
+  }
+
+  test('an incoming withdrawal cancels the choice of the blocked sibling', async t => {
+    const choice = Promise.withResolvers();
+    const h = await interruptedBatch(t, [async function* () {
+      await choice.promise;
+      yield { type: 'block-end', index: 0, block: read('stale') };
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+    }, [quiet('end')]]);
+    t.after(() => choice.resolve());
+    h.hear('不用查了，别再发。');
+    assert.equal(h.requests[1].signal.aborted, true);
+    choice.resolve();
+    await h.idle(3);
+    assert.match(visible(h.requests[2]), /不用查了/);
+    assert(!h.requests[2].tools.some(tool => tool.name === 'retry_delivery'));
+    assert.equal(h.device.length, 0);
+    assert.equal(h.attempts.length, 1);
+    assert(!saved(h, 'stale'));
+  });
+}
+
+for (const outcome of ['refused', 'unknown', 'partial', 'confirmed']) {
+  test('delivery snapshot follows the actual channel receipt: ' + outcome, async t => {
+    const h = await setup(t, [[send('result', '甲', '乙')], [quiet('done')]]);
+    h.qq.onSend = (to, value) => {
+      if (outcome === 'unknown') throw Object.assign(Error('timeout'), { sent: true });
+      if (outcome === 'refused' || (outcome === 'partial' && value === '乙')) throw remoteRefusal();
+      h.peer.push({ to, value });
+      return { sent: 1 };
+    };
+    h.hear('发这两句给我。');
+    await h.idle(outcome === 'unknown' ? 1 : 2);
+    assert.equal(h.runtime.snapshot().delivery, outcome);
+    assert.deepEqual(delivered(h), outcome === 'confirmed' ? ['甲', '乙'] : outcome === 'partial' ? ['甲'] : []);
+  });
+}

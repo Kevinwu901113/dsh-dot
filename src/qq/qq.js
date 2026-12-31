@@ -838,7 +838,20 @@ export function apply(ctx, config = {}, deps = {}) {
     if (ev.retcode === 1403 && authMode === 'query') { authMode = 'query-only'; logger.info('NapCat rejected the Authorization header; keeping the token in the query string only'); }
     if (ev.echo !== undefined && pending.has(ev.echo)) {
       const p = pending.get(ev.echo); pending.delete(ev.echo); clearTimeout(p.timer);
-      if (ev.status === 'ok' || ev.retcode === 0) p.resolve(ev.data); else p.reject(new Error(ev.message || ev.wording || `retcode ${ev.retcode}`));
+      const { status, retcode } = ev;
+      const ok = status === 'ok' || retcode === 0;
+      if (!p.sending) {
+        if (ok) p.resolve(ev.data);
+        else p.reject(new Error(ev.message || ev.wording || `retcode ${retcode}`));
+      } else if (ok && (status === undefined || status === 'ok') && (retcode === undefined || retcode === 0)) {
+        p.resolve(ev.data);
+      } else if (status === 'failed' && ev.data?.message_id == null &&
+          Number.isSafeInteger(retcode) && retcode !== 0 && retcode !== 1) {
+        const err = new Error(ev.message || ev.wording || `retcode ${retcode}`);
+        p.reject(Object.assign(err, { code: 'QQ_REMOTE_REJECTED', retcode }));
+      } else {
+        p.reject(Object.assign(new Error('QQ did not confirm this send'), { sent: true }));
+      }
       return;
     }
     // Logged into some other account (a cached quick login can pick yours): she must never speak as
@@ -983,7 +996,8 @@ export function apply(ctx, config = {}, deps = {}) {
       const id = `dot-${++echo}`;
       // Written and not answered in time (the connection gone after it included): it may have been done — `sent`.
       const timer = setTimeout(() => { pending.delete(id); reject(Object.assign(new Error(`${action}: no reply in ${cfg.requestTimeoutMs} ms`), { sent: true })); }, cfg.requestTimeoutMs);
-      pending.set(id, { resolve, reject, timer });
+      const sending = action === 'send_private_msg' || action === 'send_group_msg';
+      pending.set(id, { resolve, reject, timer, sending });
       ws.send(JSON.stringify({ action, params, echo: id }));
     });
   }
@@ -1057,6 +1071,7 @@ export function apply(ctx, config = {}, deps = {}) {
    * Every image is resolved before anything goes out, so a bad one fails the call with nothing sent. If
    * QQ then refuses an image after something was already delivered, the call does not throw (she would
    * resend the text): it returns `failed: [{ image, error }]` next to what was sent.
+   * After a confirmed prefix, an uncertain write is in `unknown`. Only the unattempted suffix is in `unsent`.
    * To him: if he says something while the bubbles are going out, the rest is not sent — `{ sent,
    * interrupted: true, unsent: [lines…] }` (images not yet sent are listed as `[图 <ref>]` / `[表情包 sticker:<id>]`).
    */
@@ -1080,6 +1095,13 @@ export function apply(ctx, config = {}, deps = {}) {
     void tail.then(() => { if (lanes.get(key) === tail) lanes.delete(key); });
     return mine;
   };
+  function acknowledged(data) {
+    const id = data?.message_id;
+    if (!(Number.isSafeInteger(id) || (typeof id === 'string' && /^-?\d+$/.test(id)))) {
+      throw Object.assign(new Error('QQ returned no message id'), { sent: true });
+    }
+    return own(id);
+  }
   const sendNow = async (target, to, text, images, maySend) => {
     const action = target.group_id ? 'send_group_msg' : 'send_private_msg';
     // What she wrote goes out as she wrote it, a line a bubble: how she sounds is her card's business, not this file's.
@@ -1102,33 +1124,39 @@ export function apply(ctx, config = {}, deps = {}) {
     }
     if (!parts.length && !segments.length && markers.length) return { sent: 0, messageIds: [], said: [], imagesSent: 0, images: [], note: '只有 [图片] 这种记录标记，没有要发的内容；发图用 images' };
     if (!parts.length && !segments.length) throw new Error('nothing to send (text and images both empty)');
-    const ids = [], failed = [];
+    const ids = [], failed = [], went = [];
     const started = Date.now();
     const toOwner = Boolean(qq.owner) && target.user_id === Number(qq.owner);
     loop.said(target.group_id ? `group:${target.group_id}` : `user:${target.user_id}`);
-    let unsent = null, cutBy = '';
+    const remainingImages = start => refs.slice(start).map(r => imageMarker(sentRef(r).slice(0, 80)));
+    function interrupted(unsent, error, unknown) {
+      const said = parts.slice(0, ids.length);
+      const detail = { ...(error && { error }), ...(failed.length && { failed }) };
+      audit({ kind: 'sent', to: target, text: said.join(' / ').slice(0, 200), interrupted: true,
+        ...(went.length && { images: went.map(r => String(r).slice(0, 80)) }),
+        unsent: unsent.length, ...(unknown && { unknown: unknown.length }), ...detail });
+      return { sent: ids.length, messageIds: ids, interrupted: true, unsent, said, imagesSent: went.length,
+        images: went, ...(unknown && { unknown }), ...detail };
+    }
     for (const [i, part] of parts.entries()) {
       if (i && cfg.typingMsPerChar > 0) await new Promise((r) => setTimeout(r, Math.min(2500, part.length * cfg.typingMsPerChar)));
       // He spoke while she was typing these out: stop, she reads him first.
-      if (i && toOwner && qq.ownerSaidSince(started)) { unsent = [...parts.slice(i), ...refs.map((r) => imageMarker(sentRef(r).slice(0, 80)))]; break; }
-      try { ids.push(own((await call(action, { ...target, message: [{ type: 'text', data: { text: part.replaceAll('\u2028', '\n') } }] }))?.message_id)); } catch (err) {
+      if (i && toOwner && qq.ownerSaidSince(started)) return interrupted([...parts.slice(i), ...remainingImages(0)]);
+      try { ids.push(acknowledged(await call(action, { ...target, message: [{ type: 'text', data: { text: part.replaceAll('\u2028', '\n') } }] }))); } catch (err) {
         if (!ids.length) throw err; // nothing delivered yet: an ordinary failure
         // Some bubbles are already with them: say what went out and what did not, instead of failing the whole send.
-        unsent = [...parts.slice(i), ...refs.map((r) => imageMarker(sentRef(r).slice(0, 80)))]; cutBy = err.message; break;
+        const remaining = [...parts.slice(i + 1), ...remainingImages(0)];
+        return err.sent ? interrupted(remaining, err.message, [part]) : interrupted([part, ...remaining], err.message);
       }
     }
-    if (unsent) {
-      audit({ kind: 'sent', to: target, text: parts.slice(0, ids.length).join(' / ').slice(0, 200), interrupted: true, unsent: unsent.length, ...(cutBy ? { error: cutBy } : {}) });
-      return { sent: ids.length, messageIds: ids, interrupted: true, unsent, said: parts.slice(0, ids.length), imagesSent: 0, images: [], ...(cutBy ? { error: cutBy } : {}) };
-    }
-    const went = []; // the refs of the images that went out, in order (her transcript records them)
     for (const [i, seg] of segments.entries()) {
       // What the backend says when it does not take a picture is said as it said it; with a path, where the path was read
       // (her computer, where the backend runs: it reads file://<path> itself).
-      try { ids.push(own((await call(action, { ...target, message: [seg] }))?.message_id)); went.push(sentRef(refs[i])); } catch (err) {
+      try { ids.push(acknowledged(await call(action, { ...target, message: [seg] }))); went.push(sentRef(refs[i])); } catch (err) {
         const where = imageSource(refs[i])?.kind === 'computer' ? prompt('qq.image.where').trim() : '';
-        const e = Object.assign(new Error(prompt('qq.image.refused', { why: err.message, where }).trim()), err?.sent ? { sent: true } : {});
+        const e = Object.assign(new Error(prompt('qq.image.refused', { why: err.message, where }).trim()), err?.sent ? { sent: true } : { code: err?.code, retcode: err?.retcode });
         if (!ids.length) throw e; // nothing delivered yet: an ordinary failure
+        if (e.sent) return interrupted(remainingImages(i + 1), e.message, [imageMarker(sentRef(refs[i]))]);
         failed.push({ image: String(refs[i]).slice(0, 80), error: e.message });
       }
     }

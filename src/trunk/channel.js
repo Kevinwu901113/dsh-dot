@@ -216,7 +216,7 @@ export function createChannel({ qq, deliver, replyTo, onBubble, onArrival, onDro
    * Her send. → { status: 'sent', to, sent, said, pictures, lost, cancelled, unsent, failed? } | { status: 'interrupted' | 'unknown' | 'refused', ... }.
    * Each bubble is one QQ message, each picture another, after the bubbles; a line break inside a bubble stays inside
    * that message. Every one either went (`said` / `pictures`) or is in `lost` with why, or was not tried (`unsent`):
-   * a picture that does not go does not stop the ones after it; a bubble that fails stops the rest (`failed`).
+   * a refused picture lets later pictures through. Uncertain writes and failed bubbles stop the rest.
    */
   async function send(args = {}, callId) {
     const refused = (why, lost) => { audit('trunk-send-refused', { why: String(why).slice(0, 300), ...(lost ? { lost: lost.map(clip) } : {}) }); return { status: 'refused', why, sent: 0, ...(lost ? { lost } : {}) }; };
@@ -246,6 +246,7 @@ export function createChannel({ qq, deliver, replyTo, onBubble, onArrival, onDro
     const marked = bare.map((l) => ({ item: `「${l}」`, why: prompt('dot.trunk.sent.marker').trim() }));
     if (!parts.length) return refused(marked.map((l) => prompt('dot.trunk.sent.lost', l).trim()).join('\n'), marked);
     const began = Date.now(), said = [], went = [], lost = [...marked], unknown = [];
+    let rejected = false;
     let failed = '', unsent = [], unknownWhy = '', paused = false;
     const { blocked, changedOwner, carry } = boundary(q, origin, key, to === 'owner');
     // Resolve an alias once. A change of binding during the gap or inside QQ must not redirect the remainder.
@@ -268,11 +269,25 @@ export function createChannel({ qq, deliver, replyTo, onBubble, onArrival, onDro
           else lost.push({ item: shown(part), why: r?.failed?.[0]?.error || r?.note || prompt('dot.trunk.sent.nothing').trim() });
         }
       } catch (err) {
-        if (part.picture) { if (err?.sent) notKnown(part, err); else lost.push({ item: shown(part), why: err.message }); continue; }
-        // A bubble not known to have gone: the rest wait for her, as after a bubble that failed.
-        if (err?.sent) { notKnown(part, err); unsent = parts.slice(i + 1); break; }
-        if (!i) return refused(err.message);
-        failed = err.message; unsent = parts.slice(i); break;
+        // An unacknowledged write must never enter the unsent suffix.
+        if (err?.sent) {
+          notKnown(part, err);
+          unsent = parts.slice(i + 1);
+          paused = duplex && unsent.length > 0 && blocked();
+          break;
+        }
+        // A refused image can need a different file or location. Preserve
+        // that diagnostic and the independent pictures that follow.
+        if (part.picture) { lost.push({ item: shown(part), why: err.message }); continue; }
+        const why = err?.code === 'QQ_REMOTE_REJECTED'
+          ? JSON.stringify({ status: 'rejected', retcode: Number.isSafeInteger(err.retcode) ? err.retcode : null })
+          : err.message;
+        rejected = err?.code === 'QQ_REMOTE_REJECTED';
+        if (!i) {
+          const result = refused(why);
+          return rejected ? { ...result, rejected, to: key, unsent: parts.map(shown) } : result;
+        }
+        failed = why; unsent = parts.slice(i); break;
       }
     }
     if (paused && (closed || changedOwner())) {
@@ -284,7 +299,7 @@ export function createChannel({ qq, deliver, replyTo, onBubble, onArrival, onDro
     if (!said.length && !went.length && !unknown.length && !unsent.length && lost.length) return refused(lost.map((l) => prompt('dot.trunk.sent.lost', l).trim()).join('\n'), lost);
     const sent = said.length + went.length;
     const status = !sent && unknown.length ? 'unknown' : !sent && paused ? 'interrupted' : 'sent';
-    const out = { status, to: target, sent, said, pictures: went, lost, ...(paused ? { paused } : {}), cancelled: failed || (unknown.length && !paused) ? 0 : unsent.length, unsent: unsent.map(shown), ...(failed ? { failed } : {}), ...(unknown.length ? { unknown, unknownWhy } : {}) };
+    const out = { status, ...(rejected && { rejected }), to: target, sent, said, pictures: went, lost, ...(paused ? { paused } : {}), cancelled: failed || (unknown.length && !paused) ? 0 : unsent.length, unsent: unsent.map(shown), ...(failed ? { failed } : {}), ...(unknown.length ? { unknown, unknownWhy } : {}) };
     audit('trunk-sent', { to: key, sent: said.length, pictures: went.length, cancelled: out.cancelled, ...(unknown.length ? { unknown: unknown.length } : {}), ...(lost.length ? { lost: lost.map(clip) } : {}), ...(failed ? { failed: failed.slice(0, 160) } : {}) });
     return out;
   }
