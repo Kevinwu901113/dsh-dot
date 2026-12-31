@@ -56,6 +56,13 @@ function fileTool(ctx, herDir, name) {
         currentCall(exec);
         exec.dotObserve?.();
         const data = await fs.readText(target, exec.signal);
+        // Publish a file observation only if the content and the observed
+        // version belong to the same stable read.
+        const after = await fs.stat(target, exec.signal);
+        currentCall(exec);
+        if (info.version == null || (after && after.version == null)) throw Error('无法核验读取的文件版本');
+        if (!after || after.type !== 'file' || after.size !== info.size || after.version !== info.version)
+          throw Error('读取期间文件发生变化，未取得一致版本');
         observe(info.version);
         const lines = data.split(/\r?\n/);
         const start = (args.offset ?? 1) - 1;

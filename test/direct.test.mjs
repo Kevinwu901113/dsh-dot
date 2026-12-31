@@ -776,7 +776,7 @@ test('one clipped send keeps the actual result for each bubble without taking sp
 });
 
 // Use the real Direct file tool. Only the file system controls when a read returns.
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, renameSync } from 'node:fs';
 
 const fileRead = (id, file_path = 'north.txt') => call(id, 'read', { file_path });
 const filePair = () => [fileRead('north'), fileRead('west', 'west.txt')];
@@ -802,7 +802,8 @@ async function fileScene(t, steps, { fast = false, fail = false } = {}) {
     processPath: path => path,
     async stat(path) {
       assert([north, west].includes(path));
-      return { type: 'file', size: readFileSync(path).length, version: String(reads.length) };
+      const { dev, ino, size, mtimeNs, ctimeNs } = lstatSync(path, { bigint: true });
+      return { type: 'file', size: Number(size), version: [dev, ino, size, mtimeNs, ctimeNs].join(':') };
     },
     async readText(path, signal) {
       const number = reads.push(path) - 1;
@@ -883,7 +884,10 @@ test('a second read through a path alias observes the new contents in order', as
   ]);
   await whileReading(h, 2);
   assert.deepEqual(reads, [north]);
-  writeFileSync(north, '北门 841');
+  // Change the file between the two reads, after the first observation was committed.
+  h.root.on('fs/observed', (_target, _observation, exec) => {
+    if (exec.callId === 'old') writeFileSync(north, '北门 841');
+  }, { global: true });
   gates[0].resolve();
   await until(() => reads.length === 2, 'second read missing');
   await whileReading(h, 3);
@@ -893,6 +897,37 @@ test('a second read through a path alias observes the new contents in order', as
   const [old, fresh] = saved(h, 'old').returns;
   assert.match(text(old), /817/);
   assert.match(text(fresh), /841/);
+});
+
+test('a same-size replacement during a read invalidates only the old observation', async t => {
+  const { h, gates, reads, north } = await fileScene(t, [
+    [fileRead('old'), fileRead('new', './north.txt')], [quiet('open')], [quiet('next')], [quiet('end')],
+  ]);
+  await whileReading(h, 2);
+  const observations = [];
+  h.root.on('fs/observed', (_target, _observation, exec) => observations.push(exec.callId), { global: true });
+  const replacement = join(h.home, 'replacement');
+  writeFileSync(replacement, '北门 841');
+  assert.equal(lstatSync(replacement).size, lstatSync(north).size);
+  renameSync(replacement, north);
+  gates[0].resolve();
+  await until(() => reads.length === 2, 'second read missing');
+  await whileReading(h, 3);
+  const intermediate = receipt(h.requests[2], 'old');
+  assert.equal(intermediate.isError, true);
+  assert.doesNotMatch(visible(h.requests[2]), /北门 (?:817|841)/);
+  assert.deepEqual(observations, []);
+  gates[1].resolve();
+  await h.idle(4);
+  assert.deepEqual(reads, [north, north]);
+  const [old, fresh] = saved(h, 'old').returns;
+  assert.equal(old.isError, true);
+  assert.match(text(old), /读取期间文件发生变化/);
+  assert.doesNotMatch(text(old), /北门 (?:817|841)/);
+  assert.equal(fresh.isError, false);
+  assert.match(text(fresh), /北门 841/);
+  assert.deepEqual(observations, ['new']);
+  assert.doesNotMatch(JSON.stringify(h.history()), /北门 817/);
 });
 
 test('withdrawal during a read invalidates the old reply and prevents the second read', async t => {
