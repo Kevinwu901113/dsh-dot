@@ -562,6 +562,7 @@ export function createDirectTools(ctx, {
 
   scope.ctx.on('tools/pre-execute', async (exec, next) => {
     const { name: tool, arguments: input } = exec;
+    if (active.getStore()?.permitted?.(tool) === false) return { kind: 'deny', reason: '此会话不能读取或修改私人记忆' };
     const bad = validateJsonSchemaValue(exec.definition.parameters, input, '');
     if (bad.length) return { kind: 'deny', reason: bad.join('；') };
     // Pin the guest directory before the computer gate runs. The session's
@@ -626,11 +627,11 @@ export function createDirectTools(ctx, {
         } } }];
       });
     },
-    async execute({ calls, signal, before, current, onProgress, onStage, privateAccess, observations, approvalSignal, available, authorization }) {
+    async execute({ calls, signal, before, current, onProgress, onStage, privateAccess, observations, approvalSignal, available, authorization, permitted }) {
       const declarations = await definitions();
       const toolStep = ToolStep.capture({ getAll: () => declarations }, key);
       const cancel = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
-      const outcome = await active.run({ session: mounted, before, current, onProgress, onStage, privateAccess, observations, approvalSignal, available, authorization }, () => local.execute({ calls, signal: cancel, agent: key, toolStep }));
+      const outcome = await active.run({ session: mounted, before, current, onProgress, onStage, privateAccess, observations, approvalSignal, available, authorization, permitted }, () => local.execute({ calls, signal: cancel, agent: key, toolStep }));
       computer.announce(outcome.results);
       return outcome;
     },

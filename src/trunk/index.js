@@ -347,7 +347,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   // ── QQ, and the chance ──
   const channel = createChannel({ qq, deliver, duplex,
     scope: () => runtime?.scope() ?? turnScope, replyTo: () => runtime?.scope()?.to ?? replyTo,
-    ...(direct && { onArrival: () => runtime?.arriving(), onDropped: () => runtime?.dropped(), onBubble: e => runtime?.bubble(e) }),
+    ...(direct && { onArrival: mark => runtime?.arriving(mark), onDropped: () => runtime?.dropped(), onBubble: e => runtime?.bubble(e) }),
     store: () => ctx.get('attachments'), quietMs: deps.quietMs ?? QUIET_MS, maxMs: deps.maxMs ?? MAX_MS, ...(deps.sleep ? { sleep: deps.sleep } : {}), audit, logger });
   // What QQ itself brought in the last two minutes: the QQ app on her phone, signed in to the same account, shows a
   // notification for each of these too, and that one is not told to her a second time (flushNotices).
@@ -411,7 +411,10 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   const said = (r, id) => {
     const place = placeKey(r.to, qq()?.owner);
     runtime?.confirmed(id);
-    const chat = !r.pictures?.length && privateChat((runtime?.scope() ?? turnScope)?.self, place, id);
+    const scope = runtime?.scope() ?? turnScope;
+    const chat = privateChat(scope?.self, place, id);
+    if (chat && r.pictures?.length) chat.images = r.pictures.length;
+    if (chat && scope?.experience?.devices.size) chat.devices = [...scope.experience.devices.values()].map(d => ({ ...d }));
     observed({ at: now(), kind: 'said', place, ...(chat ? { chat } : {}), text: [...r.said, ...(r.pictures ?? []).map((p) => `[图 ${p}]`)].join('\n') });
   };
   // Only a wholly paused batch can yield the step. An independent tool's result may still need her.
@@ -444,12 +447,13 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   };
   // Her system prompt. A block of ours past its limit is not cut: it is audited once (the built-in ones are held to theirs by a test).
   const over = new Set();
-  const blocksNow = () => {
-    const blocks = herBlocks({ home, ask, memory: box('blocks', 'her') ?? [] });
-    return direct ? blocks.map(b => b.name === 'hands' ? { ...handNote(), name: 'devices' } : b) : blocks;
+  const blocksNow = (shared = false) => {
+    const blocks = herBlocks({ home, ask, memory: shared ? [] : box('blocks', 'her') ?? [] });
+    const visible = shared ? blocks.filter(block => block.owner === 'us') : blocks;
+    return direct ? visible.map(b => b.name === 'hands' ? { ...handNote(), name: 'devices' } : b) : visible;
   };
-  const systemNow = () => {
-    const blocks = blocksNow();
+  const systemNow = (shared = false) => {
+    const blocks = blocksNow(shared);
     for (const b of blocks) if (b.owner === 'us' && b.limit && chars(b.text) > b.limit && !over.has(b.name)) { over.add(b.name); audit('trunk-block-over', { block: b.name, chars: chars(b.text), limit: b.limit }); }
     return systemFrom(blocks);
   };
@@ -463,7 +467,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   }
   if (direct) {
     runtime = createDirect(ctx, {
-      cfg, home, herDir, store, channel, qq, memory, memoryCheck, tools, valve, observed, recall, box,
+      cfg, home, herDir, store, channel, qq, memory, memoryCheck, memoryTools, tools, valve, observed, recall, box,
       sameChat, privateChat, reply, rememberReminder, spend, systemNow, audit, logger, now, probe, onRest,
       onContext: u => { context = Number(u.inputTokens ?? 0) + Number(u.cacheReadTokens ?? 0) + Number(u.cacheWriteTokens ?? 0); },
     });

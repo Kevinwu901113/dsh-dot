@@ -647,6 +647,35 @@ function confidentialRecord(row, open, sensitive) {
   return row;
 }
 
+// Rebuild the audience's view before sizing it. Old messages and confirmed
+// speech are observable at their original address. An old tool argument or
+// reply could contain private data even when its final message was public.
+function sharedRows(rows, { self, place, input, calls }) {
+  const kept = [];
+  for (const row of rows) {
+    if (row.actions || row.returns) {
+      if (calls.has(row.actions?.[0].id ?? row.returns[0].toolCallId)) kept.push(row);
+      continue;
+    }
+    const { arrival } = row, src = arrival.source;
+    if (isUser(row) && arrival.id === input) {
+      kept.push({ arrival });
+      continue;
+    }
+    if (!self || !place || src?.kind !== 'dsh-dot' || src.self !== self || src.place !== place) continue;
+    if (isUser(row) && src.form === 'trunk-message' && src.replyTo === place && !src.idle) {
+      kept.push({ arrival });
+    } else if (isBubble(row) && src.to === place && !src.picture) {
+      if (calls.has(src.callId)) kept.push(row);
+      else kept.push({ arrival: createAssistantMessage({
+        source: { provider: 'dsh-dot', model: 'direct-history' },
+        content: arrival.content,
+      }) });
+    }
+  }
+  return kept;
+}
+
 export function createDirectHistory(file, { legacy, evidence, logger, sensitive, maxBytes = WINDOW } = {}) {
   const got = readJson(file, null, {
     valid: value => value?.format === 1 && typeof value.active === 'string' && value.accounts &&
@@ -748,9 +777,11 @@ export function createDirectHistory(file, { legacy, evidence, logger, sensitive,
       if (!isUser(records.at(-1) ?? {})) return;
       return privateExchanges(visible(), records, maxBytes, recovered, state.active, false, observed);
     },
-    read(limit = maxBytes, interrupted) {
+    read(limit = maxBytes, interrupted, shared) {
       if (!Number.isSafeInteger(limit) || limit < 0) throw new RangeError('Invalid Dot history budget');
-      return structuredClone(windowOf(visible(), limit, recovered, state.active, interrupted));
+      const rows = visible();
+      return structuredClone(windowOf(shared ? sharedRows(rows, shared) : rows,
+        limit, recovered, state.active, interrupted));
     },
   };
 }

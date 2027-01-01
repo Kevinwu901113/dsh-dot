@@ -26,6 +26,7 @@ import {
   handleOf, renderPerson, search, touchPerson, rejectReason, wordOp, resolvePerson, setOwner, ownerOf, proposeMerge, cardKind, findCard,
 } from './store.js';
 import { createRecall, factLines } from './recall.js';
+import { privateExperience } from './experience.js';
 import { createFacts } from './facts.js';
 import { annotate } from './when.js';
 import { configureTexts, dayMark, head, lastMidnight, nameText, oneLine, prompt, readJsonl, table, tagged } from './support.js';
@@ -576,9 +577,10 @@ export function createMemory(options = {}) {
     if (e.kind === 'message') return fromHim(e) ? { ...at, session, who: 'owner', text: hisText(e) } : { ...at, session, who: 'phone', text: othersText(e) };
     if (e.kind === 'said') {
       const rows = rowsOf(e).map((r) => r.trim()).filter(Boolean), pics = rows.filter((r) => /^\[图 [^\]]+\]$/.test(r));
-      const text = [rows.filter((r) => !pics.includes(r)).join(' / '), ...pics.map((p) => sentImage(p.slice(3, -1)))].filter(Boolean).join(' ');
+      const caption = rows.filter((r) => !pics.includes(r)).join(' / ');
+      const text = [caption, ...pics.map((p) => sentImage(p.slice(3, -1)))].filter(Boolean).join(' ');
       const place = String(e.place ?? ''), o = ownerNumber();
-      return { ...at, session, who: 'her', ...(place ? { to: o && place === `user:${o}` ? 'owner' : place } : {}), text };
+      return { ...at, session, who: 'her', ...(e.chat?.images ? { caption: caption.length } : {}), ...(place ? { to: o && place === `user:${o}` ? 'owner' : place } : {}), text };
     }
     if (e.kind === 'result') return { ...at, session, who: 'note', text: clip(factLines(e.text), 600) };
     if (e.kind === 'reminder') return { ...at, session, who: 'schedule', text: String(e.text ?? '') };
@@ -592,7 +594,7 @@ export function createMemory(options = {}) {
     let remaining = maxChars;
     for (let i = lines.length - 1; i >= 0; --i) {
       const l = lines[i], source = l.chat;
-      if (l.at < since || !source?.id || source.self !== self || source.place !== place) break;
+      if (l.at < since || source?.via || source?.images || !source?.id || source.self !== self || source.place !== place) break;
       if (l.at > at || visible.has(source.id) || rejectReason(l.text) === 'secret') return '';
       const line = `[${l.who === 'owner' ? '他' : '你'}]：${oneLine(l.text)}`;
       remaining -= line.length + (rows.length ? 1 : 0);
@@ -619,7 +621,8 @@ export function createMemory(options = {}) {
     if (e.kind === 'message') heardHim(e);
     const l = lineOf(e);
     // Keep only provenance on complete rows. No shadow transcript, no guesses for old aliases.
-    if (l && e.chat?.id && e.place === e.chat.place && /^user:\d+$/.test(e.place) &&
+    const desktop = e.place === 'dsh' && e.chat?.via === 'dsh' && l?.who === 'owner';
+    if (l && e.chat?.id && (desktop || e.place === e.chat.place) && /^user:\d+$/.test(e.chat.place) &&
         l.text.length <= 2000 && (l.who === 'owner' || l.who === 'her')) l.chat = e.chat;
     if (l) record(l);
     if (e.kind === 'said') {
@@ -643,6 +646,7 @@ export function createMemory(options = {}) {
     for (const r of rowsOf(e)) { const m = SPEAKER.exec(r); if (m) add(resolvePerson(memory.people, { handles: [`qq:${m[1]}`] })); }
     return out.join('\n');
   }
+  const related = new WeakMap();
   async function recallFor(e) {
     if (e?.kind !== 'message') return null;
     touchFrom(e);
@@ -663,7 +667,9 @@ export function createMemory(options = {}) {
       }
     }
     const q = queryOf(e);
-    const turns = q ? recallEngine.query(q, { session: windowId() }).catch((err) => { logger.warn(`recall query failed: ${err.message}`); return null; }) : null;
+    const turns = q ? recallEngine.query(q, {
+      session: windowId(), related: fromHim(e) ? hits => related.set(e, hits) : undefined,
+    }).catch((err) => { logger.warn(`recall query failed: ${err.message}`); return null; }) : null;
     const picked = q ? facts.prepare(windowId(), q, { now }) : null;
     const [r, f] = await Promise.all([waited(turns, cfg.recallWaitMs), waited(picked, cfg.factsWaitMs)]);
     if (f?.text) parts.push(f.text);
@@ -767,6 +773,8 @@ export function createMemory(options = {}) {
     observe: safe('observe', observe, undefined),
     // 5 recall: what goes under a message that is about to reach her.
     recall: safe('recall', recallFor, null),
+    experience: safe('experience', view => privateExperience(lines, view,
+      { ...cfg, recallBackend: recallEngine.backend() }, related.get(view.event)), undefined),
     recentPrivate: safe('recentPrivate', recentPrivate, ''),
     // 6 moment: her conversation opened (started, resumed, compacted): her block is made again. In the quiet of the
     // night: the things not yet done, as they are now (her block is from when her conversation was opened), for her

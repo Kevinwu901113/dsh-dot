@@ -41,7 +41,7 @@ function box({ reply = '{}', llm, config = {}, recall = false, home: given } = {
 test('the box imports nothing from outside its own directory, and every text it asks for is in its texts/', () => {
   const dir = new URL('../src/memory-main/', import.meta.url);
   const js = readdirSync(dir).filter((n) => n.endsWith('.js'));
-  assert.deepEqual(js.sort(), ['facts.js', 'index.js', 'recall.js', 'store.js', 'support.js', 'when.js']);
+  assert.deepEqual(js.sort(), ['experience.js', 'facts.js', 'index.js', 'recall.js', 'store.js', 'support.js', 'when.js']);
   const asked = new Set();
   for (const f of js) {
     const src = readFileSync(new URL(f, dir), 'utf8');

@@ -108,12 +108,12 @@ export function lexTokens(text) {
 }
 
 /** An incremental Okapi BM25 index (k1 1.2, b 0.75) over lexTokens. */
-export function createBm25({ k1 = 1.2, b = 0.75 } = {}) {
+export function createBm25({ k1 = 1.2, b = 0.75, tokenize = lexTokens } = {}) {
   const docs = []; const df = new Map(); let total = 0;
   return {
     get size() { return docs.length; },
     add(text) {
-      const toks = lexTokens(text); const tf = new Map();
+      const toks = tokenize(text); const tf = new Map();
       for (const t of toks) tf.set(t, (tf.get(t) ?? 0) + 1);
       for (const t of tf.keys()) df.set(t, (df.get(t) ?? 0) + 1);
       docs.push({ tf, len: toks.length }); total += toks.length;
@@ -121,7 +121,7 @@ export function createBm25({ k1 = 1.2, b = 0.75 } = {}) {
     /** Scores for the documents `ids` (all when omitted). */
     score(query, ids = docs.map((_, i) => i)) {
       const n = docs.length; const avg = total / (n || 1);
-      const terms = [...new Set(lexTokens(query))].map((t) => { const d = df.get(t) ?? 0; return { t, idf: d ? Math.log(1 + (n - d + 0.5) / (d + 0.5)) : 0 }; }).filter((x) => x.idf > 0);
+      const terms = [...new Set(tokenize(query))].map((t) => { const d = df.get(t) ?? 0; return { t, idf: d ? Math.log(1 + (n - d + 0.5) / (d + 0.5)) : 0 }; }).filter((x) => x.idf > 0);
       return ids.map((i) => {
         const d = docs[i]; let s = 0;
         for (const { t, idf } of terms) { const f = d.tf.get(t); if (f) s += idf * (f * (k1 + 1)) / (f + k1 * (1 - b + b * d.len / avg)); }
@@ -492,7 +492,7 @@ export function createRecall({ cfg, dir, lines, transcriptFile, logger, audit = 
    * `whole`: turns with what she said back and no neighbours (her own lookup).
    */
   let last = null;
-  async function query(q, { session = '', record = true, whole = false, more = [] } = {}) {
+  async function query(q, { session = '', record = true, whole = false, more = [], related } = {}) {
     const t0 = performance.now();
     const b = backend();
     const res = { text: '', hits: [], candidates: [], mode: b, ms: 0 };
@@ -520,13 +520,25 @@ export function createRecall({ cfg, dir, lines, transcriptFile, logger, audit = 
         const ix = index(b);
         const pool = outside(ix.meta().map((m, i) => ({ ...m, i })));
         picked = []; from = pool;
-        if (pool.length) {
+        // New local installations may have only one session. Never send
+        // an extra query to a remote backend for this private view.
+        if (pool.length || (related && b === 'local' && ix.size)) {
           // `more`: other wordings of the same wake (a rewrite of what he may have said back then). Each
           // gets its own cosine and BM25 list; all of them are fused by rank with the lists of his words.
           const also = more.map((x) => clip(String(x ?? '').trim(), 500)).filter((x) => x && x !== q && rejectReason(x) !== 'secret').slice(0, 3);
           const [qv, ...mv] = (await impl.embed([q, ...also], 'query')).map(norm);
           const vecs = ix.vecs();
-          const cos = pool.map((c) => dot(qv, vecs[c.i]));
+          // Reuse this very query vector. An index hit can rank an
+          // independently verified receipt, never supply its contents.
+          const scores = related && vecs.map(v => dot(qv, v));
+          if (scores) {
+            const all = ix.meta();
+            related(standOut(scores).slice(0, K).map(({ j }) => {
+              const { at, end, session } = all[j];
+              return { at, end, session };
+            }));
+          }
+          const cos = pool.map((c) => scores ? scores[c.i] : dot(qv, vecs[c.i]));
           const bm = lexical ? bm25For(ix).score(q, pool.map((c) => c.i)) : [];
           const byScore = (sc) => sc.map((s, j) => ({ j, s })).filter((x) => x.s > 0 || sc === cos).sort((x, y) => y.s - x.s);
           const keys = [...new Set([...byScore(cos).slice(0, K), ...byScore(bm).slice(0, K)].map((x) => x.j))];
@@ -611,7 +623,7 @@ export function createRecall({ cfg, dir, lines, transcriptFile, logger, audit = 
   }
 
   return {
-    sync, query, prepare, status,
+    sync, query, prepare, status, backend,
     /** Vectors (normalised) for `texts` from the current embedder, or null while there is none (facts.js). */
     async embed(texts, role = 'passage', use = '') { if (!texts.length) return []; const impl = await ready(backend(), 50); return impl ? (await impl.embed(texts, role, use)).map(norm) : null; },
     /** `<backend>-<model>`: what an index built with the current embedder is filed under. */

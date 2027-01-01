@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
+import { createAssistantMessage, createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
 import { build } from '../build.js';
 import { head } from '../cut.js';
 import { writeJson } from '../fsstore.js';
@@ -32,13 +32,15 @@ const retryDelivery = {
 };
 
 export function createDirect(ctx, {
-  cfg, home, herDir, store, channel, qq, memory, memoryCheck, tools, valve, observed, recall, box,
+  cfg, home, herDir, store, channel, qq, memory, memoryCheck, memoryTools = [], tools, valve, observed, recall, box,
   sameChat, privateChat, reply, rememberReminder, spend, systemNow, audit, logger, now, probe,
   onContext, onRest,
 }) {
   const id = store.get('session') || store.get('directId') || 'session-' + randomUUID();
   if (!store.get('session') && !store.get('directId')) store.set('directId', id);
   const local = new AsyncLocalStorage();
+  // The same scope determines what she can choose and what the host accepts.
+  const privateMemory = (scope, name) => scope.shared && memoryTools.some(tool => tool.name === name);
   const flight = new Set(), streams = new Set(), partial = new Map();
   const live = new Set();
   const track = work => {
@@ -103,8 +105,19 @@ export function createDirect(ctx, {
     cancel();
     flush();
   }
-  function arriving() {
+  function arriving(mark) {
     if (closed) return;
+    // A group batch may still be waiting for its quiet window when a
+    // private operation finishes. Keep only the addresses of real evidence.
+    if (mark?.place?.startsWith('group:') && !mark.owner && turn?.privateAccess && turn.material) {
+      const calls = new Set();
+      for (const batch of flight) {
+        if (batch.scope.invalid() || !batch.scope.privateAccess ||
+            !batch.calls.some(c => batch.stages.has(c.id) && resource(c) && resource(c) !== 'channel')) continue;
+        for (const call of batch.calls) calls.add(call.id);
+      }
+      if (calls.size) turn.returnTo = { self: turn.self, place: turn.owner, input: turn.material.id, calls };
+    }
     for (const batch of flight) batch.approval?.abort();
     // A QQ claim is visible before image download, batching or recall. Block
     // discharge immediately, but never start a new model on a half message.
@@ -145,7 +158,13 @@ export function createDirect(ctx, {
       if (identity() !== captured || (ticket?.binding && ticket.binding !== captured)) throw Error('Dot input binding changed');
       const e = { at: now(), ...event };
       if (e.kind === 'notice' && e.replyTo === undefined) e.replyTo = '';
-      let recalled = e.kind === 'message' ? await recall(e) : '';
+      const q = qq(), owner = placeKey('owner', q?.owner);
+      const privateAccess = e.kind === 'message' && e.from === 'owner' &&
+        (e.place === 'dsh' && e.replyTo === 'owner' ||
+          (sameChat(q?.selfId, e.place) && e.replyTo === e.place));
+      const destination = placeKey(e.replyTo, q?.owner);
+      const shared = e.kind === 'message' ? !privateAccess : destination && destination !== owner;
+      let recalled = privateAccess ? await recall(e) : '';
       if (closed || identity() !== captured || (ticket?.binding && ticket.binding !== captured)) {
         throw Error('Dot input binding changed');
       }
@@ -174,12 +193,22 @@ export function createDirect(ctx, {
       save({ arrival, ...(recalled && { recalled }) });
       epoch++;
       turn ??= scene();
+      if (!shared || e.from === 'owner' || !e.place?.startsWith('group:')) turn.returnTo = undefined;
       turn.truncated = undefined;
       turn.opened.clear();
       turn.vault.clear();
       turn.observations = new Map();
-      turn.privateAccess = e.kind === 'message' && e.from === 'owner' && (e.place === 'dsh' ||
-        (!!turn.self && !!turn.owner && e.place === turn.owner && e.replyTo === turn.owner));
+      turn.privateAccess = privateAccess;
+      const place = destination !== owner && (e.kind !== 'message' || e.place === destination) ? destination : '';
+      // Only calls admitted for this exact audience can contribute live results.
+      // A late return must not inherit the recipient of the next message.
+      if (!shared) turn.shared = undefined;
+      else {
+        if (turn.shared?.place !== place) {
+          turn.shared = { place, self: turn.self, calls: new Set() };
+        }
+        turn.shared.input = arrival.id;
+      }
       turn.interrupted = undefined;
       if (turn.privateAccess) turn.denied.clear();
       if (ticket) ticket.id = arrival.id;
@@ -193,6 +222,11 @@ export function createDirect(ctx, {
       if (ticket?.self && e.from === 'owner') e.chat = privateChat(ticket.self, e.place, arrival.id);
       turn.material = turn.self && turn.owner && turn.places.size === 1 && turn.places.has(turn.owner) &&
         e.from === 'owner' && ticket?.words ? { id: arrival.id, words: ticket.words } : undefined;
+      if (turn.material && privateAccess && e.place === 'dsh' && !e.images?.length) {
+        const chat = privateChat(turn.self, turn.owner, arrival.id);
+        if (chat) e.chat = { ...chat, via: 'dsh' };
+      }
+      turn.experience = turn.material && e.chat && privateAccess ? { input: turn.material.id, event: e, devices: new Map() } : undefined;
       observed(e, recalled);
       audit('direct-admitted', { kind: e.kind, version: history.version, idle: !!idle });
       changed();
@@ -315,9 +349,11 @@ export function createDirect(ctx, {
     };
     let entered = false;
     const access = new Map(), visible = new Map();
-    const sensitive = new Set(calls.filter(c => kit.sensitive(c.name)).map(c => c.id));
+    const sensitive = new Set(calls.filter(c => kit.sensitive(c.name) ||
+      privateMemory(batch.scope, c.name)).map(c => c.id));
     if (sensitive.size) batch.approval = new AbortController();
     save({ actions: calls, ...(sensitive.size && { sensitive: [...sensitive] }) });
+    if (base.shared) for (const call of calls) base.shared.calls.add(call.id);
     flight.add(batch);
     publish();
     try {
@@ -327,6 +363,7 @@ export function createDirect(ctx, {
         entered = true;
         const { results, concluded: done } = await local.run(batch, () => kit.execute({
           calls, signal, before, onProgress: observe, observations: base.observations,
+          permitted: name => !privateMemory(batch.scope, name),
           privateAccess: () => base.privateAccess && !invalid(), approvalSignal: batch.approval?.signal,
           available: (name, operation, target) => !base.denied.has(JSON.stringify([name, operation, target])),
           authorization(exec, operation, approval, target) {
@@ -381,6 +418,18 @@ export function createDirect(ctx, {
         }
         const revision = save({ returns, units, ...(delivery.some(Boolean) && { delivery }),
           ...(access.size && { access: calls.map(c => access.get(c.id) ?? null) }) });
+        // Record only completed device returns witnessed before this reply.
+        // No command, path, credentials, target, approval or model draft.
+        const devices = batch.scope.experience?.devices;
+        if (devices && !invalid()) for (const [i, call] of calls.entries()) {
+          if (!['phone', 'computer'].includes(resource(call))) continue;
+          const observation = devices.get(call.name) ?? { tool: call.name, returned: 0, errors: 0 };
+          observation.returned++;
+          if (returns[i].isError) observation.errors++;
+          devices.set(call.name, observation);
+        }
+        const hidden = turn?.shared && turn.returnTo?.calls.has(calls[0].id);
+        if (hidden && current?.validThrough === previous && revision === previous + 1) current.validThrough = revision;
         // A standalone quiet closes an earlier decision. Its acknowledgement
         // adds a history row, but no external fact. Carry a live decision
         // across this one append only. Never bridge a gap or a changed input.
@@ -422,7 +471,8 @@ export function createDirect(ctx, {
       }, batch.controller.signal, { retain: true });
       // An actual result, even a send, can reveal a next step. A quiet
       // conclusion never swallows another operation's result or a new input.
-      if (!closed && base.identity === identity() && (!concluded || (invalid() && current))) changed();
+      if (!closed && base.identity === identity() && !(turn?.shared && turn.returnTo?.calls.has(calls[0].id)) &&
+          (!concluded || (invalid() && current))) changed();
     } catch (err) {
       if (!entered && !closed) {
         const returns = calls.map(call => createToolResultMessage({
@@ -491,7 +541,7 @@ export function createDirect(ctx, {
       // The model gets the same live availability as the admission gate.
       // This is a request projection, not a change to the tool registry.
       const held = occupied();
-      const records = history.read(undefined, base.interrupted);
+      const records = history.read(undefined, base.interrupted, base.shared);
       if (base.vault.size) for (const row of records) {
         if (row.actions) for (const call of row.actions) {
           const args = base.vault.get(call.id)?.args;
@@ -499,10 +549,10 @@ export function createDirect(ctx, {
         }
         if (row.returns) row.returns = row.returns.map(r => base.vault.get(r.toolCallId)?.result ?? r);
       }
-      const exchanges = !base.opened.size && !flight.size && records.at(-1)?.arrival?.role === 'user'
+      const exchanges = !base.shared && !base.opened.size && !flight.size && records.at(-1)?.arrival?.role === 'user'
         ? history.exchanges(records, beforeAction) : undefined;
       const { schemas: ordinary, jobs } = kit.controlView(registered.filter(tool =>
-        !held.has(resource(tool)) && (tool.name !== 'history' || exchanges)));
+        !privateMemory(base, tool.name) && !held.has(resource(tool)) && (tool.name !== 'history' || exchanges)));
       const recovery = base.delivery?.revision === history.version ? base.delivery : undefined;
       base.delivery = undefined;
       const schemas = recovery ? ordinary.filter(t => t.name === 'quiet' || t.name === recovery.pending?.name) : ordinary;
@@ -523,14 +573,36 @@ export function createDirect(ctx, {
         observedInput.input.seen = true;
         observedInput.input.ready = false;
       }
-      const messages = [createSystemMessage(systemNow())];
-      if (jobs.length) {
+      const messages = [createSystemMessage(systemNow(!!base.shared))];
+      if (jobs.length && !base.shared) {
         // This request-local observation is independent of chat history.
         messages.push(createUserMessage({
           source: { kind: 'dsh-dot', form: 'jobs' }, content: [textBlock(JSON.stringify({ jobs }))],
         }));
       }
       messages.push(...projectHistory(records, selection(), snapshot, stages, base));
+      // A memory is an observation for this input only. It never becomes a
+      // user's words, a file handle, a delivery, or a persisted history row.
+      const view = base.experience;
+      if (view && sameChat(base.self, base.owner) && !base.shared) {
+        const at = messages.findIndex(m => m.id === view.input);
+        if (at >= 0) {
+          if (!Object.hasOwn(view, 'past')) {
+            const visible = new Set(records.flatMap(r => r.arrival ?
+              [r.arrival.id, r.arrival.source?.callId, r.legacyReceipt] : r.returns?.map(m => m.toolCallId) ?? []));
+            const maxChars = Number(cfg.recall?.maxChars) > 0 ? Number(cfg.recall.maxChars) : 1200;
+            const found = box('experience', {
+              self: base.self, place: base.owner, words: base.material.words, visible, maxChars, event: view.event,
+            });
+            const text = Array.isArray(found?.past) && found.past.length && JSON.stringify({ past: found.past });
+            view.past = text && text.length <= maxChars ? text : undefined;
+            if (view.past) audit('direct-experience', { version: history.version, rows: found.past.length, chars: text.length });
+          }
+          if (view.past) messages.splice(at, 0, createAssistantMessage({
+            source: { provider: 'dsh-dot', model: 'direct-history' }, content: [textBlock(view.past)],
+          }));
+        }
+      }
       // Report a failed generation like a failed operation. No generated text,
       // arguments or speculative calls survive the cut, even in the transcript.
       if (base.truncated === history.version) {
@@ -691,6 +763,19 @@ export function createDirect(ctx, {
             void think(current, turn); // a cancelled reader cannot commit and need not hold up disposal
           }
         }
+      }
+      if (!running() && turn?.shared && turn.returnTo && sameChat(turn.self, turn.owner)) {
+        // Re-enter from the source and its actual receipts. The same scoped
+        // projection excludes the group. No previous proposal or grant survives.
+        const { returnTo, spent } = turn;
+        turn = scene();
+        turn.spent = spent;
+        turn.shared = returnTo;
+        turn.places.add(turn.owner);
+        turn.to = turn.owner;
+        reply(turn.to);
+        dirty = true;
+        flush();
       }
       if (!running() && turn) {
         turn = undefined;
