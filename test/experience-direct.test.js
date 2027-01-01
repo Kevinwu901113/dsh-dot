@@ -100,13 +100,21 @@ async function setup(t) {
 
 function checkProjection(h, words, origin) {
   const { messages } = h.requests.at(-1);
-  const [past, current] = messages.slice(-2);
+  const [past, address, current] = messages.slice(-3);
+  // The private route is a transport observation and must never become
+  // an utterance or change the identity of any recalled input.
+  assert.equal(address.role, 'user');
+  assert.equal(address.source.kind, 'dsh-dot');
+  assert.equal(address.source.form, 'address');
+  assert.deepEqual(JSON.parse(text(address)), { replyTo: { tool: 'send', to: 'owner' } });
+  assert.equal(messages.filter(m => m.source?.form === 'address').length, 1);
   assert.equal(current.role, 'user');
   assert.equal(current.source.place, origin);
   assert.equal(past.role, 'assistant');
   assert.deepEqual(JSON.parse(text(past)), remembered);
   assert.doesNotMatch(text(current), /"past"|"said":"test"/);
-  assert.equal(messages.filter(m => m.role === 'user').length, h.observations.length);
+  assert.deepEqual(messages.filter(m => m.role === 'user' && m !== address).map(m => m.id),
+    h.observations.map(e => e.chat.id));
   const lookup = h.lookups.at(-1);
   assert.equal(lookup.self, '1');
   assert.equal(lookup.place, place);

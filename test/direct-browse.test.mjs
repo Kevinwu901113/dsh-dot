@@ -131,7 +131,7 @@ test('only a private cut offers a static history tool and the reply follows the 
   assert.equal(second.messages.at(-1).toolCallId, 'open');
   assert.deepEqual(JSON.parse(second.messages.at(-1).content[0].text), { count: 3 });
   assert.deepEqual(second.messages.filter(m => m.role === 'tool').map(m => m.toolCallId), ['a', 'b', 'c', 'open']);
-  assert.deepEqual(second.messages.filter(m => m.role === 'user').map(m => m.content[0].text.split('：').at(-1)),
+  assert.deepEqual(second.messages.filter(m => m.role === 'user' && m.source.form === 'trunk-message').map(m => m.content[0].text.split('：').at(-1)),
     ['旧委托', '我自己来', '看看通知', '改到明天']);
   assert.equal(second.messages.at(-3).role, 'user');
   assert.match(second.messages.at(-3).content[0].text, /改到明天/);
@@ -541,7 +541,7 @@ test('the live host keeps the actual last confirmed bubbles across a large read 
   assert(lookup(before));
   assert(!contains(before, '先看看'));
   assert(!contains(before, '写张卡片'));
-  assert.deepEqual(before.messages.filter(m => m.role === 'user').map(m => m.content[0].text.split('：').at(-1)),
+  assert.deepEqual(before.messages.filter(m => m.role === 'user' && m.source.form === 'trunk-message').map(m => m.content[0].text.split('：').at(-1)),
     ['改到周日']);
   assert(!contains(before, '甲甲甲'));
   assert.deepEqual(previews(reread.messages), previews(before.messages));

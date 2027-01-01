@@ -1096,7 +1096,8 @@ test('an old recollection cannot become another sentence from the speaker', asyn
   h.box.recall = () => ({ text:'上周说过「改地址」。' });
   h.hear('这回只要日期');
   await h.idle(1);
-  const [memory, input] = h.requests[0].messages.slice(-2);
+  const [memory, address, input] = h.requests[0].messages.slice(-3);
+  assert.equal(address.source.form, 'address');
   assert.equal(memory.role, 'assistant');
   assert.deepEqual(JSON.parse(text(memory)), { recalled:'上周说过「改地址」。' });
   assert.equal(input.role, 'user');
@@ -1932,14 +1933,24 @@ test('an unknown send still cannot release its own blocked sibling',async t=>{
   assert.equal(saved(h,'second').returns.at(-1).isError,true);
 });
 
-const receiptView = request => request.messages.filter(m => m.role === 'assistant' && m.content.some(
-  b => b.type === 'text' && b.text.startsWith('{"delivery":')));
+const addressView = request => request.messages.filter(m => m.source?.form === 'address');
 
-test('the model sees an unreported owner return and can choose the real channel without exposing drafts', async t => {
+function checkAddress(request) {
+  const [address] = addressView(request);
+  assert.equal(addressView(request).length, 1);
+  assert.equal(address.role, 'user');
+  assert.deepEqual(JSON.parse(text(address)), { replyTo: { tool: 'send', to: 'owner' } });
+  const input = request.messages[request.messages.indexOf(address) + 1];
+  assert.equal(input.role, 'user');
+  assert.equal(input.source.form, 'trunk-message');
+  assert.equal(request.tools.some(tool => tool.name === 'send'), true);
+  assert.doesNotMatch(visible(request), /"delivery":/);
+  return input;
+}
+
+test('one private address stays beside the original input until a send is attempted', async t => {
   const h = await setup(t, [[read('report')], async function* (request) {
-    assert.deepEqual(JSON.parse(text(receiptView(request)[0])), {
-      delivery: { tool: 'send', to: 'owner', attempted: 0, confirmed: 0 },
-    });
+    checkAddress(request);
     assert.equal(request.messages.at(-1).toolCallId, 'report');
     assert.equal(request.tools.some(tool => tool.name === 'send'), true);
     yield { type: 'text-delta', index: 0, text: 'PRIVATE-DRAFT' };
@@ -1951,9 +1962,8 @@ test('the model sees an unreported owner return and can choose the real channel 
   h.device[0].stdout.write('12 bytes');
   h.device[0].finish();
   await h.idle(3);
-  assert.equal(receiptView(h.requests[0]).length, 0);
-  assert.equal(receiptView(h.requests[1]).length, 1);
-  assert.equal(receiptView(h.requests[2]).length, 0);
+  assert.deepEqual(checkAddress(h.requests[0]), checkAddress(h.requests[1]));
+  assert.equal(addressView(h.requests[2]).length, 0);
   assert.deepEqual(h.peer, [{to: 'user:2', value: '数据已核实。'}]);
   assert.doesNotMatch(JSON.stringify([h.history(), h.events, h.peer]), /PRIVATE-DRAFT|"delivery":/);
 });
@@ -1982,7 +1992,7 @@ for (const output of ['text', 'reasoning', 'empty', 'quiet']) {
   });
 }
 
-test('a private withdrawal replaces the delivery evidence while the last decision is still running', async t => {
+test('a private withdrawal replaces the address binding while the last decision is still running', async t => {
   let gate;
   const h = await setup(t, [[read('work')], async function* () {
     yield { type: 'block-end', index: 0, block: send('old', '落后的消息') };
@@ -1994,17 +2004,17 @@ test('a private withdrawal replaces the delivery evidence while the last decisio
   await until(() => h.device.length === 1, 'missing process');
   h.device[0].finish();
   await until(() => h.requests.length === 2, 'missing result');
-  assert.equal(receiptView(h.requests[1]).length, 1);
+  checkAddress(h.requests[1]);
   h.hear('我自己处理，别发了。');
   await until(() => h.requests.length === 3, 'missing correction');
   gate.resolve();
   await h.idle(3);
-  assert.equal(receiptView(h.requests[2]).length, 0);
+  assert.notEqual(checkAddress(h.requests[2]).id, checkAddress(h.requests[1]).id);
   assert.deepEqual(h.attempts, []);
   assert.doesNotMatch(JSON.stringify(h.history()), /落后的消息/);
 });
 
-test('a desktop input can see the delivery state without changing the user envelope', async t => {
+test('a desktop input can see the address without changing the user envelope', async t => {
   const h = await setup(t, [[read('work')], [quiet('end')]]);
   const words = '读下文件大小';
   await h.runtime.deliver({ kind: 'message', place: 'dsh', replyTo: 'owner', from: 'owner',
@@ -2012,9 +2022,87 @@ test('a desktop input can see the delivery state without changing the user envel
   await until(() => h.device.length === 1, 'missing process');
   h.device[0].finish();
   await h.idle(2);
-  const first = h.requests[0].messages.filter(m => m.role === 'user');
-  const next = h.requests[1].messages.filter(m => m.role === 'user');
-  assert.deepEqual(next, first);
-  assert.equal(receiptView(h.requests[1]).length, 1);
+  assert.deepEqual(checkAddress(h.requests[1]), checkAddress(h.requests[0]));
   assert.deepEqual(h.attempts, []);
 });
+
+test('no owner address for a group, an unverified desktop event, or a disconnected route', async t => {
+  const h = await setup(t, ['draft', 'draft', 'draft']);
+  await h.runtime.deliver({kind:'message', from:'owner', place:'group:7', replyTo:'group:7', text:'群聊'});
+  await h.idle(1);
+  await h.runtime.deliver({kind:'message', from:'owner', place:'dsh', replyTo:'owner', text:'未绑定'});
+  await h.idle(2);
+  h.qq.connected = false;
+  h.hear('暂时离线');
+  await h.idle(3);
+  for (const request of h.requests) assert.deepEqual(addressView(request), []);
+  assert.deepEqual(h.attempts, []);
+});
+
+test('a refused send does not restore a fresh route on the same input', async t => {
+  const h = await setup(t, [[send('one', '只试一次')], [quiet('end')]]);
+  h.qq.onSend = async () => ({ sent: 0, error: 'refused' });
+  h.hear('发给我');
+  await h.idle(2);
+  checkAddress(h.requests[0]);
+  assert.deepEqual(addressView(h.requests[1]), []);
+  assert.equal(h.attempts.length, 1);
+});
+
+for (const scenario of [
+  { name: 'only suffix replay', prefix:['首条'], fresh:['东门'], onlySuffix:true },
+  { name: 'one', prefix: ['首条'], fresh: ['东门'] },
+  { name: 'two', prefix: ['首条','第二条'], fresh: ['东门'] },
+  { name: 'two fresh', prefix: ['首条'], fresh: ['东门','带证件'] },
+  { name: 'owner', prefix: ['首条'], fresh: ['东门'], to:'owner' },
+  { name: 'reversed', prefix:['首条'], mixed:['东门','首条'] },
+  { name: 'partial prefix', prefix:['首条','第二条'], mixed:['首条','东门'] },
+  { name: 'repeat', prefix:['首条'], mixed:['首条','首条','东门'] },
+  { name: 'image', prefix:['首条'], mixed:['首条','[图片]','东门'] },
+  { name: 'normalised', prefix:['首条'], mixed:['首条',' 东门'] },
+  { name: 'unknown', prefix:['首条'], mixed:['首条','东门'], unknown:true },
+  { name: 'failed', prefix:['首条'], mixed:['首条','东门'], rejected:true },
+  { name: 'partial acknowledgement', prefix:['首条','第二条'], mixed:['首条','第二条','东门'], partial:true },
+  { name: 'sibling', prefix:['首条'], mixed:['首条','东门'], sibling:true },
+  { name: 'withdrawal', prefix:['首条'], fresh:['东门','带证件'], withdraw:true },
+]) {
+  test('confirmed prefix + output / ' + scenario.name, async t => {
+    const { prefix, fresh, to, withdraw } = scenario;
+    const mixed = scenario.mixed ?? [...prefix, ...fresh];
+    const next = [call('mixed','send',{ ...(to && {to}), bubbles:mixed })];
+    if (scenario.sibling) next.push(read('unseen'));
+    const h = await setup(t, [[read('run')], [send('first',...prefix)], next,
+      ...(withdraw ? [[quiet('cancel')]] : [[send('repeat',...(scenario.onlySuffix ? fresh : mixed))]]), 'idle']);
+    const release = h.hold();
+    h.qq.onSend = async (to,value) => {
+      if (value === '首条') {
+        await release.promise;
+        if (scenario.unknown) throw Object.assign(Error('timeout'),{ sent:true });
+        if (scenario.rejected) throw Object.assign(Error('rejection'),{ code:'QQ_REMOTE_REJECTED',retcode:12 });
+      }
+      if (value === '第二条' && scenario.partial) throw Object.assign(Error('timeout'),{ sent:true });
+      if (value === '东门' && withdraw) h.hear('不用再发了');
+      h.peer.push({to,value});
+      return { sent:1 };
+    };
+    h.hear('查一下集合地点');
+    await until(() => h.device.length === 1, 'missing process');
+    h.hear('你喜欢什么猫？');
+    await until(() => h.attempts.length === 1, 'missing first send');
+    h.device[0].stdout.write('东门');
+    h.device[0].finish();
+    await until(() => h.events.some(e => e.type === 'direct-observed-during-send'), 'missing overlap');
+    release.resolve();
+    await until(() => !h.runtime.busy, 'not settled');
+    assert.deepEqual(h.attempts.map(a => a.value), [...prefix, ...(withdraw ? ['东门'] : fresh ?? [])]);
+    assert.equal(h.device.length,1);
+    assert.equal(h.events.filter(e => e.type === 'direct-send-suffix').length, fresh ? 1 : 0);
+    if (!fresh) return;
+    const state = h.history(), rows = state.accounts[state.active];
+    const action = rows.find(r => r.actions?.[0].id === 'mixed').actions[0];
+    assert.deepEqual(JSON.parse(action.arguments).bubbles, fresh);
+    assert.deepEqual(saved(h,'mixed').units, withdraw ? [] : ['mixed']);
+    assert.deepEqual(rows.filter(r => r.arrival?.source?.callId === 'mixed').map(r => text(r.arrival)),
+      withdraw ? ['东门'] : fresh);
+  });
+}

@@ -8,6 +8,19 @@ import { oneLine } from '../cut.js';
 import { bubbleLines, gapMs, linesOf, placeOf, sendProblem, sentText, whereOf, markOf } from './text.js';
 import { textOf } from './probe.js';
 import { markerOf } from '../qq/qq.js';
+import { rejectReason } from '../memory-main/store.js';
+
+// Only literal text survives projection. Any transformation, attachment,
+// or unrecognised argument leaves the original send to native validation.
+export function literalBubbles(args) {
+  if (!args || Object.keys(args).some(k => k !== 'to' && k !== 'bubbles') ||
+      (args.to !== undefined && (typeof args.to !== 'string' || !args.to.trim())) ||
+      sendProblem(args)) return;
+  const { bubbles } = args;
+  if (new Set(bubbles).size !== bubbles.length || rejectReason(bubbles.join(' / ')) === 'secret') return;
+  if (bubbles.every(b => bubbleLines(b).join('\n') === b && !/[\p{Cc}\p{Cf}]/u.test(b) &&
+      !markerOf(b))) return bubbles;
+}
 
 /** A bubble or a picture as she is told of it: its words, or [图 <what she gave>]. */
 const shown = (p) => (p.text !== undefined ? p.text : `[图 ${p.picture}]`);

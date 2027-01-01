@@ -11,7 +11,7 @@ import { head } from '../cut.js';
 import { writeJson } from '../fsstore.js';
 import { dshHome } from '../settings.js';
 import { isComputerTool, isPhoneTool, QQ_TOOL_PREFIX } from '../tool-prefixes.js';
-import { placeKey } from './channel.js';
+import { literalBubbles, placeKey } from './channel.js';
 import { namedFiles } from './files.js';
 import { phoneChoice, tokensOf } from './hands.js';
 import { textOf } from './probe.js';
@@ -353,6 +353,26 @@ export function createDirect(ctx, {
     }
   }
 
+  // Narrow only an actual, immediately repeated delivery. The ordinary
+  // executor must see the exact arguments it will validate, write and record.
+  function remaining(calls, base, records) {
+    const receipt = base.acknowledged;
+    const prefix = receipt?.prefix;
+    if (!prefix || prefix.revision !== history.version || flight.size ||
+        calls.length !== 1 || calls[0].name !== 'send' || base !== turn ||
+        !base.material || !base.privateAccess || base.shared ||
+        base.vault.size || base.reader?.size || !sameChat(base.self, base.owner) ||
+        base.places.size !== 1 || !base.places.has(base.owner) || receipt.to !== base.owner ||
+        records.at(-1)?.units?.length !== 1 || records.at(-1).units[0] !== prefix.id) return;
+    const args = JSON.parse(calls[0].arguments);
+    const text = literalBubbles(args);
+    if (!text || placeKey(args.to ?? base.to, qq()?.owner) !== receipt.to ||
+        text.length <= prefix.words.length || !prefix.words.every((word, i) => text[i] === word)) return;
+    const bubbles = text.slice(prefix.words.length);
+    if (bubbles.some(word => receipt.parts.has(word))) return;
+    return { ...calls[0], arguments: JSON.stringify({ ...args, bubbles }) };
+  }
+
   // Once accepted, every possible side effect has a durable call ID. The host
   // checks the same binding again inside tools/execute, after permission waits.
   async function act(calls, base, exchanges, openDelay, observedInput, recovery) {
@@ -488,6 +508,13 @@ export function createDirect(ctx, {
           (c.name === 'quiet' && !returns[i].isError && results[i].result.value?.status === 'quiet'));
         // A distinct observation landed during this single send. Its reply
         // has to be chosen from the receipt and the new observation together.
+        if (calls.length === 1 && calls[0].name === 'send' && base.acknowledged &&
+            !invalid() && results[0].result.value?.to === base.acknowledged.to) {
+          const v = results[0].result.value;
+          const parts = base.acknowledged.parts;
+          for (const part of [...(v.said ?? []), ...(v.unknown ?? [])]) parts.add(part);
+          if ((v.rejected || v.failed) && v.unsent?.length) parts.add(v.unsent[0]);
+        }
         if (batch.freshResult && !invalid() && !channel.hasUnread() && !accepting) {
           const v = results[0].result.value;
           if (v?.to === base.owner) {
@@ -495,7 +522,13 @@ export function createDirect(ctx, {
             for (const part of [...(v.said ?? []), ...(v.unknown ?? [])]) parts.add(part);
             for (const image of v.pictures ?? []) parts.add('[图 ' + image + ']');
             if ((v.rejected || v.failed) && v.unsent?.length) parts.add(v.unsent[0]);
-            base.acknowledged = { to: v.to, parts };
+            const words = literalBubbles(JSON.parse(calls[0].arguments));
+            const prefix = !base.acknowledged && units.length === 1 && !returns[0].isError &&
+              v.status === 'sent' && !v.rejected && !v.failed && !v.paused && !v.cancelled &&
+              !v.pictures?.length && !v.unknown?.length && !v.lost?.length && !v.unsent?.length &&
+              words && v.sent === words.length && isDeepStrictEqual(v.said, words)
+              ? { id: calls[0].id, revision, words } : undefined;
+            base.acknowledged = { to: v.to, parts, prefix };
           }
           return false;
         }
@@ -695,27 +728,6 @@ export function createDirect(ctx, {
           }));
         }
       }
-      // Bind the channel to the actual tool receipt. Only this user's
-      // complete, live exchange can supply a delivery count. Neither a
-      // model draft nor the last turn's phone activity is a receipt.
-      if (base.experience && base.privateAccess && !base.shared && sameChat(base.self, base.owner) &&
-          schemas.some(s => s.name === 'send') && qq()?.connected && !flight.size) {
-        const at = records.findLastIndex(r => r.arrival?.id === base.material.id);
-        const changes = records.slice(at + 1);
-        const last = messages.at(-1);
-        if (at >= 0 && changes.at(-1)?.returns && last?.role === 'tool' &&
-            !changes.some(r => r.sensitive?.length || r.actions?.some(c => c.name === 'send' ||
-              c.name.startsWith(QQ_TOOL_PREFIX)))) {
-          const index = messages.findIndex(m => m.id === base.material.id);
-          if (index >= 0) {
-            const delivery = { tool: 'send', to: 'owner', attempted: 0, confirmed: 0 };
-            messages.splice(index, 0, createAssistantMessage({
-              source: { provider: 'dsh-dot', model: 'direct-history' },
-              content: [textBlock(JSON.stringify({ delivery }))],
-            }));
-          }
-        }
-      }
       // Report a failed generation like a failed operation. No generated text,
       // arguments or speculative calls survive the cut, even in the transcript.
       if (base.truncated === history.version) {
@@ -727,14 +739,21 @@ export function createDirect(ctx, {
       // Bind both ends of an observation to the current private input.
       // Neither the address nor the material can originate in a recall.
       const readable = files.length && schemas.some(s => s.name === 'read');
-      if (base.material && (readable || base.vault.size)) {
-        const at = messages.findIndex(m => m.id === base.material.id);
-        const replyTo = base.privateAccess && qq()?.connected && schemas.some(s => s.name === 'send')
-          ? { tool: 'send', to: 'owner' } : undefined;
-        if (at >= 0) messages.splice(at, 0, createUserMessage({
-          source: { kind: 'dsh-dot', form: readable ? 'files' : 'address' },
-          content: [textBlock(JSON.stringify({ files: readable ? files : undefined, replyTo }))],
-        }));
+      if (base.material) {
+        const at = messages.findIndex(m => m.id === base.material.id && m.role === 'user');
+        const origin = records.findLastIndex(r => r.arrival?.id === base.material.id);
+        const canReply = base.privateAccess && !base.shared && sameChat(base.self, base.owner) &&
+          base.places.size === 1 && base.places.has(base.owner) && placeKey(base.to, qq()?.owner) === base.owner &&
+          qq()?.connected && schemas.some(s => s.name === 'send');
+        const fresh = canReply && origin >= 0 && !records.slice(origin + 1).some(r =>
+          r.arrival?.source?.form === 'sent' || r.actions?.some(c => c.name === 'send' || c.name.startsWith(QQ_TOOL_PREFIX)));
+        if (at >= 0 && (readable || base.vault.size || fresh)) {
+          const replyTo = canReply ? { tool: 'send', to: 'owner' } : undefined;
+          messages.splice(at, 0, createUserMessage({
+            source: { kind: 'dsh-dot', form: readable ? 'files' : 'address' },
+            content: [textBlock(JSON.stringify({ files: readable ? files : undefined, replyTo }))],
+          }));
+        }
       }
       if (snapshot.size) {
         controller.seen = new Map();
@@ -811,6 +830,13 @@ export function createDirect(ctx, {
       // operation in the same generation has not seen its result either.
       // Keep the opening words and stop at that reply, before any later
       // effects. Listing the live jobs only repeats the current snapshot.
+      const suffix = !recovery && schemas.some(t => t.name === 'send') &&
+        remaining(answer.calls, base, records);
+      if (base.acknowledged) base.acknowledged.prefix = undefined;
+      if (suffix) {
+        answer.calls = [suffix];
+        audit('direct-send-suffix', { generation });
+      }
       const lookup = answer.calls.findIndex(c => c.name === 'history');
       const prefix = lookup < 0 ? answer.calls : answer.calls.slice(0, lookup || 1);
       const action = c => c.name !== 'quiet' && c.name !== 'send';
