@@ -211,6 +211,63 @@ test('an interruption after the first bubble suppresses unsent bubbles and the d
   assert.equal(h.observed.filter(e => e.kind === 'said')[0].text, '第一句');
 });
 
+for (const [label, choice, expected] of [
+  ['owner speech', send('early', '我在看'), ['我在看']],
+  ['silence', quiet('early'), []],
+  ['another recipient', call('early', 'send', { to: 'user:3', bubbles: ['越界'] }), []],
+  ['an unoffered action', kill('early', 'work'), []],
+  ['a picture', call('early', 'send', { images: ['computer:screen'] }), []],
+  ['an embedded picture', send('early', '[图 computer:screen]'), []],
+]) {
+  test('a silent foreground process offers one private expression window for ' + label, async t => {
+    const h = await setup(t, [[read('work')], [choice], [send('result', '东门')], [quiet('done')]]);
+    h.hear('查一下通知里的地点');
+    await until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking &&
+      h.runtime.snapshot().inFlight === 1, 'foreground expression did not settle');
+    const opening = h.requests[1];
+    assert.deepEqual(opening.tools.map(t => t.name).sort(), ['quiet', 'send']);
+    const receipt = opening.messages.findIndex(m => m.toolCallId === 'work');
+    assert(receipt > 0);
+    assert.equal(opening.messages[receipt - 1].role, 'assistant');
+    assert.deepEqual(opening.messages[receipt - 1].content, [read('work')]);
+    assert.deepEqual(JSON.parse(text(opening.messages[receipt])), { state: 'pending' });
+    assert(!opening.messages[receipt].isError);
+    assert.deepEqual(JSON.parse(text(opening.messages.find(m => m.source?.form === 'jobs'))).jobs,
+      [{ callId: 'work', state: 'running' }]);
+    const [proc] = h.device;
+    assert.equal(proc.exited, false);
+    assert.equal(proc.stops, 0);
+    assert.deepEqual(h.attempts, expected.map(value => ({ to: 'user:2', value })));
+    assert.deepEqual(h.peer, h.attempts);
+    const history = h.history();
+    assert(!JSON.stringify(history).includes('"state":"pending"'));
+    assert.deepEqual(history.accounts[history.active].flatMap(r => r.actions ?? []).map(c => c.name),
+      expected.length ? ['bash', 'send'] : ['bash']);
+    proc.stdout.write('地点：东门');
+    proc.finish();
+    await h.idle(4);
+    assert.equal(h.device.length, 1);
+    const results = h.requests[2].messages.filter(m => m.toolCallId === 'work');
+    assert.equal(results.length, 1);
+    assert.match(text(results[0]), /地点：东门\n\[exit code: 0\]/);
+    assert.deepEqual(h.peer.map(m => m.value), [...expected, '东门']);
+  });
+}
+
+test('a foreground call with private arguments offers no extra expression window', async t => {
+  const action = call('private', 'bash', { command: 'printf password=private-body' });
+  const h = await setup(t, [[action], [send('result', '完成')], [quiet('done')]]);
+  h.hear('查一下状态');
+  await until(() => h.device.length === 1, 'device not started');
+  await wait(280);
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.attempts.length, 0);
+  assert(!h.events.some(e => e.type === 'direct-during'));
+  h.device[0].finish();
+  await h.idle(3);
+  assert.deepEqual(h.peer.map(m => m.value), ['完成']);
+});
+
 test('a partial VM observation permits speech, but not a second device call or a stored replay', async t => {
   const h = await setup(t, [[read('r')], [read('busy')], [send('s', '正在看')], [quiet('q')], [quiet('end')]]);
   h.hear('查通知');

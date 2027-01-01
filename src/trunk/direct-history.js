@@ -3,6 +3,7 @@
 import { createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm';
 import { head, tail as lastChars } from '../cut.js';
 import { rejectReason } from '../memory-main/store.js';
+import { defaults as gateDefaults, risk } from '../computer/gate.js';
 import { isComputerTool, isPhoneTool } from '../tool-prefixes.js';
 import { beforeRecall, bubbleLines, MESSAGE_SOURCE, sentText } from './text.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -829,15 +830,33 @@ function privateInterval(records, groups, peer) {
   return { from, until, terminal: interrupted };
 }
 
+// Only the operation that opened this private expression window may expose its
+// arguments. A persisted open row or a mere permission request is insufficient.
+function foregroundCall(records, peer, stages, foreground) {
+  if (!foreground || !peer?.privateAccess || peer.shared || peer.opened?.size || peer.interrupted) return;
+  const row = records.at(-1), input = records.findLast(isUser)?.arrival;
+  const call = row?.actions?.[0];
+  if (!input || input.id !== peer.material?.id || !sameOwner(input.source, peer.self, peer.owner) ||
+      row?.actions?.length !== 1 || call.name !== 'bash' || row.sensitive?.includes(call.id) ||
+      stages.get(call.id)?.phase !== 'executing' || !isDeepStrictEqual(call, foreground)) return;
+  let args;
+  try { args = JSON.parse(call.arguments); } catch { return; }
+  if (typeof args?.command !== 'string' || args.run_in_background ||
+      Object.values(args).some(value => rejectReason(value) === 'secret') ||
+      risk({ name: call.name, args: JSON.stringify(args) }, gateDefaults)) return;
+  return call;
+}
+
 /** Native DSH messages only. Tool calls and their native results are adjacent, even if the user
  * spoke while a call was running. A pending call is an observation, never a replayable proposal. */
-export function projectHistory(records, selection, partial = new Map(), stages = new Map(), peer) {
+export function projectHistory(records, selection, partial = new Map(), stages = new Map(), peer, foreground) {
   records = openedHistory(records, peer);
   const { groups, bubbles } = index(records);
   const source = { provider: selection?.provider || historySource.provider, model: selection?.model || historySource.model };
   const assistant = content => createAssistantMessage({ source, content });
   const text = value => ({ type: 'text', text: JSON.stringify(value) });
   const interrupted = privateInterval(records, groups, peer);
+  const running = foregroundCall(records, peer, stages, foreground);
   const pendingCall = ({ id, name }) => {
     const phase = stages.get(id)?.phase;
     return phase ? [id, name, phase] : [id, name];
@@ -870,7 +889,9 @@ export function projectHistory(records, selection, partial = new Map(), stages =
         if (end !== undefined) readingUntil = Math.max(readingUntil, end);
         else if (row.actions.some(c => stages.get(c.id)?.phase === 'executing')) readingUntil = Infinity;
       }
-      if (end === undefined && row.actions.some(a => partial.has(a.id) || stages.get(a.id)?.result)) {
+      if (end === undefined && row.actions[0] === running && !partial.has(running.id)) {
+        out.push(assistant([running]), createToolResultMessage({ callId: running.id, content: [text({ state: 'pending' })] }));
+      } else if (end === undefined && row.actions.some(a => partial.has(a.id) || stages.get(a.id)?.result)) {
         // A completed read can be shown without inventing a tool result
         // for its unfinished sibling. A pending permission has no address.
         const reads = row.actions.every(a => a.name === 'read');

@@ -58,7 +58,7 @@ export function historyTool(lookup) {
 
 // Only processes launched by this scope are addressable. The host job registry
 // requires a live Agent and its inbox, so retain just the VM handles and output.
-function computerTools(ctx, { progress, identity, onJob, logger, observation }) {
+function computerTools(ctx, { progress, identity, onJob, onForeground, logger, observation }) {
   const jobs = new Map();
   // A short display is a view of this particular invocation. Never index
   // by shell text and never replay a command to retrieve its own output.
@@ -310,6 +310,7 @@ function computerTools(ctx, { progress, identity, onJob, logger, observation }) 
       });
       if (!background) {
         foreground.set(exec.callId, job);
+        onForeground?.(() => !job.output && !job.result && !job.stopping && !signal.aborted);
         return job.done.then(result => {
           if (outputLimit === undefined || job.output.length <= outputLimit || !result.text.startsWith(job.output)) return result;
           const excerpt = outputFrom === 'end' ? tail(job.output, outputLimit) : head(job.output, outputLimit);
@@ -473,7 +474,7 @@ function workspaceView() {
 export function createDirectTools(ctx, {
   herDir, id = 'session-' + randomUUID(), tools = [], audit = () => {},
   memoryCheck = () => '', channel, valve = createValve({ audit }), logger,
-  provider = () => undefined, identity = () => id, observation = () => id, onJob,
+  provider = () => undefined, identity = () => id, observation = () => id, onJob, onForeground,
 } = {}) {
   const request = () => ({ provider: provider() });
   let mounted = { id, header: { cwd: herDir }, requestContext: request, requestHeader: request };
@@ -516,7 +517,7 @@ export function createDirectTools(ctx, {
       catch (err) { logger?.warn?.('direct tools progress: ' + err.name); }
     };
   };
-  const computer = computerTools(ctx, { progress, identity, onJob, logger, observation });
+  const computer = computerTools(ctx, { progress, identity, onJob, onForeground, logger, observation });
   scope.ctx.effect(() => () => {
     lifetime.abort();
     return computer.stopJobs();

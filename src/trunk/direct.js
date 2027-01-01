@@ -10,7 +10,7 @@ import { head } from '../cut.js';
 import { writeJson } from '../fsstore.js';
 import { dshHome } from '../settings.js';
 import { isComputerTool, isPhoneTool } from '../tool-prefixes.js';
-import { placeKey } from './channel.js';
+import { literalBubbles, placeKey } from './channel.js';
 import { acknowledge, admissiblePrefix, afterObservation, deviceResult, recover, recoveryTools, refused, remaining } from './direct-delivery.js';
 import { addExperience, bindMaterial, observation, recallLimit } from './direct-view.js';
 import { namedFiles } from './files.js';
@@ -22,6 +22,9 @@ const inactive = '判断所依据的现场已经改变，动作没有发出';
 // Coalesce adjacent pipe writes and process exit, not the user's interruption.
 // A setImmediate alone usually runs ahead of the close event even for printf.
 const PIPE_SETTLE_MS = 32;
+// Filter short operations locally. A slow prior generation is no reason
+// to delay the next independent one for a second round trip.
+const FOREGROUND_SETTLE_MS = 200;
 const atLimit = (n, max) => max > 0 && n >= max;
 const textBlock = text => ({ type: 'text', text });
 
@@ -326,10 +329,23 @@ export function createDirect(ctx, {
       if (seen?.stage === batch.stages.get(callId) && seen?.text === latest) return;
       stats.progress++;
       audit('direct-progress', { callId, name });
-      changed();
+      // A reply in progress can see this preview after its own receipt.
+      const speaking = [...flight].find(b => b.during?.batch === batch && !b.scope.invalid());
+      if (speaking) speaking.freshResult = true;
+      else changed();
     }, batch.openDelay ?? PIPE_SETTLE_MS);
     batch.timers.push(timer);
     return true;
+  }
+  // An open handle is an opportunity to speak, never evidence of success.
+  // The first output or exit supersedes this opportunity, even mid-decode.
+  function onForeground(silent) {
+    const batch = local.getStore();
+    if (!batch || batch.calls.length !== 1 || !ownChat(batch.scope)) return;
+    const open = () => flight.has(batch) && !batch.scope.invalid() && silent();
+    batch.timers.push(setTimeout(() => {
+      if (open() && flight.size === 1 && !current && !dirty) flush({ batch, open });
+    }, FOREGROUND_SETTLE_MS));
   }
   function onJob({ id, name, text, isError }) {
     if (closed) return;
@@ -351,7 +367,7 @@ export function createDirect(ctx, {
 
   // Once accepted, every possible side effect has a durable call ID. The host
   // checks the same binding again inside tools/execute, after permission waits.
-  async function act(calls, base, exchanges, openDelay, observedInput, recovery, expressing) {
+  async function act(calls, base, exchanges, openDelay, observedInput, recovery, expressing, during) {
     const admitted = epoch;
     const invalid = () => closed || admitted !== epoch || base.identity !== identity();
     if (expressing && expressing.parts.size) {
@@ -359,14 +375,14 @@ export function createDirect(ctx, {
     }
     const batch = {
       controller: new AbortController(), calls, exchanges, openDelay, confirmed: new Set(), timers: [], stages: new Map(),
-      retry: !!recovery,
+      retry: !!recovery, during,
       scope: { ...base, speakers: new Set(base.speakers), places: new Set(base.places), invalid },
     };
     const positions = new Map(calls.map((c, i) => [c.id, i]));
     const sends = calls.filter(c => c.name === 'send');
     const currentInput = () => !invalid() && !channel.hasUnread() && !accepting;
     let withheld;
-    const currentHost = () => !invalid() && host.current() && !channel.hasUnread() && !accepting;
+    const currentHost = () => currentInput() && host.current() && (!during || during.open());
     const before = ({ callId }) => {
       if (!currentHost()) return inactive;
       const at = positions.get(callId);
@@ -580,7 +596,7 @@ export function createDirect(ctx, {
       if (read) read.seen = seen;
     }
   }
-  async function think(controller, base) {
+  async function think(controller, base, during) {
     const { signal } = controller;
     try {
       const files = await namedFiles(ctx.get('fs'), herDir, base.material, memory, signal);
@@ -628,7 +644,12 @@ export function createDirect(ctx, {
             (isComputerTool(c.name) || isPhoneTool(c.name))));
       const messages = [createSystemMessage(systemNow(!!base.shared))];
       if (jobs.length && !base.shared) messages.push(observation('jobs', { jobs }));
-      messages.push(...projectHistory(records, selection(), snapshot, stages, base));
+      const canReply = base.material && ownChat(base) && placeKey(base.to, qq()?.owner) === base.owner &&
+        qq()?.connected && schemas.some(s => s.name === 'send');
+      const foreground = during && canReply && during.open() && during.batch.scope.material === base.material &&
+        !kit.sensitive('bash') && jobs.some(j => j.callId === during.batch.calls[0].id && j.state === 'running')
+        ? during.batch.calls[0] : undefined;
+      messages.push(...projectHistory(records, selection(), snapshot, stages, base, foreground));
       const view = base.experience;
       if (view && sameChat(base.self, base.owner) && !base.shared) {
         addExperience(messages, base, records, { maxChars: recallLimit(cfg), box, audit, version: history.version });
@@ -638,8 +659,6 @@ export function createDirect(ctx, {
         messages.push(observation('generation', { generation: { finish: 'max-tokens', dispatched: 0 } }));
       }
       const readable = files.length && schemas.some(s => s.name === 'read');
-      const canReply = base.material && ownChat(base) && placeKey(base.to, qq()?.owner) === base.owner &&
-        qq()?.connected && schemas.some(s => s.name === 'send');
       const exchange = base.material && bindMaterial(messages, base, records, readable ? files : undefined, canReply);
       if (snapshot.size) {
         controller.seen = new Map();
@@ -687,23 +706,27 @@ export function createDirect(ctx, {
         route = answer.selection;
         return answer;
       }
-      let answer = await ask(schemas);
-      if (!answer) return;
-      const receipt = exchange && answer.finish === 'stop' && !answer.calls.length &&
+      if (during && (!foreground || !during.open() ||
+          !messages.some(m => m.role === 'tool' && m.toolCallId === foreground.id))) return;
+      let answer = during ? undefined : await ask(schemas);
+      if (!during && !answer) return;
+      const receipt = !during && exchange && answer.finish === 'stop' && !answer.calls.length &&
         answer.blocks.some(b => b.type === 'text' && b.text.trim()) && !(base.phone && phoneChoice(textOf(answer.blocks))) &&
         !dirty && !flight.size && !jobs.length && !snapshot.size && !base.truncated && !view.expressed &&
         qq()?.connected && !spend.over() && !atLimit(base.spent, cfg.handTaskTokens) &&
         afterObservation(base, exchange, messages, history.version, qq()?.owner);
-      const channelTools = receipt && schemas.filter(t => t.name === 'send' || t.name === 'quiet');
+      const channelTools = (during || receipt) && schemas.filter(t => t.name === 'send' || t.name === 'quiet');
       const expressing = channelTools?.length === 2 && receipt;
-      if (expressing) {
+      if (during && channelTools.length !== 2) return;
+      if (during || expressing) {
         // Discard the private draft. Offer the same facts once, with no
         // capability to repeat work. Silence remains a valid outcome.
-        view.expressed = true;
-        audit('direct-expression', { generation: controller.generation, version });
+        if (!during) view.expressed = true;
+        audit(during ? 'direct-during' : 'direct-expression', { generation: controller.generation, version });
         answer = await ask(channelTools);
         if (!answer || answer.finish === 'max-tokens' || answer.calls.length > 1) return;
         const [choice] = answer.calls;
+        if (during && (!during.open() || choice?.name !== 'send' || !literalBubbles(JSON.parse(choice.arguments)))) return;
         if (choice && !channelTools.some(t => t.name === choice.name)) return;
         if (choice?.name === 'send') {
           const { to } = JSON.parse(choice.arguments);
@@ -754,7 +777,7 @@ export function createDirect(ctx, {
             };
           }
           const run = track(act(calls, base, lookup === 0 ? exchanges : undefined, openDelay,
-            observedInput || interruptedDevice, recovery, expressing));
+            observedInput || interruptedDevice || during?.batch, recovery, expressing, during));
           run.catch(err => fault('admission', err));
         } else audit('direct-busy', { count: calls.length });
         return;
@@ -778,7 +801,7 @@ export function createDirect(ctx, {
       flush();
     }
   }
-  function flush() {
+  function flush(during) {
     if (queued || closed || !loaded) return;
     queued = true;
     queueMicrotask(() => {
@@ -794,7 +817,8 @@ export function createDirect(ctx, {
         ready.input.ready = false;
         dirty = true;
       }
-      if (dirty && !current && streams.size < 2) {
+      const opening = !dirty && during?.open() && during;
+      if ((dirty || opening) && !current && streams.size < 2) {
         // At most one current request and one cancelled stream winding down.
         // No generator runs just to wait for the next event.
         dirty = false;
@@ -805,7 +829,7 @@ export function createDirect(ctx, {
             current = new AbortController();
             streams.add(current);
             error = null;
-            void think(current, turn); // a cancelled reader cannot commit and need not hold up disposal
+            void think(current, turn, opening); // a cancelled reader cannot commit and need not hold up disposal
           }
         }
       }
@@ -849,7 +873,7 @@ export function createDirect(ctx, {
     if (closed) return;
     if (!ctx.get('tools') || !ctx.get('llm') || !selection()?.model) throw Error('Missing Dot host services');
     kit = io.createDirectTools(ctx, { home, herDir, id, tools, audit, memoryCheck, channel, valve, logger,
-      provider: () => selection()?.provider, identity, onJob,
+      provider: () => selection()?.provider, identity, onJob, onForeground,
       observation: () => turn?.owner && sameChat(turn.self, turn.owner) &&
         turn.places.size === 1 && turn.places.has(turn.owner) &&
         turn.privateAccess && (!turn.speakers.size || (turn.speakers.size === 1 && turn.speakers.has(turn.owner))) ? turn : undefined });
@@ -925,6 +949,6 @@ export function createDirect(ctx, {
     register: def => kit.register(def), get busy() { return busy(); },
     get hasHistory() { return !!history?.version; },
     get foreground() { return foreground(); },
-    dropped: flush, // arriving already revoked the earlier decision, never discard newer facts
+    dropped: () => flush(), // arriving already revoked the earlier decision, never discard newer facts
   };
 }

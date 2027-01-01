@@ -234,3 +234,48 @@ test('an interrupted desktop command cannot expose credential material in a pend
   assert.deepEqual(pending(view)[0], ['a', 'bash', 'executing']);
   assert.doesNotMatch(JSON.stringify(view), /private-body/);
 });
+
+test('only the current private foreground window can project an uncompleted shell call', () => {
+  const user = input();
+  const owner = { ...peer, privateAccess: true, material: { id: user.arrival.id } };
+  const action = call('fg', 'bash', { command: 'bash check.sh' });
+  const rows = [user, { actions: [action] }];
+  const live = new Map([[action.id, { phase: 'executing' }]]);
+  const view = (records, scope, stages, foreground) =>
+    projectHistory(records, undefined, new Map(), stages, scope, foreground);
+  const long = call('fg', 'bash', { command: 'echo ok # ' + 'safe '.repeat(130) });
+  const longer = view([user, { actions: [long] }], owner, live, { ...long });
+  assert.deepEqual(longer.at(-2).content, [long]);
+  assert.equal(longer.at(-1).toolCallId, long.id);
+  const projected = view(rows, owner, live, { ...action });
+  assert.deepEqual(projected.at(-2).content, [action]);
+  assert.equal(projected.at(-1).toolCallId, action.id);
+  assert.deepEqual(JSON.parse(projected.at(-1).content[0].text), { state: 'pending' });
+  for (const messages of [
+    view(rows, owner, live),
+    view(rows, owner, new Map(), action),
+    view(rows, owner, new Map([[action.id, { phase: 'admitted' }]]), action),
+    view(rows, owner, live, { ...action, id: 'other' }),
+    view(rows, owner, live, call('fg', 'bash', { command: 'bash other.sh' })),
+    view(rows, { ...owner, privateAccess: false }, live, action),
+    view(rows, { ...owner, shared: { place: 'group:3' } }, live, action),
+    view(rows, { ...owner, owner: 'user:3' }, live, action),
+    view(rows, { ...owner, self: '7' }, live, action),
+    view(rows, { ...owner, material: { id: 'changed' } }, live, action),
+    view([user, { actions: [action], sensitive: [action.id] }], owner, live, action),
+  ]) {
+    assert.equal(messages.some(m => m.toolCallId === action.id), false);
+    assert.doesNotMatch(JSON.stringify(messages), /check\.sh/);
+  }
+  for (const args of [
+    { command: 'printf password=private-body' },
+    { command: 'cat .ssh/private-body' },
+    { command: 'bash check.sh', workdir: 'private-body/api-key' },
+    { command: 'bash check.sh', run_in_background: true },
+  ]) {
+    const callWithArgs = call('fg', 'bash', args);
+    const messages = view([user, { actions: [callWithArgs] }], owner, live, callWithArgs);
+    assert.equal(messages.some(m => m.toolCallId === action.id), false);
+    assert.doesNotMatch(JSON.stringify(messages), /private-body|check\.sh/);
+  }
+});
