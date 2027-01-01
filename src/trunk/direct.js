@@ -376,7 +376,8 @@ export function createDirect(ctx, {
     const batch = {
       controller: new AbortController(), calls, exchanges, openDelay, confirmed: new Set(), timers: [], stages: new Map(),
       retry: !!recovery, during,
-      scope: { ...base, speakers: new Set(base.speakers), places: new Set(base.places), invalid },
+      scope: { ...base, speakers: new Set(base.speakers), places: new Set(base.places), invalid,
+        sendCurrent: during?.open },
     };
     const positions = new Map(calls.map((c, i) => [c.id, i]));
     const sends = calls.filter(c => c.name === 'send');
@@ -726,11 +727,21 @@ export function createDirect(ctx, {
         answer = await ask(channelTools);
         if (!answer || answer.finish === 'max-tokens' || answer.calls.length > 1) return;
         const [choice] = answer.calls;
-        if (during && (!during.open() || choice?.name !== 'send' || !literalBubbles(JSON.parse(choice.arguments)))) return;
+        if (during && (!during.open() || choice?.name !== 'send')) return;
         if (choice && !channelTools.some(t => t.name === choice.name)) return;
         if (choice?.name === 'send') {
-          const { to } = JSON.parse(choice.arguments);
+          const args = JSON.parse(choice.arguments);
+          const { to } = args;
           if (to !== undefined && (typeof to !== 'string' || placeKey(to, qq()?.owner) !== base.owner)) return;
+          if (during) {
+            const bubbles = literalBubbles(args);
+            if (!bubbles) return;
+            // One live observation, one wire write. Record the exact text
+            // sent, so an expired second bubble cannot follow a confirmed one.
+            if (bubbles.length > 1) {
+              answer.calls = [{ ...choice, arguments: JSON.stringify({ ...args, bubbles: [bubbles.join('\n')] }) }];
+            }
+          }
         }
       }
       const generation = controller.generation;

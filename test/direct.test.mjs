@@ -254,6 +254,60 @@ for (const [label, choice, expected] of [
   });
 }
 
+for (const phase of ['written', 'decoding', 'queued', 'unknown']) {
+  test('one foreground expression reaches QQ together or expires before dispatch: ' + phase, async t => {
+    const lines = ['甜点吧，我选甜点～', '脚本还在跑，结果出来就告诉你。'];
+    const body = lines.join('\n'), wire = lines.join('\u2028');
+    const early = send('early', ...lines);
+    let gate;
+    const choice = phase !== 'decoding' ? [early] : async function* () {
+      yield { type: 'block-end', index: 0, block: early };
+      await gate.promise;
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+    };
+    const h = await setup(t, [[read('run')], choice, [send('answer', '合计 31 人')], [quiet('done')]]);
+    gate = h.hold();
+    let queued = false;
+    if (phase === 'queued') {
+      const dispatch = h.qq.send;
+      h.qq.send = async (...args) => {
+        if (args[1] === wire) { queued = true; await gate.promise; }
+        return dispatch(...args);
+      };
+    }
+    if (phase === 'unknown') h.qq.onSend = (to, value) => {
+      if (value === wire) throw Object.assign(Error('receipt lost'), { sent: true });
+      h.peer.push({ to, value });
+      return { sent: 1 };
+    };
+    h.hear('查合计人数，顺便告诉我你喜欢甜点还是水果。');
+    await until(() => h.requests.length === 2 && (phase === 'decoding' ||
+      (phase === 'queued' ? queued : !h.runtime.snapshot().thinking && h.runtime.snapshot().inFlight === 1)),
+    'missing foreground expression');
+    const [proc] = h.device;
+    assert.equal(proc.exited, false);
+    const sent = phase === 'written', attempted = sent || phase === 'unknown';
+    assert.deepEqual(h.attempts.map(a => a.value), attempted ? [wire] : []);
+    assert.deepEqual(h.peer.map(a => a.value), sent ? [wire] : []);
+    proc.stdout.write('31 人');
+    proc.finish();
+    if (phase === 'queued') await until(() => saved(h, 'run'), 'missing process receipt');
+    gate.resolve();
+    await h.idle(4);
+    assert.deepEqual(h.attempts.map(a => a.value), [...(attempted ? [wire] : []), '合计 31 人']);
+    assert.deepEqual(h.peer.map(a => a.value), [...(sent ? [wire] : []), '合计 31 人']);
+    const state = h.history(), rows = state.accounts[state.active];
+    const action = rows.find(r => r.actions?.[0].id === 'early')?.actions[0];
+    assert.deepEqual(action && JSON.parse(action.arguments).bubbles, phase === 'decoding' ? undefined : [body]);
+    assert.deepEqual(rows.filter(r => r.arrival?.source?.callId === 'early').map(r => text(r.arrival)),
+      sent ? [body] : []);
+    if (phase !== 'decoding') assert.deepEqual(saved(h, 'early').units, sent ? ['early'] : []);
+    if (phase === 'unknown') assert.deepEqual(saved(h, 'early').delivery[0].bubbles, ['unknown']);
+    assert.match(visible(h.requests[2]), /31 人/);
+    assert.equal(h.device.length, 1);
+  });
+}
+
 test('a foreground call with private arguments offers no extra expression window', async t => {
   const action = call('private', 'bash', { command: 'printf password=private-body' });
   const h = await setup(t, [[action], [send('result', '完成')], [quiet('done')]]);
