@@ -1529,3 +1529,63 @@ for (const outcome of ['refused', 'unknown', 'partial', 'confirmed']) {
     assert.deepEqual(delivered(h), outcome === 'confirmed' ? ['甲', '乙'] : outcome === 'partial' ? ['甲'] : []);
   });
 }
+
+async function* cutOff() {
+  yield { type: 'block-end', index: 0, block: send('cut', 'never dispatch this draft') };
+  yield { type: 'finish', reason: { kind: 'max-tokens' } };
+}
+
+test('a truncated decision brings back the real receipt once, with no draft or repeated operation', async t => {
+  const h = await setup(t, [[read('r')], cutOff, [send('final', '读到了')], '']);
+  h.hear('读给我听');
+  await until(() => h.device.length === 1, 'no device');
+  h.device[0].stdout.write('现场结果');
+  h.device[0].finish();
+  await h.idle(4);
+  assert.equal(h.device.length, 1);
+  assert.deepEqual(h.peer, [{ to: 'user:2', value: '读到了' }]);
+  const again = h.requests[2];
+  assert.match(visible(again), /现场结果/);
+  assert.deepEqual(JSON.parse(text(again.messages.at(-1))), { generation: { finish: 'max-tokens', dispatched: 0 } });
+  assert.doesNotMatch(visible(again), /never dispatch/);
+  assert.doesNotMatch(JSON.stringify(h.history()), /never dispatch|max-tokens/);
+  assert.doesNotMatch(visible(h.requests[3]), /max-tokens/);
+});
+
+test('a second truncation stops and a later arrival starts cleanly', async t => {
+  const h = await setup(t, [cutOff, cutOff, '']);
+  h.hear('做一张图');
+  await until(() => h.requests.length >= 2 && !h.runtime.busy, 'did not stop');
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.runtime.snapshot().error, 'generation/MAX_TOKENS');
+  h.hear('我先想想');
+  await h.idle(3);
+  assert.doesNotMatch(visible(h.requests[2]), /max-tokens/);
+  assert.deepEqual(h.attempts, []);
+});
+
+test('no truncation retry after a send', async t => {
+  const h = await setup(t, [[send('once', '收好')], cutOff]);
+  h.hear('说一句');
+  await until(() => h.requests.length >= 2 && !h.runtime.busy, 'did not finish');
+  assert.equal(h.requests.length, 2);
+  assert.deepEqual(h.attempts, [{ to: 'user:2', value: '收好' }]);
+});
+
+test('withdrawal cancels an in-progress correction of a truncated response', async t => {
+  const h = await setup(t, [cutOff, async function*() {
+    await gate.promise;
+    yield { type: 'block-end', index: 0, block: read('obsolete') };
+    yield { type: 'finish', reason: { kind: 'tool-calls' } };
+  }, '']);
+  const gate = h.hold();
+  h.hear('找一找');
+  await until(() => h.requests.length === 2, 'no new observation');
+  h.hear('不用了');
+  await until(() => h.requests[1].signal.aborted, 'late decision stayed current');
+  gate.resolve();
+  await h.idle(3);
+  assert.deepEqual(h.device, []);
+  assert.deepEqual(h.attempts, []);
+  assert.doesNotMatch(visible(h.requests[2]), /max-tokens/);
+});

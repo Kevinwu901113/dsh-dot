@@ -174,6 +174,7 @@ export function createDirect(ctx, {
       save({ arrival, ...(recalled && { recalled }) });
       epoch++;
       turn ??= scene();
+      turn.truncated = undefined;
       turn.opened.clear();
       turn.vault.clear();
       turn.observations = new Map();
@@ -530,6 +531,14 @@ export function createDirect(ctx, {
         }));
       }
       messages.push(...projectHistory(records, selection(), snapshot, stages, base));
+      // Report a failed generation like a failed operation. No generated text,
+      // arguments or speculative calls survive the cut, even in the transcript.
+      if (base.truncated === history.version) {
+        messages.push(createUserMessage({
+          source: { kind: 'dsh-dot', form: 'generation' },
+          content: [textBlock(JSON.stringify({ generation: { finish: 'max-tokens', dispatched: 0 } }))],
+        }));
+      }
       // Bind both ends of an observation to the current private input.
       // Neither the address nor the material can originate in a recall.
       const readable = files.length && schemas.some(s => s.name === 'read');
@@ -580,6 +589,18 @@ export function createDirect(ctx, {
       route = answer.selection;
       current = undefined;
       if (answer.finish === 'max-tokens') {
+        // One new observation per private input. Never retry a transmission,
+        // extend a grant, or compete with a pending result. Pass through the
+        // ordinary budget, identity, cancellation and admission checks again.
+        const sinceInput = records.slice(records.findLastIndex(r => r.arrival?.role === 'user') + 1);
+        if (base.truncated === undefined && base.privateAccess && sameChat(base.self, base.owner) &&
+            base.places.size === 1 && base.places.has(base.owner) && !recovery && !flight.size &&
+            !sinceInput.some(r => r.arrival?.source?.form === 'sent' || r.actions?.some(c => c.name === 'send'))) {
+          base.truncated = history.version;
+          audit('direct-truncated', { generation: controller.generation, version: history.version });
+          dirty = true;
+          return;
+        }
         fault('generation', { code: 'MAX_TOKENS' });
         return;
       }

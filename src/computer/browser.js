@@ -139,26 +139,38 @@ export function createBrowserTools(options) {
 
 function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, audit = () => {}, secret = null }) {
   let shown = null;  // the page last given (its sig: is the next one the same?)
+  let shownTabs = [];
   const seen = new Map(); // ref → the control this session was actually shown
   const told = new Map(); // download id → the state she was last told
 
   // Recheck the live document even if the caller's reference just passed the gate.
-  async function read(check) {
+  async function read(check, afterAction = false) {
     let r;
     try { r = await backend.read(check); } catch (err) {
       if (err?.code === 'DOT_STALE') throw err;
+      if (err?.code === 'DOT_BROWSER_CONNECT') {
+        if (!afterAction) throw err;
+        return { connectionError: err };
+      }
       r = { error: String(err?.message ?? err) }; audit({ kind: 'browser-unread', error: r.error.slice(0, 200) });
     }
     return { ...r, tabs: r.tabs ?? [], downloads: r.downloads ?? [], view: r.tree ? outline(r.tree) : null };
   }
   /** After an action: the page once it has loaded what the action started (bounded by the backend). */
-  async function settled() { await Promise.resolve(backend.settle?.()).catch(() => {}); return read(); }
+  async function settled() {
+    try { await backend.settle?.(); } catch (err) {
+      if (err?.code === 'DOT_BROWSER_CONNECT') return { connectionError: err };
+    }
+    return read(undefined, true);
+  }
 
   const sigOf = (r) => (r?.view ? `${r.url}\n${r.view.sig}` : null);
   /** The lines about the page that come before its elements: address, tabs, a dialog, a file chooser, downloads. */
   function top(r) {
     const out = [r.url ? said('page', { url: r.url, title: r.title ? said('page.title', { title: cut(r.title, 80) }) : '' }) : said('page.none')];
+    shownTabs = r.tabs.map(tab => tab.pageId);
     if (r.tabs.length > 1) out.push(said('tabs', { n: r.tabs.length, i: (r.tab ?? 0) + 1 }));
+    if (r.unavailableTabs > 0) out.push(`另有 ${r.unavailableTabs} 个标签页未响应，未列入可见列表。编号只对应可见标签页。`);
     if (r.dialog) out.push(said('dialog', { type: known(`dialog.${r.dialog.type}`) ? said(`dialog.${r.dialog.type}`) : r.dialog.type, message: cut(r.dialog.message, 200) }));
     if (r.chooser) out.push(said('chooser'));
     // A download is said when it starts and when it ends, once each.
@@ -172,12 +184,12 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
   /** A page given: its sig, and its refs for when one of them is named after it has gone. */
   function remember(r) {
     if (!r.view) return;
-    shown = { sig: sigOf(r) };
+    shown = { sig: sigOf(r), pageId: r.pageId };
     if (seen.size > 5000) seen.clear();
   }
   function offer(r, el) {
     const n = el.states;
-    seen.set(el.ref, { url: r.url, tab: r.tab, role: n.role, href: n.url, words: wordsOf(n), label: elName(el) });
+    seen.set(el.ref, { pageId: r.pageId, url: r.url, tab: r.tab, role: n.role, href: n.url, words: wordsOf(n), label: elName(el) });
     return elLine(el);
   }
   /** The elements to act on, the first `max`, and one line for the rest. */
@@ -203,12 +215,13 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
   }
   /** A page given to her hand: what was done, the page, "nothing changed" when it is the one given last, the elements. */
   function give(r, first, { before = shown, body = 'els' } = {}) {
-    const same = before && sigOf(r) !== null && before.sig === sigOf(r);
+    if (r.connectionError) return `${first}\n浏览器连接失败，无法确认当前页面状态。`;
+    const same = before && before.pageId === r.pageId && sigOf(r) !== null && before.sig === sigOf(r);
     remember(r);
     const rest = !r.view ? [r.dialog ? said('dialog.held') : said('unread')] : body === 'page' ? pageLines(r, LOOK_MAX) : elements(r, ACT_MAX);
     return [...(first ? [first] : []), ...top(r), ...(same ? [said('same')] : []), ...rest].join('\n');
   }
-  const done = (r, first, before) => ({ text: give(r, first, { before }) });
+  const done = (r, first, before) => ({ ...(r.connectionError ? { error: true } : {}), text: give(r, first, { before }) });
   const fail = (r, why, vars) => ({ error: true, text: give(r, said(why, vars), { before: null }) });
   const failOn = (r, t) => {
     const out = fail(r, t.why, t.vars);
@@ -228,7 +241,8 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
     if (REF.test(t)) {
       const n = r.view.byRef.get(t), last = seen.get(t);
       if (!last) return { why: n ? 'unseen' : 'no.ref', vars: { ref: t } };
-      if (!n?.el || r.tab !== last.tab || r.url !== last.url || n.role !== last.role || n.url !== last.href || wordsOf(n) !== last.words) {
+      if (!n?.el || r.pageId !== last.pageId || r.tab !== last.tab || r.url !== last.url ||
+          n.role !== last.role || n.url !== last.href || wordsOf(n) !== last.words) {
         return { why: 'gone', vars: { ref: t, was: last.label } };
       }
       return { el: n.el };
@@ -334,6 +348,13 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
     },
   };
 
+  // A number belongs to the last list shown to this session. Preflight reads
+  // must not silently reassign it after a tab disappears or reconnects.
+  function tabAt(r, index) {
+    const tab = r.tabs[index];
+    return tab?.pageId === shownTabs[index] ? tab : undefined;
+  }
+
   const tools = {
     async browser_open(a, check) {
       const before = shown;
@@ -341,8 +362,10 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
         const r = await read(check);
         const i = Number(a.tab);
         if (!Number.isInteger(i) || i < 1 || i > r.tabs.length) return fail(r, 'tab.none', { n: String(a.tab), count: r.tabs.length });
+        const tab = tabAt(r, i - 1);
+        if (!tab) return { error: true, text: give(r, '没切换：标签页列表已变化，请按当前编号重新选择。', { before: null }) };
         check();
-        await backend.switchTab(i - 1, check);
+        await backend.switchTab(i - 1, check, tab.pageId);
         return done(await settled(), said('tab.switched', { n: i }), before);
       }
       const raw = String(a.url ?? '').trim();
@@ -414,7 +437,10 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
     if (why) return said('lands.off', { why });
     if (tool === 'browser_open') {
       const raw = String(a.url ?? '').trim();
-      if (has(a.tab)) { const r = await read(); const tab = r.tabs[Number(a.tab) - 1]; return said('lands.tab', { n: String(a.tab), where: tab ? whereOf(tab) : said('lands.tab.none') }); }
+      if (has(a.tab)) {
+        const tab = tabAt(await read(), Number(a.tab) - 1);
+        return said('lands.tab', { n: String(a.tab), where: tab ? whereOf(tab) : said('lands.tab.none') });
+      }
       if (raw === 'back' || raw === 'forward') return said(`lands.${raw}`);
       if (raw === 'reload') return said('lands.reload', { where: whereOf(await read()) });
       return said('lands.open', { url: normalUrl(raw) || raw });
@@ -453,8 +479,14 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
           ? withPicture(out, { backend, name: 'browser-page', said, optional: true }) : out;
       } catch (err) {
         if (err?.code === 'DOT_STALE') return { error: true, text: err.message };
+        if (err?.code === 'DOT_BROWSER_CONNECT') {
+          audit({ kind: 'browser-tool-error', tool, error: err.code, stage: err.stage });
+          if (exec?.dotCurrent?.() === false || exec?.signal?.aborted) return { error: true, text: '判断已失效，暂停旧操作' };
+          const detail = tool === 'browser_open' ? '尚未开始导航。' : '未能读取页面。';
+          return { error: true, text: `${err.message}，${detail}` };
+        }
         audit({ kind: 'browser-tool-error', tool, error: String(err?.message ?? err).slice(0, 300) });
-        return { error: true, text: give(await read(), explain(err), { before: null }) };
+        return { error: true, text: give(await read(undefined, true), explain(err), { before: null }) };
       }
     },
     lands,

@@ -177,6 +177,71 @@ test('browser: the same ref and label in a different tab do not identify the ori
   assert.deepEqual(f.calls, []);
 });
 
+test('browser: identical URL, number and controls on a replacement page require a fresh observation', async () => {
+  const f = fake();
+  const read = f.backend.read;
+  let pageId = Symbol('page');
+  f.backend.read = async () => ({ ...await read(), pageId });
+  await f.run('browser_look', {});
+  const action = { do: 'click', target: 'e8' };
+  pageId = Symbol('page');
+  assert.doesNotMatch(await f.tools.lands('browser_act', action), /点 \[e8\]/);
+  const stale = await f.run('browser_act', action);
+  assert.equal(stale.error, true);
+  assert.deepEqual(f.calls, []);
+  assert.equal((await f.run('browser_act', action)).error, undefined);
+  assert.deepEqual(f.calls[0], ['click', 'e8']);
+});
+
+test('browser: only responsive tabs are numbered, and a stale number never switches to a replacement', async () => {
+  const f = fake();
+  const read = f.backend.read;
+  const first = { url: SHOP.url, title: SHOP.title, pageId: Symbol('page') };
+  const second = { url: SHOP.url, title: SHOP.title, pageId: Symbol('page') };
+  f.state.tabs = [first, second];
+  f.backend.read = async () => ({ ...await read(), pageId: f.state.tabs[f.state.tab ?? 0].pageId, unavailableTabs: 9 });
+  const shown = await f.run('browser_look', { find: '评价' });
+  assert.match(shown.text, /共 2 个[\s\S]*9 个标签页未响应[\s\S]*编号只对应可见标签页/);
+  assert.equal((await f.run('browser_open', { tab: 3 })).error, true);
+  f.state.tabs = [second, first];
+  const input = { tab: 2 };
+  assert.match(await f.tools.lands('browser_open', input), /没有这个标签页/);
+  const stale = await f.run('browser_open', input);
+  assert.equal(stale.error, true);
+  assert.match(stale.text, /标签页列表已变化/);
+  assert.deepEqual(f.calls, []);
+  const switchTab = f.backend.switchTab;
+  f.backend.switchTab = async (index, check, expected) => {
+    assert.equal(expected, first.pageId);
+    return switchTab(index);
+  };
+  assert.equal((await f.run('browser_open', input)).error, undefined);
+  assert.deepEqual(f.calls[0], ['switchTab', 1]);
+});
+
+test('browser: the CDP adapter rechecks page identity at the instant of switching', async () => {
+  const calls = [];
+  const page = () => ({
+    on() {}, isClosed: () => false, url: () => SHOP.url, title: async () => SHOP.title,
+    ariaSnapshotJSON: async () => SHOP.tree, bringToFront: async () => calls.push('switch'),
+  });
+  const pages = [page(), page()];
+  const context = { pages: () => pages, on() {} };
+  const connection = { isConnected: () => true, contexts: () => [context], on() {},
+    newBrowserCDPSession: async () => ({ on() {}, send: async () => {} }) };
+  const backend = createCdpBrowser({ endpoint: async () => ({ url: 'fixture' }),
+    load: async () => ({ chromium: { connectOverCDP: async () => connection } }) });
+  await backend.switchTab(0);
+  const observed = await backend.read();
+  assert.equal(typeof observed.pageId, 'symbol');
+  assert.equal(observed.pageId, observed.tabs[0].pageId);
+  assert.notEqual(observed.pageId, observed.tabs[1].pageId);
+  pages.reverse();
+  await assert.rejects(backend.switchTab(1, () => {}, observed.tabs[1].pageId), /标签页已改变/);
+  assert.deepEqual(calls, ['switch']);
+  assert.equal((await backend.read()).pageId, observed.pageId);
+});
+
 test('browser: a search does not reassign an unseen ref, and choices it does show are usable', async () => {
   const page = (label) => ({ url: 'https://docs.example/', tree: [
     { role: 'button', ref: 'e1', name: label }, { role: 'button', ref: 'e2', name: '下一页' },
@@ -508,14 +573,95 @@ test('browser tools: descriptions in prompt files, parameters as registered; the
   assert.deepEqual(p.els.map(elLine), ['[e1] 可点的块「可点的块 里面」']);
 });
 
-test('cdpEndpoint: the browser\'s socket through the gateway, from the image\'s browser info or the DevTools version', async () => {
+test('cdpEndpoint: prefer the gateway DevTools version, falling back to browser info', async () => {
   const base = 'http://127.0.0.1:18080', headers = { 'x-k': '1' };
   const seen = [];
   const get = (answers) => async (url, opts) => { seen.push([url, opts.headers]); const a = answers[url.slice(base.length)]; return a ? { ok: true, json: async () => a } : { ok: false, status: 404 }; };
-  assert.deepEqual(await cdpEndpoint({ base, headers, fetch: get({ '/v1/browser/info': { data: { cdp_url: 'ws://localhost:8080/cdp/devtools/browser/abc' } } }) }), { url: 'ws://127.0.0.1:18080/cdp/devtools/browser/abc', headers });
-  assert.deepEqual(seen[0], [`${base}/v1/browser/info`, headers], 'the key goes with the question');
+  const info = { '/v1/browser/info': { data: { cdp_url: 'ws://localhost:8080/cdp/devtools/browser/abc' } } };
+  assert.deepEqual(await cdpEndpoint({ base, headers, fetch: get({ ...info, '/cdp/json/version': { webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/browser/xyz' } }) }), { url: 'ws://127.0.0.1:18080/cdp/devtools/browser/xyz', headers });
+  assert.deepEqual(seen, [[`${base}/cdp/json/version`, headers]]);
+  seen.length = 0;
+  assert.deepEqual(await cdpEndpoint({ base, headers, fetch: get(info) }), { url: 'ws://127.0.0.1:18080/cdp/devtools/browser/abc', headers });
+  assert.deepEqual(seen, [[`${base}/cdp/json/version`, headers], [`${base}/v1/browser/info`, headers]]);
   assert.deepEqual(await cdpEndpoint({ base, headers, fetch: get({ '/cdp/json/version': { webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/browser/xyz' } }) }), { url: 'ws://127.0.0.1:18080/cdp/devtools/browser/xyz', headers });
-  await assert.rejects(cdpEndpoint({ base, headers, fetch: get({}) }), /endpoint was not found/);
+  await assert.rejects(cdpEndpoint({ base, headers, fetch: get({}) }), { code: 'DOT_BROWSER_CONNECT', stage: 'endpoint' });
+});
+
+test('browser: failed discovery or CDP initialization ends the call without a second read, and the next call can recover', async () => {
+  for (const stage of ['endpoint', 'initialize']) {
+    const calls = [], audit = [];
+    const failure = new Error('Timeout 15000ms exceeded ws://fake/cdp?token=private');
+    const page = {
+      on() {}, isClosed: () => false, url: () => SHOP.url, title: async () => SHOP.title,
+      ariaSnapshotJSON: async () => SHOP.tree, goto: async () => calls.push('goto'),
+      waitForLoadState: async () => {},
+    };
+    const context = { pages: () => [page], on() {}, newPage: async () => { calls.push('newPage'); return page; } };
+    const connection = { isConnected: () => true, contexts: () => [context], on() {},
+      newBrowserCDPSession: async () => ({ on() {}, send: async () => {} }) };
+    let failing = true;
+    const backend = createCdpBrowser({
+      endpoint: async () => {
+        calls.push('endpoint');
+        if (failing && stage === 'endpoint') throw failure;
+        return { url: 'ws://fake/cdp' };
+      },
+      load: async () => ({ chromium: { connectOverCDP: async () => {
+        calls.push('connect');
+        if (failing) throw failure;
+        return connection;
+      } } }),
+    });
+    const tools = createBrowserTools({ backend, audit: event => audit.push(event) });
+    const input = { url: SHOP.url, new_tab: true, image: true };
+    const result = await tools.run('browser_open', input);
+    assert.equal(result.error, true);
+    assert.match(result.text, /尚未开始导航/);
+    assert.doesNotMatch(JSON.stringify([result, audit]), /private|ws:\/\/|没有页面|打开了/);
+    assert.deepEqual(calls, stage === 'endpoint' ? ['endpoint'] : ['endpoint', 'connect']);
+    assert.deepEqual(audit, [{ kind: 'browser-tool-error', tool: 'browser_open', error: 'DOT_BROWSER_CONNECT', stage }]);
+    calls.length = 0;
+    const look = await tools.run('browser_look', { image: true });
+    assert.equal(look.error, true);
+    assert.equal(look.image, undefined);
+    assert.deepEqual(calls, stage === 'endpoint' ? ['endpoint'] : ['endpoint', 'connect']);
+    calls.length = 0;
+    failing = false;
+    const recovered = await tools.run('browser_open', { url: SHOP.url, new_tab: true });
+    assert.equal(recovered.error, undefined);
+    assert.match(recovered.text, /猫抓板/);
+    assert.deepEqual(calls, ['endpoint', 'connect', 'newPage', 'goto']);
+  }
+});
+
+test('browser: cancellation during connection failure stops the call without opening a tab', async () => {
+  const controller = new AbortController();
+  let attempts = 0;
+  const backend = createCdpBrowser({ endpoint: async () => {
+    attempts++;
+    controller.abort();
+    throw new Error('private');
+  } });
+  const result = await createBrowserTools({ backend }).run('browser_open', { url: SHOP.url }, {}, { signal: controller.signal });
+  assert.equal(result.error, true);
+  assert.match(result.text, /判断已失效/);
+  assert.equal(attempts, 1);
+});
+
+test('browser: a failed navigation still reads the current page, and a lost connection after an action preserves the receipt', async () => {
+  const f = fake();
+  f.backend.open = async () => { throw new Error('Timeout 30000ms exceeded'); };
+  const timedOut = await f.run('browser_open', { url: CART.url });
+  assert.equal(timedOut.error, true);
+  assert.match(timedOut.text, /猫抓板/);
+  assert.doesNotMatch(timedOut.text, /尚未开始导航/);
+  const backend = createCdpBrowser({ endpoint: async () => { throw new Error('private'); } });
+  f.backend.settle = backend.settle;
+  const clicked = await f.run('browser_act', { do: 'click', target: '加入购物车' });
+  assert.equal(clicked.error, true);
+  assert.match(clicked.text, /加入购物车[\s\S]*无法确认当前页面状态/);
+  assert.doesNotMatch(clicked.text, /尚未开始导航|private/);
+  assert.deepEqual(f.calls, [['click', 'e8']]);
 });
 
 test('browser: text clipped from display is searchable, and still counts as present while waiting', async () => {

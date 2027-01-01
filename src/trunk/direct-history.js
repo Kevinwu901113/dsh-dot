@@ -210,8 +210,8 @@ function index(rows, recovered) {
 
 // Keep a contiguous suffix of complete groups. The disk may temporarily exceed RETAIN when the
 // current exchange itself is larger: it can be cut at the next input, never inside a live call.
-function tail(rows, limit, recovered, retain = false) {
-  const { cuts, current } = index(rows, recovered);
+function tail(rows, limit, recovered, retain = false, indexed = index(rows, recovered)) {
+  const { cuts, current } = indexed;
   let start = rows.length, size = 2;
   for (let i = cuts.length - 1; i >= 0; i--) {
     const cut = cuts[i];
@@ -484,6 +484,26 @@ function openedHistory(records, peer) {
   return bytes(expanded) <= view.limit ? expanded : records;
 }
 
+// A second utterance inside a tool call does not start a new independent
+// exchange. Walk back to the input before the first overlapping operation.
+// This is a view of the same conversation, never a grant or a pending task.
+function overlapStart(rows, cuts, current, account) {
+  if (!account || !rows[current]?.actions) return current;
+  const last = rows.findLast(isUser).arrival.source;
+  if (!last?.self || !(last.place === 'dsh' && last.replyTo === 'owner' ||
+      last.replyTo === last.place && binding(last.self, last.place) === account)) return current;
+  const aligned = new Set(cuts);
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (!isUser(rows[i])) continue;
+    const { source, content } = rows[i].arrival;
+    if (source?.kind !== 'dsh-dot' || source.form !== 'trunk-message' || source.idle ||
+        source.self !== last.self || source.place !== last.place || source.replyTo !== last.replyTo ||
+        content.some(b => b.type === 'text' && rejectReason(b.text) === 'secret')) return current;
+    if (aligned.has(i)) return i;
+  }
+  return current;
+}
+
 // A large device result should not push the live request out of context. Keep the native call
 // and result identities and label omissions explicitly. The full result stays on disk.
 function windowOf(rows, limit, recovered, account, interrupted) {
@@ -505,12 +525,28 @@ function windowOf(rows, limit, recovered, account, interrupted) {
     limit = MAX_INPUT;
     rows = rows.slice(index(rows, recovered).current);
   }
-  const recent = tail(rows, limit, recovered);
-  if (recent.some(isUser) || !rows.some(isUser)) return recent;
-  const { cuts, current: startOfInput } = index(rows, recovered);
+  const indexed = index(rows, recovered);
+  const recent = tail(rows, limit, recovered, false, indexed);
+  if (!latest || recent.length === rows.length) return recent;
+  const { cuts, current: startOfInput } = indexed;
+  const start = overlapStart(rows, cuts, startOfInput, account);
+  if (start < startOfInput && start < rows.length - recent.length) {
+    // Older calls may contain large arguments or images that cannot be
+    // excerpted. They must never make a previously readable input fail.
+    const expanded = excerptView(rows, start, limit, recovered, account, delivery, cuts);
+    if (expanded) return expanded;
+  }
+  if (recent.some(isUser)) return recent;
+  const view = excerptView(rows, startOfInput, limit, recovered, account, delivery, cuts, interrupted);
+  if (view) return view;
+  if (limit >= WINDOW) throw overflow();
+  return recent;
+}
+
+function excerptView(rows, startOfInput, limit, recovered, account, delivery, cuts, interrupted) {
   const current = rows.slice(startOfInput);
   const results = current.flatMap(r => r.returns ?? []);
-  if (!results.length && limit < WINDOW) return recent;
+  if (!results.length && limit < WINDOW) return;
   const excerpt = length => current.map(r => !r.returns ? r : {
     ...r,
     returns: r.returns.map(m => ({
@@ -521,10 +557,7 @@ function windowOf(rows, limit, recovered, account, interrupted) {
     })),
   });
   let low = 0, high = limit;
-  if (bytes(excerpt(low)) > limit) {
-    if (limit >= WINDOW) throw overflow();
-    return recent;
-  }
+  if (bytes(excerpt(low)) > limit) return;
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
     if (bytes(excerpt(mid)) <= limit) low = mid;

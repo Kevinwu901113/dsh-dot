@@ -11,52 +11,140 @@
 
 const ACTION_MS = 5_000, NAV_MS = 30_000, SETTLE_MS = 3_000;
 
+// Transport errors can include the debugger URL, request headers and call log.
+// Only a fixed stage and message may cross into the tool result or audit.
+function connectionError(stage) {
+  const message = stage === 'endpoint' ? '找不到浏览器连接入口' : '浏览器连接初始化失败';
+  return Object.assign(new Error(message), { code: 'DOT_BROWSER_CONNECT', stage });
+}
+
 /**
  * The browser's endpoint behind the gateway: `ws://127.0.0.1:<port>/cdp/devtools/browser/<id>` and the key headers.
- * Asked from the image's own browser info first (/v1/browser/info → cdp_url), else from /cdp/json/version; whatever
+ * Prefer the version endpoint already checked at startup, falling back to the image's browser info; whatever
  * host either names (the VM's own view of itself), the socket goes through the gateway's /cdp.
  */
 export async function cdpEndpoint({ base, headers, fetch: get = fetch }) {
   const tries = [
-    [`${base}/v1/browser/info`, (j) => j?.data?.cdp_url ?? j?.cdp_url],
     [`${base}/cdp/json/version`, (j) => j?.webSocketDebuggerUrl],
+    [`${base}/v1/browser/info`, (j) => j?.data?.cdp_url ?? j?.cdp_url],
   ];
-  const errors = [];
   for (const [url, pick] of tries) {
     try {
       const res = await get(url, { headers, signal: AbortSignal.timeout(5000) });
-      if (!res.ok) { errors.push(`${url}: ${res.status}`); continue; }
+      if (!res.ok) continue;
       const raw = pick(await res.json());
-      if (!raw) { errors.push(`${url}: no endpoint`); continue; }
+      if (!raw) continue;
       const path = new URL(raw).pathname;
       return { url: `${base.replace(/^http/, 'ws')}${path.startsWith('/cdp/') ? path : `/cdp${path}`}`, headers };
-    } catch (err) { errors.push(`${url}: ${err.message}`); }
+    } catch { /* Try the other discovery route on the same gateway. */ }
   }
-  throw new Error(`the browser's endpoint was not found (${errors.join('; ')})`);
+  throw connectionError('endpoint');
+}
+
+// Playwright waits for *all* old tabs before exposing the browser. For a new
+// URL we can let go of our own attachment to a stalled old renderer. This
+// never closes a tab or supplies a synthetic reply to a protocol command.
+export async function connectPages(socket, chromium, { timeout = 15_000, settle = SETTLE_MS } = {}) {
+  const initial = new Map(), probes = new Map(), releasing = new Set();
+  let batch, timer, sending = 0, unavailableTabs = 0, starting = true;
+  function release() {
+    if (!starting || socket.readyState !== 1) return;
+    for (const [sessionId, checks] of initial) {
+      if (checks.size !== 2) continue;
+      releasing.add(sessionId);
+      socket.send(JSON.stringify({ id: --sending, method: 'Target.detachFromTarget', params: { sessionId } }));
+    }
+  }
+  const transport = {
+    send(m) {
+      if (socket.readyState !== 1) return;
+      if (starting) {
+        if (!m.sessionId && m.method === 'Target.setAutoAttach') batch ??= m.id;
+        const checks = initial.get(m.sessionId);
+        if (checks && (m.method === 'Page.enable' || m.method === 'Page.getFrameTree')) {
+          checks.add(m.method);
+          probes.set(m.id, m.sessionId);
+        }
+      }
+      socket.send(JSON.stringify(m));
+    },
+    close() { socket.terminate(); },
+  };
+  socket.on('close', () => transport.onclose?.());
+  socket.on('error', () => socket.terminate());
+  socket.on('message', data => {
+    let m;
+    try { m = JSON.parse(data); } catch { socket.terminate(); return; }
+    if (m.id < 0 && m.id >= sending) return; // only our own detach acknowledgements
+    if (starting) {
+      const p = m.params;
+      if (!m.sessionId && m.method === 'Target.attachedToTarget' && batch !== undefined && !timer &&
+          p?.targetInfo?.type === 'page' && p.waitingForDebugger === false && p.sessionId) {
+        initial.set(p.sessionId, new Set());
+      }
+      if (m.id !== undefined && m.id === batch && !m.error && !timer) timer = setTimeout(release, settle);
+      // A reply (even an error) to either probe proves this renderer answered.
+      if (probes.has(m.id)) initial.delete(probes.get(m.id));
+      if (!m.sessionId && m.method === 'Target.detachedFromTarget') {
+        initial.delete(p.sessionId);
+        if (releasing.delete(p.sessionId)) unavailableTabs++;
+      }
+    }
+    transport.onmessage?.(m);
+  });
+  try {
+    const browser = await chromium.connectOverCDP(transport, { noDefaults: true, timeout });
+    if (releasing.size) throw connectionError('initialize');
+    return { browser, unavailableTabs };
+  } catch (err) {
+    socket.terminate();
+    throw err;
+  } finally {
+    starting = false;
+    clearTimeout(timer);
+    initial.clear();
+    probes.clear();
+  }
+}
+
+async function attach({ url, headers }, chromium) {
+  const { default: WebSocket } = await import('ws');
+  const socket = new WebSocket(url, { headers, handshakeTimeout: 5000, perMessageDeflate: false });
+  await new Promise((resolve, reject) => {
+    socket.once('open', resolve);
+    socket.once('error', reject);
+  });
+  return connectPages(socket, chromium);
 }
 
 /**
  * The backend browser.js drives. `endpoint()` → { url, headers }; `ready()` → '' | why the browser cannot be used now;
  * `downloads`: where the browser saves. `load`: how playwright-core is imported (tests).
  */
-export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/home/gem/Downloads', logger = console, load = () => import('playwright-core') }) {
-  let browser = null, context = null, connecting = null, active = null;
+export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/home/gem/Downloads', logger = console, load = async () => ({ chromium: (await import('playwright-core')).chromium, attach }) }) {
+  let browser = null, context = null, connecting = null, active = null, unavailableTabs = 0;
+  const pageIds = new WeakMap();
   const dialogs = new Map(), choosers = new Map(); // page → the dialog / file chooser it holds open
   const saved = new Map(); // download guid → { id, name, path, state }
 
   function watch(p) {
+    pageIds.set(p, Symbol());
     p.on('dialog', (d) => { dialogs.set(p, d); });
     p.on('filechooser', (fc) => { choosers.set(p, fc); });
     p.on('framenavigated', (f) => { if (f === p.mainFrame()) choosers.delete(p); });
     p.on('close', () => { dialogs.delete(p); choosers.delete(p); if (active === p) active = null; });
   }
 
-  async function connect() {
+  async function connect(opening = false) {
     if (browser?.isConnected()) return;
+    let stage = 'endpoint';
     connecting ??= (async () => {
-      const { chromium } = await load();
-      const { url, headers } = await endpoint();
-      const b = await chromium.connectOverCDP(url, { headers, timeout: 15_000 });
+      const address = await endpoint();
+      stage = 'initialize';
+      const { chromium, attach: openConnection } = await load();
+      const { browser: b, unavailableTabs: missing = 0 } = opening && openConnection
+        ? await openConnection(address, chromium)
+        : { browser: await chromium.connectOverCDP(address.url, { headers: address.headers, timeout: 15_000 }) };
       b.on('disconnected', () => { if (browser === b) { browser = null; context = null; active = null; } });
       const ctx = b.contexts()[0] ?? await b.newContext();
       for (const p of ctx.pages()) watch(p);
@@ -67,18 +155,20 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
         s.on('Browser.downloadWillBegin', (e) => { saved.set(e.guid, { id: e.guid, name: e.suggestedFilename, path: `${downloads}/${e.suggestedFilename}`, state: 'inProgress' }); });
         s.on('Browser.downloadProgress', (e) => { const d = saved.get(e.guid); if (d && e.state !== 'inProgress') d.state = e.state; });
         await s.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads, eventsEnabled: true });
-      } catch (err) { logger.warn?.(`browser downloads are not watched: ${err.message}`); }
-      browser = b; context = ctx;
-    })().finally(() => { connecting = null; });
+      } catch { logger.warn?.('browser downloads are not watched'); }
+      browser = b; context = ctx; unavailableTabs = missing;
+    })().catch(() => { throw connectionError(stage); }).finally(() => { connecting = null; });
     await connecting;
   }
 
   const pages = () => (context?.pages() ?? []).filter((p) => !p.isClosed());
-  async function page(check) {
-    await connect();
+  async function page(check, opening = false) {
+    await connect(opening);
     if (active && !active.isClosed()) return active;
     check?.();
-    active = pages().at(-1) ?? await context.newPage();
+    // A reduced tab list cannot identify the previously active page.
+    if (unavailableTabs && !opening) throw new Error('当前页面不可用，请打开新页面');
+    active = (!unavailableTabs && pages().at(-1)) || await context.newPage();
     return active;
   }
   const loc = async (ref, check) => (await page(check)).locator(`aria-ref=${ref}`);
@@ -129,8 +219,8 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
       const p = await page(check);
       const all = pages();
       const d = dialogs.get(p);
-      const tabs = await Promise.all(all.map(async (x) => ({ url: x.url(), title: await titleOf(x) })));
-      const base = { url: p.url(), title: tabs[all.indexOf(p)]?.title ?? '', tabs, tab: Math.max(0, all.indexOf(p)), dialog: d ? { type: d.type(), message: d.message() } : null, chooser: choosers.has(p), downloads: [...saved.values()].map((x) => ({ ...x })) };
+      const tabs = await Promise.all(all.map(async (x) => ({ pageId: pageIds.get(x), url: x.url(), title: await titleOf(x) })));
+      const base = { pageId: pageIds.get(p), unavailableTabs, url: p.url(), title: tabs[all.indexOf(p)]?.title ?? '', tabs, tab: Math.max(0, all.indexOf(p)), dialog: d ? { type: d.type(), message: d.message() } : null, chooser: choosers.has(p), downloads: [...saved.values()].map((x) => ({ ...x })) };
       if (d) return { ...base, tree: null };
       // A popup may become active after the read. Capture the page that supplied the text.
       return { ...base, tree: await p.ariaSnapshotJSON({ mode: 'ai', timeout: ACTION_MS }),
@@ -142,7 +232,7 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
       await new Promise((r) => setTimeout(r, 400));
     },
     async open(url, check) {
-      const p = await page(check);
+      const p = await page(check, true);
       check?.();
       await p.goto(url, { waitUntil: 'domcontentloaded', timeout: NAV_MS });
     },
@@ -162,16 +252,17 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
       await p.reload({ waitUntil: 'domcontentloaded', timeout: NAV_MS });
     },
     async newTab(url, check) {
-      await connect();
+      await connect(true);
       check?.();
       const p = await context.newPage();
       check?.();
       active = p;
       await p.goto(url, { waitUntil: 'domcontentloaded', timeout: NAV_MS });
     },
-    async switchTab(i, check) {
+    async switchTab(i, check, expectedPageId) {
       await connect();
       const p = pages()[i];
+      if (expectedPageId !== undefined && pageIds.get(p) !== expectedPageId) throw new Error('标签页已改变');
       if (!p) throw new Error(`no tab ${i + 1}`);
       check?.();
       active = p;

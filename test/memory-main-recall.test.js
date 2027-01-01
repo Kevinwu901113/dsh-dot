@@ -115,7 +115,8 @@ test('index: what she said after her turn was indexed (a second send) joins that
   assert.ok(r.hits.some((x) => /记得带伞/.test(x.text)));
 });
 
-test('a message about to reach her → top-k older turns in time order, minus the stretch of her conversation she is in', async () => {
+test('a message about to reach her → top-k older turns in time order, minus the stretch of her conversation she is in', async (t) => {
+  t.mock.method(Date, 'now', () => new Date(2026, 9, 12, 10, 0).getTime());
   const h = harness({ recallTopK: 2 });
   h.turn('s0', '我家猫叫团子，橘色的', '团子好可爱');
   h.turn('s0', '下个月去成都出差', '记得带伞');
@@ -478,6 +479,7 @@ test('rendering: recalled turns under their day, 明天 / 下周三 dated by cod
   ], now);
   assert.equal(out, ['— 07-05 周日 · 16 天前', '09:00 他：“明天见”她写的', '— 07-06 周一 · 15 天前', '20:15 他：明天（=07-07）去，他说后天（=07-08）也行', '21:15 他：下周三（=07-15）（我记得是）之前寄', '我：好'].join('\n'));
   assert.equal(dayHeading(now, now), '07-21 周二 · 今天');
+  assert.equal(dayHeading(new Date(2026, 11, 31), new Date(2027, 0, 1)), '2026-12-31 周四 · 昨天');
   assert.equal(annotate('如果明天下雨就算了', mon), '如果明天下雨就算了', 'hypothetical');
   assert.equal(annotate('周末交，周三开会', mon), '周末交，周三开会', 'ambiguous: left as said');
   assert.equal(annotate('说这周六还她就行', mon), '说这周六（=07-11）还她就行', 'someone said it today');
