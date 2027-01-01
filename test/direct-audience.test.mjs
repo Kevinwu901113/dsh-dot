@@ -153,27 +153,31 @@ const privateBits = ['PRIVATE-BLOCK', 'PRIVATE-RECALL', 'PRIVATE-INPUT', 'PRIVAT
 
 for (const [label, contact] of [['group', group], ['other private chat', other]]) {
   test('keep private material out of a ' + label + ' after private work', async t => {
-    const h = await setup(t, [[read('r')], 'idle', [send('reply', 'PUBLIC-SPEECH')], 'idle', 'idle', 'idle']);
+    const h = await setup(t, [[read('r')], 'idle', [call('pause', 'quiet')], [send('reply', 'PUBLIC-SPEECH')], 'idle', 'idle', 'idle']);
     h.hear('PRIVATE-INPUT');
     await until(() => h.device.length === 1, 'no device');
     h.device[0].stdout.write('PRIVATE-RESULT');
     h.device[0].finish();
-    await h.idle(2);
+    await h.idle(3);
     assert(privateBits.every(v => visible(h.requests[1]).includes(v)));
+    assert.deepEqual(h.requests[2].messages, h.requests[1].messages);
+    assert.deepEqual(h.requests[2].tools.map(t => t.name).sort(), ['quiet','send']);
+    assert.equal(h.events.filter(e => e.type === 'direct-expression').length, 1);
+    assert.deepEqual(h.attempts, []);
     h.hear('FIRST-PUBLIC', contact);
-    await h.idle(4);
-    h.hear('SECOND-PUBLIC', contact);
     await h.idle(5);
-    for (const request of h.requests.slice(2, 5)) {
+    h.hear('SECOND-PUBLIC', contact);
+    await h.idle(6);
+    for (const request of h.requests.slice(3, 6)) {
       assert(privateBits.every(v => !visible(request).includes(v)));
       assert(visible(request).includes('FIRST-PUBLIC'));
       assert(request.tools.some(tool => tool.name === 'bash'));
     }
-    assert(visible(h.requests[4]).includes('PUBLIC-SPEECH'));
+    assert(visible(h.requests[5]).includes('PUBLIC-SPEECH'));
     assert.deepEqual(h.peer, [{ to: label === 'group' ? 'group:7' : 'user:4', value: 'PUBLIC-SPEECH' }]);
     h.hear('继续');
-    await h.idle(6);
-    assert(privateBits.every(v => visible(h.requests[5]).includes(v)));
+    await h.idle(7);
+    assert(privateBits.every(v => visible(h.requests[6]).includes(v)));
   });
 }
 
@@ -584,3 +588,143 @@ test('a public message that interrupts a phone notice only obtains its own conte
   assert.doesNotMatch(visible(h.requests[1]), /我的手机|PRIVATE-/);
   assert.equal(h.requests[1].messages.at(-1).source.replyTo, 'group:7');
 });
+
+for (const [name, args] of [
+  ['successful memory update', {target:'self', action:'add', content:'我喜欢薄荷茶'}],
+  ['missing memory', {target:'self', action:'remove', oldText:'不存在的安排'}],
+  ['refused attribution', {target:'said', action:'add', person:'陌生人', quote:'没有说过的话'}],
+]) {
+  test('an internal result cannot reopen outward expression: ' + name, async t => {
+    const h = await setup(t, [
+      [read('work')], [call('memo', 'memory', args)], 'PRIVATE-DRAFT', [send('wrong', '内部状态')],
+    ], {nativeMemory:true});
+    h.hear('只在设备失败时提醒我。');
+    await until(() => h.device.length === 1, 'no device');
+    h.device[0].finish();
+    await h.idle(3);
+    assert.equal(h.requests[2].messages.at(-1).toolCallId, 'memo');
+    assert.equal(h.events.some(e => e.type === 'direct-expression'), false);
+    assert.deepEqual(h.attempts, []);
+    assert.doesNotMatch(JSON.stringify([h.history(), h.events, h.requests]), /PRIVATE-DRAFT/);
+  });
+}
+
+const memory = call('memo', 'memory', {target:'self', action:'remove', oldText:'不存在的安排'});
+const recall = call('lookup', 'recall', {query:'过去的安排'});
+const device = read('work');
+for (const [name, stages, shouldExpress] of [
+  ['internal only', [[memory]], false],
+  ['recall only', [[recall]], false],
+  ['device then recall', [[device], [recall]], false],
+  ['mixed memory then device', [[memory, device]], false],
+  ['mixed device then memory', [[device, memory]], false],
+  ['independent device after memory', [[memory], [device]], true],
+]) {
+  test('an internal result is not an external observation: ' + name, async t => {
+    const h = await setup(t, [...stages, 'PRIVATE-DRAFT', [call('done', 'quiet')]], {nativeMemory:true});
+    h.hear('仅在需要时告诉我。');
+    if (stages.flat().includes(device)) {
+      await until(() => h.device.length === 1, 'work missing');
+      h.device[0].finish();
+    }
+    await h.idle(stages.length + 1 + Number(shouldExpress));
+    assert.equal(h.events.filter(e => e.type === 'direct-expression').length, Number(shouldExpress));
+    assert.deepEqual(h.attempts, []);
+    assert.doesNotMatch(JSON.stringify([h.history(), h.events, h.requests]), /PRIVATE-DRAFT/);
+    for (const {id} of stages.at(-1)) assert(h.requests[stages.length].messages.some(m => m.toolCallId === id));
+  });
+}
+
+for (const [mode, bubbles] of [
+  ['terminal only', ['南门 817']],
+  ['confirmed prefix', ['我在查', '南门 817']],
+  ['answer after terminal', ['南门 817']],
+]) {
+  test('a confirmed message and a device return preserve their actual order: ' + mode, async t => {
+    const earlier = mode !== 'answer after terminal';
+    const answer = [send('answer', ...bubbles)];
+    const steps = earlier
+      ? [[read('query')], [send('progress', '我在查')], '', 'PRIVATE-DRAFT', answer]
+      : [[read('query')], answer, 'PRIVATE-DRAFT'];
+    const h = await setup(t, steps);
+    h.hear('查一下签到地点');
+    await until(() => h.device.length === 1, 'query missing');
+    const job = h.device[0];
+    const rows = () => Object.values(h.history().accounts).flat();
+    if (earlier) {
+      job.stdout.write('正在读取');
+      await until(() => rows().some(r => r.units?.includes('progress')), 'progress unconfirmed');
+      await until(() => h.requests.length === 3 && !h.runtime.snapshot().thinking, 'progress view missing');
+      assert.equal(job.exited, false);
+      assert.deepEqual(h.peer, [{to:'user:2', value:'我在查'}]);
+    }
+    job.stdout.write('南门 817');
+    job.finish();
+    await h.idle(steps.length);
+    const returned = rows().findIndex(r => r.returns?.some(m => m.toolCallId === 'query'));
+    const delivered = rows().findIndex(r => r.units?.includes(earlier ? 'progress' : 'answer'));
+    assert(returned >= 0 && delivered >= 0);
+    assert.equal(delivered < returned, earlier);
+    assert.equal(h.device.length, 1);
+    const expected = earlier ? ['我在查','南门 817'] : ['南门 817'];
+    assert.deepEqual(h.attempts, expected.map(value => ({to:'user:2',value})));
+    assert.deepEqual(h.peer, h.attempts);
+    assert.equal(h.events.filter(e => e.type === 'direct-expression').length, Number(earlier));
+    assert.doesNotMatch(JSON.stringify([h.events, h.requests, h.history()]), /PRIVATE-DRAFT/);
+    if (earlier) {
+      assert.deepEqual(h.requests[4].messages, h.requests[3].messages);
+      assert.deepEqual(h.requests[4].tools.map(t => t.name).sort(), ['quiet','send']);
+      assert.match(visible(h.requests[4]), /南门 817/);
+    }
+    const action = rows().find(r => r.actions?.[0].id === 'answer').actions[0];
+    assert.deepEqual(JSON.parse(action.arguments).bubbles, ['南门 817']);
+  });
+}
+// A progress message is decided before the result, but its receipt can
+// arrive after the device has finished. Only a proven delivery can reopen
+// the decision about that new result.
+for (const mode of ['confirmed', 'unknown', 'refused', 'withdrawn']) {
+  test('the device finishes while a progress message awaits its receipt: ' + mode, async t => {
+    const progress = '已经找到取件单，正在核对。';
+    const result = '南门 A17';
+    const h = await setup(t, [
+      [read('lookup')], [send('progress', progress)],
+      'PRIVATE-DRAFT', [send('answer', result)], [call('stop', 'quiet')],
+    ]);
+    const release = h.hold();
+    h.qq.onSend = async (to, value) => {
+      if (value === progress) {
+        await release.promise;
+        if (mode === 'unknown') throw Object.assign(Error('receipt lost'), { sent: true });
+        if (mode === 'refused') throw Object.assign(Error('refused'), { code: 'QQ_REMOTE_REJECTED', retcode: 100 });
+      }
+      h.peer.push({ to, value });
+      return { sent: 1 };
+    };
+    h.hear('查一下取件单，把门和柜号告诉我。');
+    await until(() => h.device.length === 1, 'device not started');
+    h.device[0].stdout.write('正在核对');
+    await until(() => h.attempts.length === 1, 'progress not pending');
+    h.device[0].stdout.write(result);
+    h.device[0].finish();
+    await until(() => h.events.some(e => e.type === 'direct-observed-during-send'), 'result not recorded');
+    assert.equal(h.requests.length, 2);
+    assert(!visible(h.requests[1]).includes(result));
+    if (mode === 'withdrawn') h.hear('我自己看到了，不用再发。');
+    release.resolve();
+    await until(() => !h.runtime.busy && h.requests.length >= 3, 'missing completion');
+    assert.equal(h.device.length, 1);
+    assert.equal(h.runtime.snapshot().error, null);
+    assert.equal(h.events.filter(e => e.type === 'direct-expression').length, mode === 'confirmed' ? 1 : 0);
+    assert.deepEqual(h.attempts.map(m => m.value), mode === 'confirmed' ? [progress, result] : [progress]);
+    assert.deepEqual(h.peer.map(m => m.value),
+      mode === 'confirmed' ? [progress, result] : mode === 'withdrawn' ? [progress] : []);
+    assert(!JSON.stringify([h.requests, h.history(), h.events, h.peer]).includes('PRIVATE-DRAFT'));
+    if (mode === 'confirmed') {
+      assert.equal(h.requests.length, 4);
+      assert(visible(h.requests[2]).includes(result));
+      assert.deepEqual(h.requests[3].messages, h.requests[2].messages);
+      assert.deepEqual(h.requests[3].tools.map(t => t.name).sort(), ['quiet', 'send']);
+    }
+  });
+}

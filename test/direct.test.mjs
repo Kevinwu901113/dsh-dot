@@ -1798,18 +1798,22 @@ test('a brief VM tail is coalesced using the actual opening delay without delayi
     await wait(220);
     yield { type: 'block-end', index: 0, block: read('brief') };
     yield { type: 'finish', reason: { kind: 'tool-calls' } };
-  }, 'idle']);
+  }, 'idle', '']);
   h.hear('看一眼结果。');
   await until(() => h.device.length === 1, 'missing VM');
   h.device[0].stdout.write('items 12');
   await wait(75);
   assert.equal(h.requests.length, 1);
   h.device[0].finish();
-  await h.idle(2);
+  await h.idle(3);
   assert.equal(h.runtime.snapshot().progress, 0);
   assert.match(visible(h.requests[1]), /items 12/);
   const times = h.events.filter(e => /^direct-model-(start|end)$/.test(e.type));
-  assert.deepEqual(times.map(e => e.data.generation), [1, 1, 2, 2]);
+  assert.deepEqual(times.map(e => e.data.generation), [1, 1, 2, 2, 3, 3]);
+  assert.deepEqual(h.requests[2].messages, h.requests[1].messages);
+  assert.deepEqual(h.requests[2].tools.map(t => t.name).sort(), ['quiet', 'send']);
+  assert.equal(h.events.filter(e => e.type === 'direct-expression').length, 1);
+  assert.deepEqual(h.attempts, []);
   assert.deepEqual(h.events.filter(e => e.type === 'direct-tool-start').map(e => e.data.callId), ['brief']);
 });
 
@@ -1975,14 +1979,16 @@ for (const output of ['text', 'reasoning', 'empty', 'quiet']) {
       if (output === 'reasoning') yield { type: 'reasoning-delta', index: 0, text: 'PRIVATE-DRAFT' };
       yield { type: 'finish', reason: { kind: 'stop' } };
     };
-    const h = await setup(t, [[read('report')], output === 'quiet' ? [quiet('end')] : finish]);
+    const h = await setup(t, [[read('report')], output === 'quiet' ? [quiet('end')] : finish, '内部想法']);
     h.hear('查看文件尺寸');
     await until(() => h.device.length === 1, 'missing process');
     h.device[0].finish();
-    await h.idle(2);
+    await h.idle(output === 'text' ? 3 : 2);
     assert.equal(h.device.length, 1);
     assert.deepEqual(h.attempts, []);
     assert.doesNotMatch(JSON.stringify([h.history(), h.events, h.peer, h.requests]), /PRIVATE-DRAFT/);
+    const expressions = h.events.filter(e => e.type === 'direct-expression');
+    assert.equal(expressions.length, output === 'text' ? 1 : 0);
     const ends = h.events.filter(e => e.type === 'direct-no-action');
     assert.equal(ends.length, output === 'quiet' ? 0 : 1);
     if (ends.length) {
@@ -2104,5 +2110,179 @@ for (const scenario of [
     assert.deepEqual(saved(h,'mixed').units, withdraw ? [] : ['mixed']);
     assert.deepEqual(rows.filter(r => r.arrival?.source?.callId === 'mixed').map(r => text(r.arrival)),
       withdraw ? ['东门'] : fresh);
+  });
+}
+
+for (const [label, output, expected] of [
+  ['send', [send('out', '东门见')], ['东门见']],
+  ['quiet', [quiet('stop')], []],
+  ['ordinary text', '没有显式动作', []],
+  ['replayed action', [read('second')], []],
+  ['other recipient', [call('foreign', 'send', {to:'user:7', bubbles:['越界']})], []],
+  ['ambiguous choices', [send('one', '第一条'), send('two', '第二条')], []],
+  ['truncation', cutOff, []],
+]) {
+  test('a stopped private draft can express itself once: ' + label, async t => {
+    const h = await setup(t, [[read('work')], 'PRIVATE-DRAFT', output]);
+    h.hear('查下地址');
+    await until(() => h.device.length === 1, 'work missing');
+    h.device[0].stdout.write('东门');
+    h.device[0].finish();
+    await h.idle(3);
+    const [first, draft, choice] = h.requests;
+    assert.equal(first.tools.some(t => t.name === 'bash'), true);
+    assert.deepEqual(choice.messages, draft.messages);
+    assert.deepEqual(choice.tools, draft.tools.filter(t => ['send','quiet'].includes(t.name)));
+    assert.equal(choice.messages.at(-1).toolCallId, 'work');
+    assert.equal(h.device.length, 1);
+    assert.deepEqual(h.attempts, expected.map(value => ({to:'user:2',value})));
+    assert.deepEqual(h.peer, h.attempts);
+    assert.equal(h.events.filter(e => e.type === 'direct-expression').length, 1);
+    assert.doesNotMatch(JSON.stringify([h.history(), h.events, h.requests, h.peer]), /PRIVATE-DRAFT/);
+  });
+}
+
+test('a private draft on first contact without a return stays private', async t => {
+  const h = await setup(t, ['PRIVATE-DRAFT']);
+  h.hear('今天好吗');
+  await h.idle(1);
+  assert.deepEqual(h.attempts, []);
+  assert.equal(h.events.some(e => e.type === 'direct-expression'), false);
+});
+
+test('a late result cannot start a channel choice for a new input', async t => {
+  const h = await setup(t, [[read('work')], '新的想法', '晚到的结果']);
+  h.hear('查下地址');
+  await until(() => h.device.length === 1, 'work missing');
+  h.hear('我自己看了');
+  await until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking, 'new input missing');
+  h.device[0].finish();
+  await h.idle(3);
+  assert.deepEqual(h.attempts, []);
+  assert.equal(h.events.some(e => e.type === 'direct-expression'), false);
+});
+
+test('an incoming withdrawal cancels the channel choice even after a send block', async t => {
+  let gate;
+  const h = await setup(t, [[read('work')], 'PRIVATE-DRAFT', async function* () {
+    yield {type:'block-end', index:0, block:send('old', '这条已经撤回')};
+    await gate.promise;
+    yield {type:'finish', reason:{kind:'tool-calls'}};
+  }, [quiet('stop')]]);
+  gate = h.hold();
+  h.hear('查下地址');
+  await until(() => h.device.length === 1, 'work missing');
+  h.device[0].finish();
+  await until(() => h.requests.length === 3, 'choice missing');
+  h.hear('我自己查，别发了');
+  await until(() => h.requests[2].signal.aborted, 'choice is still live');
+  gate.resolve();
+  await h.idle(4);
+  assert.deepEqual(h.attempts, []);
+  assert.doesNotMatch(JSON.stringify(h.history()), /PRIVATE-DRAFT|这条已经撤回/);
+});
+
+test('the ordinary first judgment can continue exploring after a settled tool', async t => {
+  const h = await setup(t, [[read('first')], [read('second')], [quiet('stop')]]);
+  h.hear('看两份资料');
+  for (let i = 0; i < 2; i++) {
+    await until(() => h.device.length > i, 'work missing');
+    h.device[i].finish();
+  }
+  await h.idle(3);
+  assert.equal(h.events.some(e => e.type === 'direct-expression'), false);
+  assert.deepEqual(h.attempts, []);
+});
+
+test('a newly bound owner cannot receive any part of a prior channel choice', async t => {
+  let gate;
+  const h = await setup(t, [[read('work')], 'PRIVATE-DRAFT', async function* () {
+    await gate.promise;
+    yield {type:'block-end', index:0, block:send('old', '仅旧账号可见')};
+    yield {type:'finish', reason:{kind:'tool-calls'}};
+  }, [quiet('end')]]);
+  gate = h.hold();
+  h.hear('查下地址');
+  await until(() => h.device.length === 1, 'work missing');
+  h.device[0].finish();
+  await until(() => h.requests.length === 3, 'choice missing');
+  h.qq.owner = '3';
+  h.hear('新账号');
+  await until(() => h.requests[2].signal.aborted, 'choice is still live');
+  gate.resolve();
+  await h.idle(4);
+  assert.deepEqual(h.attempts, []);
+  assert.doesNotMatch(visible(h.requests[3]), /仅旧账号可见|查下地址|PRIVATE-DRAFT/);
+});
+
+for (const [name, first, next, expected] of [
+  ['earlier answer', [[send('prior', '北门')], [read('result')]], [[send('new', '南门')]], ['北门','南门']],
+  ['progress in the same batch', [[send('prior', '先看看'), read('result')]], [[send('new', '南门')]], ['先看看','南门']],
+  ['unchanged', [[send('prior', '北门')], [read('result')]], [[quiet('unchanged')]], ['北门']],
+  ['confirmed prefix', [[send('prior', '北门')], [read('result')]], [[send('new', '北门', '南门')]], ['北门','南门']],
+  ['repeated answer', [[send('prior', '北门')], [read('result')]],
+    [[send('repeat', '北门')], [send('again', '北门')], [quiet('stop')]], ['北门']],
+  ['non-prefix', [[send('prior', '北门')], [read('result')]], [[send('new', '南门', '北门')], [quiet('stop')]], ['北门']],
+]) {
+  test('only settled new evidence can reopen expression: ' + name, async t => {
+    const h = await setup(t, [...first, 'PRIVATE-DRAFT', ...next]);
+    h.hear('先告诉我上次的地址，再核对有没有变化。');
+    await until(() => h.device.length === 1, 'work missing');
+    h.device[0].stdout.write(name === 'unchanged' ? '北门' : '南门');
+    h.device[0].finish();
+    // A rejected duplicate cannot reopen the device or repeat the decision.
+    // Leave additional proposals in the fixture to catch an accidental retry.
+    await h.idle(first.length + 2);
+    assert.equal(h.requests.length, first.length + 2);
+    assert.deepEqual(h.requests.at(-1).tools.map(t => t.name).sort(), ['quiet', 'send']);
+    assert(h.runtime.snapshot().tools.includes('bash'));
+    assert.equal(h.device.length, 1);
+    assert.deepEqual(h.attempts, expected.map(value => ({to:'user:2',value})));
+    assert.deepEqual(h.peer, h.attempts);
+    assert.equal(h.events.filter(e => e.type === 'direct-expression').length, 1);
+    assert.deepEqual(h.requests[first.length + 1].messages, h.requests[first.length].messages);
+    assert.doesNotMatch(JSON.stringify([h.history(), h.events, h.requests, h.peer]), /PRIVATE-DRAFT/);
+    if (name === 'confirmed prefix') {
+      const row = Object.values(h.history().accounts).flat().find(r => r.actions?.[0].id === 'new');
+      assert.deepEqual(JSON.parse(row.actions[0].arguments).bubbles, ['南门']);
+      assert.equal(h.events.filter(e => e.type === 'direct-send-suffix').length, 1);
+    }
+  });
+}
+
+for (const [mode, outputs, expected] of [
+  ['expression text', ['PRIVATE-DRAFT', '手机：使用完毕'], []],
+  ['expression handoff', ['PRIVATE-DRAFT', '手机：用户接手'], []],
+  ['explicit handoff', ['手机：用户接手'], [true]],
+  ['explicit home', ['手机：使用完毕'], [false]],
+]) {
+  test('only the ordinary phone decision may close the device: ' + mode, async t => {
+    const { registerLands } = await import('../src/lands.js');
+    const h = await setup(t, [[call('screen', 'phone_look')], ...outputs]);
+    const handoffs = [];
+    let looks = 0;
+    h.root.provide('dshPhone', { handDone: async opts => { handoffs.push(opts.keep); } });
+    t.after(registerLands('phone_look', async () => null));
+    h.root.tools.register({
+      name: 'phone_look', description: '查看手机',
+      parameters: {type:'object', properties:{}, additionalProperties:false},
+      output: {schema:{type:'object', additionalProperties:true},
+        render: (_args, result) => [{type:'text', text:result.text}]},
+      async execute() { looks++; return {text:'南门 817'}; },
+    });
+    h.hear('看一下手机上的签到地点');
+    await h.idle(1 + outputs.length);
+    assert.equal(looks, 1);
+    assert.equal(h.requests[1].messages.at(-1).toolCallId, 'screen');
+    assert.match(visible(h.requests[1]), /南门 817/);
+    assert.deepEqual(handoffs, expected);
+    assert.deepEqual(h.attempts, []);
+    assert.equal(h.events.filter(e => e.type === 'direct-expression').length, outputs.length - 1);
+    assert.equal(h.events.filter(e => e.type === 'direct-phone').length, expected.length);
+    if (outputs.length === 2) {
+      assert.deepEqual(h.requests[2].messages, h.requests[1].messages);
+      assert.deepEqual(h.requests[2].tools.map(t => t.name).sort(), ['quiet','send']);
+      assert.doesNotMatch(JSON.stringify([h.history(), h.events, h.requests]), /PRIVATE-DRAFT/);
+    }
   });
 }

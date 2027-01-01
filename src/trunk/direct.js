@@ -12,6 +12,7 @@ import { writeJson } from '../fsstore.js';
 import { dshHome } from '../settings.js';
 import { isComputerTool, isPhoneTool, QQ_TOOL_PREFIX } from '../tool-prefixes.js';
 import { literalBubbles, placeKey } from './channel.js';
+import { WEB_TOOLS } from '../web/web.js';
 import { namedFiles } from './files.js';
 import { phoneChoice, tokensOf } from './hands.js';
 import { textOf } from './probe.js';
@@ -355,15 +356,15 @@ export function createDirect(ctx, {
 
   // Narrow only an actual, immediately repeated delivery. The ordinary
   // executor must see the exact arguments it will validate, write and record.
-  function remaining(calls, base, records) {
-    const receipt = base.acknowledged;
+  function remaining(calls, base, records, expression) {
+    const receipt = expression || base.acknowledged;
     const prefix = receipt?.prefix;
     if (!prefix || prefix.revision !== history.version || flight.size ||
         calls.length !== 1 || calls[0].name !== 'send' || base !== turn ||
         !base.material || !base.privateAccess || base.shared ||
         base.vault.size || base.reader?.size || !sameChat(base.self, base.owner) ||
         base.places.size !== 1 || !base.places.has(base.owner) || receipt.to !== base.owner ||
-        records.at(-1)?.units?.length !== 1 || records.at(-1).units[0] !== prefix.id) return;
+        (!expression && (records.at(-1)?.units?.length !== 1 || records.at(-1).units[0] !== prefix.id))) return;
     const args = JSON.parse(calls[0].arguments);
     const text = literalBubbles(args);
     if (!text || placeKey(args.to ?? base.to, qq()?.owner) !== receipt.to ||
@@ -375,9 +376,12 @@ export function createDirect(ctx, {
 
   // Once accepted, every possible side effect has a durable call ID. The host
   // checks the same binding again inside tools/execute, after permission waits.
-  async function act(calls, base, exchanges, openDelay, observedInput, recovery) {
+  async function act(calls, base, exchanges, openDelay, observedInput, recovery, expressing) {
     const admitted = epoch;
     const invalid = () => closed || admitted !== epoch || base.identity !== identity();
+    if (expressing && expressing.parts.size) {
+      base.acknowledged = { to: expressing.to, parts: expressing.parts };
+    }
     const batch = {
       controller: new AbortController(), calls, exchanges, openDelay, confirmed: new Set(), timers: [], stages: new Map(),
       retry: !!recovery,
@@ -553,7 +557,7 @@ export function createDirect(ctx, {
           base.delivery = { revision, args, pending };
           return false;
         }
-        return done || (delivered && !invalid() && flight.has(observedInput));
+        return done || !!expressing || (delivered && !invalid() && flight.has(observedInput));
       }, batch.controller.signal, { retain: true });
       // An actual result, even a send, can reveal a next step. A quiet
       // conclusion never swallows another operation's result or a new input.
@@ -564,8 +568,7 @@ export function createDirect(ctx, {
         // already recorded result, never an executable proposal, survives.
         const own = base === turn && base.privateAccess && !base.shared &&
           sameChat(base.self, base.owner) && base.places.size === 1 && base.places.has(base.owner);
-        const observation = calls.every(c => c.name === 'read' || c.name === 'bash' ||
-          isPhoneTool(c.name) || isComputerTool(c.name));
+        const observation = calls.every(deviceResult);
         const sender = own && observation && !current && !dirty && !channel.hasUnread() && !accepting &&
           [...flight].find(b => {
             const call = b.calls[0];
@@ -601,6 +604,9 @@ export function createDirect(ctx, {
 
   // A live device operation does not block speaking. Two proposed operations
   // on a busy device must not race, nor execute later as a stored plan.
+  const deviceResult = ({ name }) =>
+    name === 'read' || name === 'bash' || isPhoneTool(name) || isComputerTool(name);
+
   function resource({ name }) {
     if (name === 'quiet' || name === 'job_list' || name === 'job_kill') return;
     if (name === 'send') return 'channel';
@@ -638,6 +644,51 @@ export function createDirect(ctx, {
       if (read) read.seen = seen;
     }
   }
+  // Only a completed outside observation can leave its communication open.
+  // Derive this from the same visible exchange, never from a remembered plan,
+  // another speaker, private text or the success of internal bookkeeping.
+  function afterObservation(base, since, messages) {
+    if (base.vault.size || !since.at(-1)?.returns || since.some(r => r.sensitive?.length)) return;
+    // A send can only reflect observations available when it was chosen.
+    // An acknowledgement can arrive on either side of a new result.
+    const spoke = since.findLastIndex(r => r.actions?.some(c => c.name === 'send'));
+    const at = since.findLastIndex(r => r.returns?.some(m => !r.units?.includes(m.toolCallId)));
+    if (at < 0 || at <= spoke) return;
+    const prefix = base.acknowledged?.prefix;
+    if (base.acknowledged && prefix?.revision !== history.version) return;
+    const observed = new Set(since[at].returns.map(m => m.toolCallId));
+    const calls = since.flatMap(r => r.actions ?? []);
+    const batch = calls.filter(c => observed.has(c.id));
+    const outside = c => deviceResult(c) || WEB_TOOLS.includes(c.name) || c.name === 'job_output';
+    if (batch.length !== observed.size || !batch.some(outside) ||
+        batch.some(c => c.name !== 'send' && !outside(c))) return;
+    const visible = new Set(messages.filter(m => m.role === 'tool').map(m => m.toolCallId));
+    if (batch.some(c => outside(c) && !visible.has(c.id))) return;
+    const settled = new Set(since.flatMap(r => r.returns?.map(m => m.toolCallId) ?? []));
+    if (calls.some(c => !settled.has(c.id) || c.name === 'quiet' || c.name.startsWith(QQ_TOOL_PREFIX))) return;
+    const sent = calls.filter(c => c.name === 'send');
+    const parts = new Set();
+    const receipt = { to: base.owner, parts };
+    if (!sent.length) return receipt;
+
+    // The last result can follow a progress message. Only proven deliveries
+    // count, and only an exact literal prefix is safe to subtract.
+    const confirmed = new Set(since.flatMap(r => r.units ?? []));
+    if (sent.some(c => !confirmed.has(c.id) ||
+        placeKey(JSON.parse(c.arguments).to ?? base.to, qq()?.owner) !== base.owner)) return;
+    for (const { arrival } of since) {
+      if (arrival?.source?.form !== 'sent') continue;
+      if (arrival.source.to !== base.owner || !confirmed.has(arrival.source.callId)) return;
+      parts.add(textOf(arrival.content));
+    }
+    if (!parts.size) return;
+    const words = sent.length === 1 && literalBubbles(JSON.parse(sent[0].arguments));
+    if (words && isDeepStrictEqual(words, [...parts])) {
+      receipt.prefix = { id: sent[0].id, revision: history.version, words };
+    }
+    return receipt;
+  }
+
   async function think(controller, base) {
     const { signal } = controller;
     try {
@@ -669,7 +720,6 @@ export function createDirect(ctx, {
         base.interrupted = exchanges.interrupted && schemas.some(t => t.name === 'history') &&
           !memoryCheck({ who: 'her', tool: 'history', input: {} }) ? exchanges.interrupted : undefined;
       }
-      toolsNow = schemas.map(t => t.name);
       if (!records.some(r => r.arrival?.role === 'user')) throw Object.assign(Error('Context too large'), { code: 'INPUT_LIMIT' });
       // Only the first chunk wakes a decision. Freeze the latest prefix for this request.
       const snapshot = new Map(kit.passive());
@@ -739,14 +789,17 @@ export function createDirect(ctx, {
       // Bind both ends of an observation to the current private input.
       // Neither the address nor the material can originate in a recall.
       const readable = files.length && schemas.some(s => s.name === 'read');
+      let exchange;
       if (base.material) {
         const at = messages.findIndex(m => m.id === base.material.id && m.role === 'user');
         const origin = records.findLastIndex(r => r.arrival?.id === base.material.id);
         const canReply = base.privateAccess && !base.shared && sameChat(base.self, base.owner) &&
           base.places.size === 1 && base.places.has(base.owner) && placeKey(base.to, qq()?.owner) === base.owner &&
           qq()?.connected && schemas.some(s => s.name === 'send');
-        const fresh = canReply && origin >= 0 && !records.slice(origin + 1).some(r =>
+        const since = records.slice(origin + 1);
+        const fresh = canReply && origin >= 0 && !since.some(r =>
           r.arrival?.source?.form === 'sent' || r.actions?.some(c => c.name === 'send' || c.name.startsWith(QQ_TOOL_PREFIX)));
+        if (canReply && origin >= 0 && at >= 0 && view) exchange = since;
         if (at >= 0 && (readable || base.vault.size || fresh)) {
           const replyTo = canReply ? { tool: 'send', to: 'owner' } : undefined;
           messages.splice(at, 0, createUserMessage({
@@ -765,10 +818,6 @@ export function createDirect(ctx, {
       }
       const version = history.version;
       controller.validThrough = version;
-      controller.generation = ++stats.decisions;
-      if (flight.size) stats.overlap++;
-      publish();
-      audit('direct-thinking', { generation: controller.generation, version, inFlight: flight.size });
       function account(usage) {
         if (closed) return;
         if (!usage) { stats.unreported++; return; }
@@ -783,21 +832,52 @@ export function createDirect(ctx, {
       const start = performance.now();
       let openDelay;
       const onChunk = () => { openDelay ??= Math.max(PIPE_SETTLE_MS, performance.now() - start); };
-      const generation = controller.generation;
-      audit('direct-model-start', { generation });
-      let answer;
-      try {
-        answer = await decide({ messages, tools: schemas, signal, onChunk });
-      } catch (err) {
-        account(err?.usage);
-        throw err;
-      } finally {
-        audit('direct-model-end', { generation, aborted: signal.aborted, completed: !!answer });
+      toolsNow = schemas.map(t => t.name);
+      async function ask(tools) {
+        const generation = controller.generation = ++stats.decisions;
+        if (flight.size) stats.overlap++;
+        publish();
+        audit('direct-thinking', { generation, version, inFlight: flight.size });
+        audit('direct-model-start', { generation });
+        let answer;
+        try {
+          answer = await decide({ messages, tools, signal, onChunk });
+        } catch (err) {
+          account(err?.usage);
+          throw err;
+        } finally {
+          audit('direct-model-end', { generation, aborted: signal.aborted, completed: !!answer });
+        }
+        account(answer.usage);
+        if (closed || signal.aborted || current !== controller || channel.hasUnread() ||
+            base.identity !== identity() || accepting || history.version !== controller.validThrough) return;
+        route = answer.selection;
+        return answer;
       }
-      account(answer.usage);
-      if (closed || signal.aborted || current !== controller || channel.hasUnread() ||
-          base.identity !== identity() || accepting || history.version !== controller.validThrough) return;
-      route = answer.selection;
+      let answer = await ask(schemas);
+      if (!answer) return;
+      const receipt = exchange && answer.finish === 'stop' && !answer.calls.length &&
+        answer.blocks.some(b => b.type === 'text' && b.text.trim()) && !(base.phone && phoneChoice(textOf(answer.blocks))) &&
+        !dirty && !flight.size && !jobs.length && !snapshot.size && !base.truncated && !view.expressed &&
+        qq()?.connected && !spend.over() && !atLimit(base.spent, cfg.handTaskTokens) &&
+        afterObservation(base, exchange, messages);
+      const channelTools = receipt && schemas.filter(t => t.name === 'send' || t.name === 'quiet');
+      const expressing = channelTools?.length === 2 && receipt;
+      if (expressing) {
+        // Discard the private draft. Offer the same facts once, with no
+        // capability to repeat work. Silence remains a valid outcome.
+        view.expressed = true;
+        audit('direct-expression', { generation: controller.generation, version });
+        answer = await ask(channelTools);
+        if (!answer || answer.finish === 'max-tokens' || answer.calls.length > 1) return;
+        const [choice] = answer.calls;
+        if (choice && !channelTools.some(t => t.name === choice.name)) return;
+        if (choice?.name === 'send') {
+          const { to } = JSON.parse(choice.arguments);
+          if (to !== undefined && (typeof to !== 'string' || placeKey(to, qq()?.owner) !== base.owner)) return;
+        }
+      }
+      const generation = controller.generation;
       current = undefined;
       if (answer.finish === 'max-tokens') {
         // One new observation per private input. Never retry a transmission,
@@ -831,7 +911,7 @@ export function createDirect(ctx, {
       // Keep the opening words and stop at that reply, before any later
       // effects. Listing the live jobs only repeats the current snapshot.
       const suffix = !recovery && schemas.some(t => t.name === 'send') &&
-        remaining(answer.calls, base, records);
+        remaining(answer.calls, base, records, expressing);
       if (base.acknowledged) base.acknowledged.prefix = undefined;
       if (suffix) {
         answer.calls = [suffix];
@@ -859,7 +939,7 @@ export function createDirect(ctx, {
             };
           }
           const run = track(act(calls, base, lookup === 0 ? exchanges : undefined, openDelay,
-            observedInput || interruptedDevice, recovery));
+            observedInput || interruptedDevice, recovery, expressing));
           run.catch(err => fault('admission', err));
         } else audit('direct-busy', { count: calls.length });
         return;
@@ -870,7 +950,7 @@ export function createDirect(ctx, {
       audit('direct-no-action', { generation, version, text, sendAvailable: schemas.some(s => s.name === 'send') });
       // Private text is never sent. Keep the existing explicit phone handoff
       // contract, with no automatic Home press if the choice is unknown.
-      const choice = base.phone && phoneChoice(textOf(answer.blocks));
+      const choice = !expressing && base.phone && phoneChoice(textOf(answer.blocks));
       if (choice && !flight.size && !dirty) {
         await track(Promise.resolve(ctx.get('dshPhone')?.handDone?.({ keep: choice === 'handoff', homePressed: base.homePressed })));
         audit('direct-phone', { choice });
