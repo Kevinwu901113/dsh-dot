@@ -198,6 +198,7 @@ export function createDirect(ctx, {
       turn ??= scene();
       if (!shared || e.from === 'owner' || !e.place?.startsWith('group:')) turn.returnTo = undefined;
       turn.truncated = undefined;
+      turn.acknowledged = undefined;
       turn.opened.clear();
       turn.vault.clear();
       turn.observations = new Map();
@@ -359,6 +360,7 @@ export function createDirect(ctx, {
     const invalid = () => closed || admitted !== epoch || base.identity !== identity();
     const batch = {
       controller: new AbortController(), calls, exchanges, openDelay, confirmed: new Set(), timers: [], stages: new Map(),
+      retry: !!recovery,
       scope: { ...base, speakers: new Set(base.speakers), places: new Set(base.places), invalid },
     };
     let withheld;
@@ -484,6 +486,19 @@ export function createDirect(ctx, {
         // error or partial acknowledgement must be seen immediately.
         const delivered = units.length && calls.every((c, i) => units.includes(c.id) ||
           (c.name === 'quiet' && !returns[i].isError && results[i].result.value?.status === 'quiet'));
+        // A distinct observation landed during this single send. Its reply
+        // has to be chosen from the receipt and the new observation together.
+        if (batch.freshResult && !invalid() && !channel.hasUnread() && !accepting) {
+          const v = results[0].result.value;
+          if (v?.to === base.owner) {
+            const parts = base.acknowledged?.parts ?? new Set();
+            for (const part of [...(v.said ?? []), ...(v.unknown ?? [])]) parts.add(part);
+            for (const image of v.pictures ?? []) parts.add('[图 ' + image + ']');
+            if ((v.rejected || v.failed) && v.unsent?.length) parts.add(v.unsent[0]);
+            base.acknowledged = { to: v.to, parts };
+          }
+          return false;
+        }
         // A refused transmission grants a choice about its exact suffix only.
         // Unknown delivery cannot safely be replayed. Neither outcome closes
         // independent work or replaces the wake for a newer observation.
@@ -510,7 +525,28 @@ export function createDirect(ctx, {
       // An actual result, even a send, can reveal a next step. A quiet
       // conclusion never swallows another operation's result or a new input.
       if (!closed && base.identity === identity() && !(turn?.shared && turn.returnTo?.calls.has(calls[0].id)) &&
-          (!concluded || (invalid() && current))) changed();
+          (!concluded || (invalid() && current))) {
+        // A tool return during a write cannot yet support another send.
+        // Wait for the actual receipt only in the same verified chat. The
+        // already recorded result, never an executable proposal, survives.
+        const own = base === turn && base.privateAccess && !base.shared &&
+          sameChat(base.self, base.owner) && base.places.size === 1 && base.places.has(base.owner);
+        const observation = calls.every(c => c.name === 'read' || c.name === 'bash' ||
+          isPhoneTool(c.name) || isComputerTool(c.name));
+        const sender = own && observation && !current && !dirty && !channel.hasUnread() && !accepting &&
+          [...flight].find(b => {
+            const call = b.calls[0];
+            if (b.scope.invalid() || b.calls.length !== 1 || call.name !== 'send' || b.retry ||
+                b.stages.get(call.id)?.phase !== 'executing') return false;
+            const { to } = JSON.parse(call.arguments);
+            return (to === undefined || typeof to === 'string') &&
+              placeKey(to?.trim() || b.scope.to, qq()?.owner) === base.owner;
+          });
+        if (sender) {
+          sender.freshResult = true;
+          audit('direct-observed-during-send', { version: history.version });
+        } else changed();
+      }
     } catch (err) {
       if (!entered && !closed) {
         const returns = calls.map(call => createToolResultMessage({
@@ -659,6 +695,27 @@ export function createDirect(ctx, {
           }));
         }
       }
+      // Bind the channel to the actual tool receipt. Only this user's
+      // complete, live exchange can supply a delivery count. Neither a
+      // model draft nor the last turn's phone activity is a receipt.
+      if (base.experience && base.privateAccess && !base.shared && sameChat(base.self, base.owner) &&
+          schemas.some(s => s.name === 'send') && qq()?.connected && !flight.size) {
+        const at = records.findLastIndex(r => r.arrival?.id === base.material.id);
+        const changes = records.slice(at + 1);
+        const last = messages.at(-1);
+        if (at >= 0 && changes.at(-1)?.returns && last?.role === 'tool' &&
+            !changes.some(r => r.sensitive?.length || r.actions?.some(c => c.name === 'send' ||
+              c.name.startsWith(QQ_TOOL_PREFIX)))) {
+          const index = messages.findIndex(m => m.id === base.material.id);
+          if (index >= 0) {
+            const delivery = { tool: 'send', to: 'owner', attempted: 0, confirmed: 0 };
+            messages.splice(index, 0, createAssistantMessage({
+              source: { provider: 'dsh-dot', model: 'direct-history' },
+              content: [textBlock(JSON.stringify({ delivery }))],
+            }));
+          }
+        }
+      }
       // Report a failed generation like a failed operation. No generated text,
       // arguments or speculative calls survive the cut, even in the transcript.
       if (base.truncated === history.version) {
@@ -782,6 +839,9 @@ export function createDirect(ctx, {
         return;
       }
       rememberProgress(controller);
+      // Classify the terminal event without logging the private answer.
+      const text = answer.blocks.some(b => b.type === 'text' && b.text.trim());
+      audit('direct-no-action', { generation, version, text, sendAvailable: schemas.some(s => s.name === 'send') });
       // Private text is never sent. Keep the existing explicit phone handoff
       // contract, with no automatic Home press if the choice is unknown.
       const choice = base.phone && phoneChoice(textOf(answer.blocks));

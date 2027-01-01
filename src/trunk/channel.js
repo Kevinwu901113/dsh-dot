@@ -244,6 +244,10 @@ export function createChannel({ qq, deliver, replyTo, onBubble, onArrival, onDro
     const pictures = [...typed, ...[].concat(args.images ?? []), ...(args.sticker ? [/^sticker:/.test(args.sticker) ? args.sticker : `sticker:${args.sticker}`] : [])].map(String).filter(Boolean);
     // One QQ send a picture, so that what happened to each is known and said of it.
     const parts = [...bubbles.map((text) => ({ text })), ...pictures.map((picture) => ({ picture }))];
+    const receipt = scope()?.acknowledged;
+    if (receipt?.to === key && parts.some(part => receipt.parts.has(shown(part)))) {
+      return refused('本次已向同一地址尝试发送相同内容，未重复发送');
+    }
     const marked = bare.map((l) => ({ item: `「${l}」`, why: prompt('dot.trunk.sent.marker').trim() }));
     if (!parts.length) return refused(marked.map((l) => prompt('dot.trunk.sent.lost', l).trim()).join('\n'), marked);
     const began = Date.now(), said = [], went = [], lost = [...marked], unknown = [];

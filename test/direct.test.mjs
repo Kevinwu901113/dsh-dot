@@ -1811,3 +1811,210 @@ test('a brief VM tail is coalesced using the actual opening delay without delayi
   assert.deepEqual(times.map(e => e.data.generation), [1, 1, 2, 2]);
   assert.deepEqual(h.events.filter(e => e.type === 'direct-tool-start').map(e => e.data.callId), ['brief']);
 });
+
+
+for (const outcome of ['confirmed','rejected','unknown','partial','partial-refusal']) {
+  test('a device result and '+outcome+' receipt belong to the same private exchange',async t=>{
+    const gate=Promise.withResolvers();
+    const h=await setup(t,[
+      [read('run')], [send('greeting','橘猫','喜欢它的耳朵')], [send('result','北门 817')], 'idle'
+    ]);
+    let sends=0;
+    h.qq.onSend=async(to,value)=>{
+      if(value==='北门 817'){ h.peer.push({to,value});return {sent:1}; }
+      sends++;
+      if(outcome.startsWith('partial') && sends===1){h.peer.push({to,value});return {sent:1};}
+      await gate.promise;
+      if(outcome==='unknown'||outcome==='partial')throw Object.assign(Error('missing acknowledgement'),{sent:true});
+      if(outcome==='rejected'||outcome==='partial-refusal')throw Object.assign(Error('remote refused'),{code:'QQ_REMOTE_REJECTED',retcode:12});
+      h.peer.push({to,value});return {sent:1};
+    };
+    h.hear('核实第一场讲座的签到位置');
+    await until(()=>h.device.length,'device missing');
+    h.hear('你喜欢什么猫？');
+    await until(()=>sends===(outcome.startsWith('partial')?2:1),'no send');
+    h.device[0].stdout.write('北门 817');
+    h.device[0].finish();
+    await until(()=>saved(h,'run'),'no device receipt');
+    await wait(30);
+    const beforeAck=h.requests.length;
+    gate.resolve();
+    await until(() => !h.runtime.busy, 'did not settle');
+    assert.equal(beforeAck,2);
+    assert.equal(h.requests.length,4);
+    assert.equal(h.device.length,1);
+    assert.equal(h.attempts.filter(a=>a.value==='橘猫').length,1);
+    assert.equal(h.attempts.filter(a=>a.value==='北门 817').length,1);
+    assert.equal(h.peer.filter(a=>a.value==='北门 817').length,1);
+    assert.equal(h.requests[2].tools.some(tool=>tool.name==='send'),true);
+    assert.equal(h.requests[2].tools.some(tool=>tool.name==='retry_delivery'),false);
+    assert.ok(receipt(h.requests[2],'greeting'));
+    assert.match(text(receipt(h.requests[2],'run')),/北门 817/);
+  });
+}
+
+for(const outcome of ['confirmed','unknown','partial','rejected']) {
+  test('the original '+outcome+' text cannot be sent a second time during the same exchange',async t=>{
+    const gate=Promise.withResolvers();
+    const h=await setup(t,[
+      [read('run')], [send('greeting','橘猫','喜欢它的耳朵')], [send('repeat','橘猫')], 'idle'
+    ]);
+    let sends=0;
+    h.qq.onSend=async(to,value)=>{
+      sends++;
+      if(outcome==='partial' && sends===1){h.peer.push({to,value});return {sent:1};}
+      await gate.promise;
+      if(outcome==='rejected')throw Object.assign(Error('remote refused'),{code:'QQ_REMOTE_REJECTED',retcode:12});
+      if(outcome!=='confirmed')throw Object.assign(Error('missing acknowledgement'),{sent:true});
+      h.peer.push({to,value});return {sent:1};
+    };
+    h.hear('核对活动的签到位置');
+    await until(()=>h.device.length,'device missing');
+    h.hear('你喜欢什么猫？');
+    await until(()=>sends===(outcome==='partial'?2:1),'send missing');
+    h.device[0].finish();
+    await until(()=>saved(h,'run'),'no device receipt');
+    gate.resolve();
+    await until(() => !h.runtime.busy, 'did not settle');
+    assert.equal(h.attempts.filter(a=>a.value==='橘猫').length,1);
+    assert.equal(saved(h,'repeat').units.length,0);
+    assert.equal(h.requests[2].tools.some(t=>t.name==='retry_delivery'),false);
+  });
+}
+
+for (const kind of ['private','group']) {
+  test('a fresh '+kind+' input overtakes the pending receipt without reusing the old choice',async t=>{
+    const gate=Promise.withResolvers();
+    const h=await setup(t,[
+      [read('run')], [send('greeting','橘猫')], [quiet('cancel')], [quiet('done')], 'idle'
+    ]);
+    h.qq.onSend=async(to,value)=>{await gate.promise;h.peer.push({to,value});return {sent:1};};
+    h.hear('核实第一场讲座的签到位置');
+    await until(()=>h.device.length,'device missing');
+    h.hear('你喜欢什么猫？');
+    await until(()=>h.attempts.length===1,'not sending');
+    h.device[0].stdout.write('北门 817');
+    h.device[0].finish();
+    await until(()=>saved(h,'run'),'no device receipt');
+    if (kind === 'private') h.hear('不用了，我已经知道');
+    else await h.runtime.deliver({
+      kind: 'message', from: 'owner', place: 'group:7', replyTo: 'group:7', text: '不用了，我已经知道',
+    });
+    await until(()=>h.requests.some(r=>visible(r).includes('不用了，我已经知道')),'not admitted');
+    const fresh=h.requests.at(-1);
+    assert.equal(fresh.tools.some(tool=>tool.name==='send'),false);
+    if(kind==='group')assert.doesNotMatch(visible(fresh),/北门 817/);
+    gate.resolve();
+    await until(() => !h.runtime.busy, 'did not settle');
+    assert.equal(h.attempts.length,1);
+    assert.equal(h.device.length,1);
+    assert.equal(h.requests.length,4);
+    assert.equal(h.requests[3].tools.some(tool=>tool.name==='retry_delivery'),false);
+    if(kind==='group')assert.doesNotMatch(visible(h.requests[3]),/北门 817/);
+  });
+}
+
+test('an unknown send still cannot release its own blocked sibling',async t=>{
+  const gate=Promise.withResolvers();
+  const h=await setup(t,[[read('run')],[send('opening','去看一下'),fileRead('second')],[quiet('wait')],[quiet('done')],'idle']);
+  h.qq.onSend=async(to,value)=>{await gate.promise;throw Object.assign(Error('lost'),{sent:true});};
+  h.hear('查询第一个位置');
+  await until(()=>h.device.length,'device missing');
+  h.hear('还要核对第二个地点');
+  await until(()=>h.attempts.length===1,'no send');
+  h.device[0].stdout.write('北门 817');
+  h.device[0].finish();
+  await until(()=>saved(h,'run'),'no device receipt');
+  gate.resolve();
+  await until(() => !h.runtime.busy, 'did not settle');
+  assert.equal(h.device.length,1);
+  assert.equal(h.attempts.length,1);
+  assert.equal(saved(h,'second').returns.at(-1).isError,true);
+});
+
+const receiptView = request => request.messages.filter(m => m.role === 'assistant' && m.content.some(
+  b => b.type === 'text' && b.text.startsWith('{"delivery":')));
+
+test('the model sees an unreported owner return and can choose the real channel without exposing drafts', async t => {
+  const h = await setup(t, [[read('report')], async function* (request) {
+    assert.deepEqual(JSON.parse(text(receiptView(request)[0])), {
+      delivery: { tool: 'send', to: 'owner', attempted: 0, confirmed: 0 },
+    });
+    assert.equal(request.messages.at(-1).toolCallId, 'report');
+    assert.equal(request.tools.some(tool => tool.name === 'send'), true);
+    yield { type: 'text-delta', index: 0, text: 'PRIVATE-DRAFT' };
+    yield { type: 'block-end', index: 1, block: send('spoken', '数据已核实。') };
+    yield { type: 'finish', reason: { kind: 'tool-calls' } };
+  }, [quiet('end')]]);
+  h.hear('查看文件尺寸');
+  await until(() => h.device.length === 1, 'missing process');
+  h.device[0].stdout.write('12 bytes');
+  h.device[0].finish();
+  await h.idle(3);
+  assert.equal(receiptView(h.requests[0]).length, 0);
+  assert.equal(receiptView(h.requests[1]).length, 1);
+  assert.equal(receiptView(h.requests[2]).length, 0);
+  assert.deepEqual(h.peer, [{to: 'user:2', value: '数据已核实。'}]);
+  assert.doesNotMatch(JSON.stringify([h.history(), h.events, h.peer]), /PRIVATE-DRAFT|"delivery":/);
+});
+
+for (const output of ['text', 'reasoning', 'empty', 'quiet']) {
+  test('private completion ' + output + ' cannot be turned into an outgoing message', async t => {
+    const finish = async function* () {
+      if (output === 'text') yield { type: 'text-delta', index: 0, text: 'PRIVATE-DRAFT' };
+      if (output === 'reasoning') yield { type: 'reasoning-delta', index: 0, text: 'PRIVATE-DRAFT' };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    };
+    const h = await setup(t, [[read('report')], output === 'quiet' ? [quiet('end')] : finish]);
+    h.hear('查看文件尺寸');
+    await until(() => h.device.length === 1, 'missing process');
+    h.device[0].finish();
+    await h.idle(2);
+    assert.equal(h.device.length, 1);
+    assert.deepEqual(h.attempts, []);
+    assert.doesNotMatch(JSON.stringify([h.history(), h.events, h.peer, h.requests]), /PRIVATE-DRAFT/);
+    const ends = h.events.filter(e => e.type === 'direct-no-action');
+    assert.equal(ends.length, output === 'quiet' ? 0 : 1);
+    if (ends.length) {
+      assert.equal(ends[0].data.text, output === 'text');
+      assert.equal(ends[0].data.sendAvailable, true);
+    }
+  });
+}
+
+test('a private withdrawal replaces the delivery evidence while the last decision is still running', async t => {
+  let gate;
+  const h = await setup(t, [[read('work')], async function* () {
+    yield { type: 'block-end', index: 0, block: send('old', '落后的消息') };
+    await gate.promise;
+    yield { type: 'finish', reason: { kind: 'tool-calls' } };
+  }, [quiet('end')]]);
+  gate = h.hold();
+  h.hear('查看文件尺寸');
+  await until(() => h.device.length === 1, 'missing process');
+  h.device[0].finish();
+  await until(() => h.requests.length === 2, 'missing result');
+  assert.equal(receiptView(h.requests[1]).length, 1);
+  h.hear('我自己处理，别发了。');
+  await until(() => h.requests.length === 3, 'missing correction');
+  gate.resolve();
+  await h.idle(3);
+  assert.equal(receiptView(h.requests[2]).length, 0);
+  assert.deepEqual(h.attempts, []);
+  assert.doesNotMatch(JSON.stringify(h.history()), /落后的消息/);
+});
+
+test('a desktop input can see the delivery state without changing the user envelope', async t => {
+  const h = await setup(t, [[read('work')], [quiet('end')]]);
+  const words = '读下文件大小';
+  await h.runtime.deliver({ kind: 'message', place: 'dsh', replyTo: 'owner', from: 'owner',
+    text: '[他]：' + words }, { words: [words] });
+  await until(() => h.device.length === 1, 'missing process');
+  h.device[0].finish();
+  await h.idle(2);
+  const first = h.requests[0].messages.filter(m => m.role === 'user');
+  const next = h.requests[1].messages.filter(m => m.role === 'user');
+  assert.deepEqual(next, first);
+  assert.equal(receiptView(h.requests[1]).length, 1);
+  assert.deepEqual(h.attempts, []);
+});
