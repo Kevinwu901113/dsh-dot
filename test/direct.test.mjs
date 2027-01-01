@@ -308,6 +308,34 @@ for (const phase of ['written', 'decoding', 'queued', 'unknown']) {
   });
 }
 
+for (const mode of ['expression', 'direct', 'repeat', 'unknown', 'partial', 'tail', 'joined']) {
+  test('a single multi-line foreground receipt protects the original text: ' + mode, async t => {
+    const lines = ['我喜欢靠窗。', '光线比较柔和。'];
+    const wire = lines.join('\u2028'), number = '取件号 481097';
+    const proposed = mode === 'partial' ? [lines[0], number]
+      : mode === 'tail' ? [lines[1], number]
+      : mode === 'joined' ? [lines.join('\n'), number]
+      : mode === 'repeat' ? lines : [...lines, number];
+    const h = await setup(t, [[read('run')], [send('intro', ...lines)],
+      ...(mode === 'expression' ? ['PRIVATE-DRAFT'] : []), [send('answer', ...proposed)], [quiet('done')]]);
+    if (mode === 'unknown') h.qq.onSend = () => { throw Object.assign(Error('lost'), { sent: true }); };
+    h.hear('查取件号，另外你喜欢坐哪里？');
+    await until(() => saved(h, 'intro') && !h.runtime.snapshot().thinking, 'missing introduction receipt');
+    h.device[0].stdout.write(number);
+    h.device[0].finish();
+    await h.idle(4);
+    const confirmed = mode !== 'unknown';
+    const suffix = mode !== 'unknown' && mode !== 'repeat';
+    const expected = suffix ? [wire, number] : [wire];
+    assert.deepEqual(h.attempts.map(a => a.value), expected);
+    assert.deepEqual(h.peer.map(a => a.value), confirmed ? expected : []);
+    assert.deepEqual(saved(h, 'intro').units, confirmed ? ['intro'] : []);
+    assert.deepEqual(saved(h, 'answer').units, suffix ? ['answer'] : []);
+    assert.equal(h.events.filter(e => e.type === 'direct-send-suffix').length, Number(suffix));
+    assert(!h.requests.some(req => req.tools.some(t => t.name === 'retry_delivery')));
+  });
+}
+
 test('a foreground call with private arguments offers no extra expression window', async t => {
   const action = call('private', 'bash', { command: 'printf password=private-body' });
   const h = await setup(t, [[action], [send('result', '完成')], [quiet('done')]]);

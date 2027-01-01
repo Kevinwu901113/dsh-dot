@@ -504,7 +504,7 @@ export function createDirect(ctx, {
         if (!invalid()) {
           const fresh = batch.freshResult && !channel.hasUnread() && !accepting;
           if (calls.length === 1 && calls[0].name === 'send') {
-            acknowledge(base, calls[0], results[0].result.value, fresh, units.length === 1 && !returns[0].isError, revision);
+            acknowledge(base, calls[0], results[0].result.value, fresh, units.length === 1 && !returns[0].isError, revision, during);
           }
           if (fresh) return false;
           for (const [i, { result: { value } }] of results.entries()) {
@@ -711,13 +711,15 @@ export function createDirect(ctx, {
           !messages.some(m => m.role === 'tool' && m.toolCallId === foreground.id))) return;
       let answer = during ? undefined : await ask(schemas);
       if (!during && !answer) return;
-      const receipt = !during && exchange && answer.finish === 'stop' && !answer.calls.length &&
-        answer.blocks.some(b => b.type === 'text' && b.text.trim()) && !(base.phone && phoneChoice(textOf(answer.blocks))) &&
+      const sending = !during && answer.calls.length === 1 && answer.calls[0].name === 'send';
+      const draft = !during && answer.finish === 'stop' && !answer.calls.length &&
+        answer.blocks.some(b => b.type === 'text' && b.text.trim()) && !(base.phone && phoneChoice(textOf(answer.blocks)));
+      const receipt = exchange && (draft || sending) &&
         !dirty && !flight.size && !jobs.length && !snapshot.size && !base.truncated && !view.expressed &&
         qq()?.connected && !spend.over() && !atLimit(base.spent, cfg.handTaskTokens) &&
         afterObservation(base, exchange, messages, history.version, qq()?.owner);
       const channelTools = (during || receipt) && schemas.filter(t => t.name === 'send' || t.name === 'quiet');
-      const expressing = channelTools?.length === 2 && receipt;
+      const expressing = draft && channelTools?.length === 2 && receipt;
       if (during && channelTools.length !== 2) return;
       if (during || expressing) {
         // Discard the private draft. Offer the same facts once, with no
@@ -767,8 +769,14 @@ export function createDirect(ctx, {
         if (!recovered) return;
         answer.calls = recovered;
       }
+      // A direct send can repeat the same merged progress message without
+      // taking the separate expression path. Only a proven multi-line write
+      // gets this protection, within the same private exchange.
+      const words = receipt?.prefix?.words;
+      const merged = sending && words?.length > 1 && receipt.parts.has(words.join('\n')) && receipt;
+      if (merged) base.acknowledged = { to: merged.to, parts: merged.parts };
       const suffix = !recovery && !flight.size && base === turn && ownChat(base) && schemas.some(t => t.name === 'send') &&
-        remaining(answer.calls, base, records, expressing, history.version, qq()?.owner);
+        remaining(answer.calls, base, records, expressing || merged, history.version, qq()?.owner);
       if (base.acknowledged) base.acknowledged.prefix = undefined;
       if (suffix) {
         answer.calls = [suffix];

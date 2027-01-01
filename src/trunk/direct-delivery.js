@@ -33,6 +33,17 @@ export function recover(calls, schemas, { pending, args }) {
     ? [{ ...choice, name: 'send', arguments: JSON.stringify(args) }] : calls;
 }
 
+// A single confirmed wire message may carry several literal bubbles. Verify
+// the whole record first, then recover its exact lines for prefix comparison.
+function confirmedWords(call, actual) {
+  const args = JSON.parse(call.arguments);
+  if (!Array.isArray(actual) || !isDeepStrictEqual(args.bubbles, actual)) return;
+  if (actual.length !== 1 || typeof actual[0] !== 'string' || !actual[0].includes('\n')) {
+    return literalBubbles(args);
+  }
+  return literalBubbles({ ...args, bubbles: actual[0].split('\n') });
+}
+
 // Only a completed outside observation can leave its communication open.
 // Derive this from the same visible exchange, never from a remembered plan,
 // another speaker, private text or the success of internal bookkeeping.
@@ -65,14 +76,18 @@ export function afterObservation(base, since, messages, version, owner) {
   const confirmed = new Set(since.flatMap(r => r.units ?? []));
   if (sent.some(c => !confirmed.has(c.id) ||
       placeKey(JSON.parse(c.arguments).to ?? base.to, owner) !== base.owner)) return;
+  const actual = [];
   for (const { arrival } of since) {
     if (arrival?.source?.form !== 'sent') continue;
     if (arrival.source.to !== base.owner || !confirmed.has(arrival.source.callId)) return;
-    parts.add(textOf(arrival.content));
+    const text = textOf(arrival.content);
+    actual.push(text);
+    parts.add(text);
   }
   if (!parts.size) return;
-  const words = sent.length === 1 && literalBubbles(JSON.parse(sent[0].arguments));
-  if (words && isDeepStrictEqual(words, [...parts])) {
+  const words = sent.length === 1 && confirmedWords(sent[0], actual);
+  if (words) {
+    for (const word of words) parts.add(word);
     receipt.prefix = { id: sent[0].id, revision: version, words };
   }
   return receipt;
@@ -88,30 +103,51 @@ export function remaining(calls, base, records, expression, version, owner) {
       !base.material || base.vault.size || base.reader?.size || receipt.to !== base.owner ||
       (!expression && (records.at(-1)?.units?.length !== 1 || records.at(-1).units[0] !== prefix.id))) return;
   const args = JSON.parse(calls[0].arguments);
-  const text = literalBubbles(args);
-  if (!text || placeKey(args.to ?? base.to, owner) !== receipt.to ||
-      text.length <= prefix.words.length || !prefix.words.every((word, i) => text[i] === word)) return;
-  const bubbles = text.slice(prefix.words.length);
+  if (placeKey(args.to ?? base.to, owner) !== receipt.to || !Array.isArray(args.bubbles)) return;
+  // One acknowledged write can be quoted whole or as a contiguous run of
+  // its original lines. Only remove the leading, identical run. Never
+  // search inside a sentence or discard a new line to resolve a collision.
+  const prior = prefix.words;
+  const wire = prior.join('\n');
+  const grouped = prior.length > 1 && receipt.parts.has(wire);
+  const text = literalBubbles(grouped && args.bubbles[0] === wire
+    ? { ...args, bubbles: [...prior, ...args.bubbles.slice(1)] } : args);
+  if (!text) return;
+  const start = grouped ? prior.indexOf(text[0]) : 0;
+  let count = 0;
+  while (count < text.length && text[count] === prior[start + count]) count++;
+  if (!count || count === text.length || (!grouped && count !== prior.length)) return;
+  const bubbles = text.slice(count);
   if (bubbles.some(word => receipt.parts.has(word))) return;
   return { ...calls[0], arguments: JSON.stringify({ ...args, bubbles }) };
 }
 
 // Only a completely confirmed literal prefix is removable. Partial or
 // unknown acknowledgements still protect every potentially delivered part.
-export function acknowledge(base, call, value, fresh, confirmed, revision) {
+export function acknowledge(base, call, value, fresh, confirmed, revision, during) {
   const prior = base.acknowledged;
+  // The single write may have reached QQ even when its receipt is lost.
+  // Protect its constituent lines without granting a removable prefix.
+  if (during && value?.to === base.owner && value.unknown?.length) {
+    const parts = prior?.parts ?? new Set();
+    for (const word of confirmedWords(call, value.unknown) ?? []) parts.add(word);
+    for (const text of value.unknown) parts.add(text);
+    base.acknowledged = { to: base.owner, parts };
+    return;
+  }
   if (!value || !(fresh && value.to === base.owner || prior && value.to === prior.to)) return;
   const parts = prior?.parts ?? new Set();
   for (const part of [...(value.said ?? []), ...(value.unknown ?? [])]) parts.add(part);
   if ((value.rejected || value.failed) && value.unsent?.length) parts.add(value.unsent[0]);
   if (!fresh || value.to !== base.owner) return;
   for (const image of value.pictures ?? []) parts.add('[图 ' + image + ']');
-  const words = literalBubbles(JSON.parse(call.arguments));
+  const words = confirmedWords(call, value.said);
   const prefix = !prior && confirmed && value.status === 'sent' && !value.rejected &&
     !value.failed && !value.paused && !value.cancelled && !value.pictures?.length &&
     !value.unknown?.length && !value.lost?.length && !value.unsent?.length &&
-    words && value.sent === words.length && isDeepStrictEqual(value.said, words)
+    words && value.sent === value.said.length
     ? { id: call.id, revision, words } : undefined;
+  if (prefix) for (const word of words) parts.add(word);
   base.acknowledged = { to: value.to, parts, prefix };
 }
 
