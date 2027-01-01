@@ -356,7 +356,7 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
   }
 
   const tools = {
-    async browser_open(a, check) {
+    async browser_open(a, check, report) {
       const before = shown;
       if (has(a.tab)) {
         const r = await read(check);
@@ -377,7 +377,8 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
       const url = normalUrl(raw);
       if (!url) return fail(await read(), raw ? 'open.bad' : 'open.what', { url: raw });
       check();
-      if (a.new_tab) await backend.newTab(url, check); else await backend.open(url, check);
+      if (a.new_tab) await backend.newTab(url, check, report);
+      else await backend.open(url, check, report);
       return done(await settled(), said(a.new_tab ? 'opened.tab' : 'opened', { url }), before);
     },
     async browser_look(a, check) {
@@ -474,7 +475,7 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
       };
       try {
         check();
-        const out = await tools[tool](a, check);
+        const out = await tools[tool](a, check, exec?.dotObserve);
         return tool !== 'browser_look' && a.image === true && !out.error
           ? withPicture(out, { backend, name: 'browser-page', said, optional: true }) : out;
       } catch (err) {

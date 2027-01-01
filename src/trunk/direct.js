@@ -34,7 +34,7 @@ const retryDelivery = {
 export function createDirect(ctx, {
   cfg, home, herDir, store, channel, qq, memory, memoryCheck, memoryTools = [], tools, valve, observed, recall, box,
   sameChat, privateChat, reply, rememberReminder, spend, systemNow, audit, logger, now, probe,
-  onContext, onRest,
+  onContext, onRest, onQuiet,
 }) {
   const id = store.get('session') || store.get('directId') || 'session-' + randomUUID();
   if (!store.get('session') && !store.get('directId')) store.set('directId', id);
@@ -60,7 +60,8 @@ export function createDirect(ctx, {
   let input = Promise.resolve(), settling = 0, epoch = 0, dirty = false, queued = false, offReady;
   const scope = () => local.getStore()?.scope ?? turn;
   const running = () => !!(accepting || dirty || queued || streams.size || flight.size);
-  const busy = () => !!(running() || settling || channel.hasUnread() || kit?.jobs?.());
+  const foreground = () => !!(running() || settling || channel.hasUnread());
+  const busy = () => !!(foreground() || kit?.jobs?.());
   const snapshot = () => ({
     mode: 'direct', build, pid: process.pid, at: Date.now(), ready: loaded && !closed, stopped: !!stopped, error,
     busy: busy(), thinking: streams.size, inFlight: flight.size, jobs: kit?.jobs?.() ?? 0,
@@ -107,6 +108,8 @@ export function createDirect(ctx, {
   }
   function arriving(mark) {
     if (closed) return;
+    if (mark && turn?.reader && (mark.identity !== turn.identity ||
+        mark.owner !== turn.owner || mark.place !== turn.owner)) turn.reader = undefined;
     // A group batch may still be waiting for its quiet window when a
     // private operation finishes. Keep only the addresses of real evidence.
     if (mark?.place?.startsWith('group:') && !mark.owner && turn?.privateAccess && turn.material) {
@@ -199,6 +202,9 @@ export function createDirect(ctx, {
       turn.vault.clear();
       turn.observations = new Map();
       turn.privateAccess = privateAccess;
+      // Same recipient, not the same instruction. A stable result of a read
+      // already started can survive here, never authority to start one.
+      turn.reader = privateAccess && sameChat(turn.self, turn.owner) ? turn.reader ?? new Map() : undefined;
       const place = destination !== owner && (e.kind !== 'message' || e.place === destination) ? destination : '';
       // Only calls admitted for this exact audience can contribute live results.
       // A late return must not inherit the recipient of the next message.
@@ -215,7 +221,9 @@ export function createDirect(ctx, {
       channel.entered(arrival, turn);
       if (e.speaker) turn.speakers.add(e.speaker);
       if (e.replyTo !== undefined) {
-        turn.places.add(placeKey(e.replyTo, qq()?.owner) || e.replyTo);
+        // A notice that was already being considered when a message arrived
+        // has no speaker or destination to carry into the next exchange.
+        if (e.kind !== 'notice' || e.replyTo) turn.places.add(placeKey(e.replyTo, qq()?.owner) || e.replyTo);
         turn.to = turn.places.size > 1 ? '' : e.replyTo;
         reply(turn.to);
       }
@@ -226,7 +234,17 @@ export function createDirect(ctx, {
         const chat = privateChat(turn.self, turn.owner, arrival.id);
         if (chat) e.chat = { ...chat, via: 'dsh' };
       }
-      turn.experience = turn.material && e.chat && privateAccess ? { input: turn.material.id, event: e, devices: new Map() } : undefined;
+      // Retain only observations that accompanied visible owner inputs in this
+      // live exchange. A new input still revokes proposals and file grants.
+      turn.experience = turn.material && e.chat && privateAccess ? {
+        input: turn.material.id, event: e, devices: new Map(), prior: turn.experience?.prior ?? new Map(),
+      } : undefined;
+      // IDs only. A new scene, an unverified input or an audience change
+      // ends the span. The original words and receipts remain in history.
+      if (turn.experience) {
+        turn.inputs ??= new Set();
+        turn.inputs.add(arrival.id);
+      } else turn.inputs = undefined;
       observed(e, recalled);
       audit('direct-admitted', { kind: e.kind, version: history.version, idle: !!idle });
       changed();
@@ -280,6 +298,10 @@ export function createDirect(ctx, {
       return true;
     }
     if (!text) return false;
+    // A device observation is useful only while the authorized private
+    // operation is still in progress. Its final return supersedes it.
+    const device = isPhoneTool(name) || isComputerTool(name);
+    if (device && (!batch.scope.privateAccess || batch.scope.shared)) return false;
     // The observation belongs to this request only. Read a fresh, bounded copy
     // when another decision starts. A failed optional preview falls back to the first event.
     const clipped = '\n[结果过长，后文省略]';
@@ -295,8 +317,12 @@ export function createDirect(ctx, {
       } catch { return initial; }
     };
     partial.set(callId, read);
+    // A confirmed progress message consumes this observation in the same
+    // way that a reply to a live read does. Wait for the actual next fact.
+    if (device && !batch.input) batch.input = {};
     const timer = setTimeout(() => {
       if (!flight.has(batch) || partial.get(callId) !== read || batch.scope.invalid()) return;
+      if (device && (current || batch.stages.get(callId)?.phase !== 'executing')) return;
       // A concurrent request may already contain this exact preview.
       const latest = read();
       const seen = current?.seen?.get(callId) ?? read.seen;
@@ -304,7 +330,7 @@ export function createDirect(ctx, {
       stats.progress++;
       audit('direct-progress', { callId, name });
       changed();
-    }, PIPE_SETTLE_MS);
+    }, batch.openDelay ?? PIPE_SETTLE_MS);
     batch.timers.push(timer);
     return true;
   }
@@ -363,6 +389,8 @@ export function createDirect(ctx, {
         entered = true;
         const { results, concluded: done } = await local.run(batch, () => kit.execute({
           calls, signal, before, onProgress: observe, observations: base.observations,
+          retainRead: () => !!batch.scope.reader && batch.scope.reader === turn?.reader &&
+            !closed && host.current() && base.identity === identity() && !accepting,
           permitted: name => !privateMemory(batch.scope, name),
           privateAccess: () => base.privateAccess && !invalid(), approvalSignal: batch.approval?.signal,
           available: (name, operation, target) => !base.denied.has(JSON.stringify([name, operation, target])),
@@ -383,7 +411,8 @@ export function createDirect(ctx, {
               else if (v.sent) stats.delivery = 'partial';
               else if (v.status === 'refused') stats.delivery = 'refused';
             }
-            const vault = sensitive.has(id);
+            const vault = sensitive.has(id) || (calls.some(c => c.id === id && c.name === 'read') &&
+              (invalid() || channel.hasUnread() || accepting));
             batch.stages.set(id, { phase, result: vault ? undefined : result, pending });
             if (phase === 'settled' && batch.input && id !== calls.at(-1).id) {
               batch.input.seen = false;
@@ -416,7 +445,16 @@ export function createDirect(ctx, {
             });
           }
         }
-        const revision = save({ returns, units, ...(delivery.some(Boolean) && { delivery }),
+        // Keep a late read only for this uninterrupted recipient. Persist
+        // its completion, not the bytes. It is not a fresh file grant.
+        const durable = returns.map((receipt, i) => {
+          if (calls[i].name !== 'read' || receipt.isError || (!invalid() && !channel.hasUnread() && !accepting)) return receipt;
+          if (batch.scope.reader && batch.scope.reader === turn?.reader && base.identity === identity()) {
+            batch.scope.reader.set(receipt.toolCallId, receipt);
+          }
+          return { ...receipt, content: [textBlock(JSON.stringify({ retained: false, succeeded: true }))] };
+        });
+        const revision = save({ returns: durable, units, ...(delivery.some(Boolean) && { delivery }),
           ...(access.size && { access: calls.map(c => access.get(c.id) ?? null) }) });
         // Record only completed device returns witnessed before this reply.
         // No command, path, credentials, target, approval or model draft.
@@ -541,7 +579,7 @@ export function createDirect(ctx, {
       // The model gets the same live availability as the admission gate.
       // This is a request projection, not a change to the tool registry.
       const held = occupied();
-      const records = history.read(undefined, base.interrupted, base.shared);
+      const records = history.read(undefined, base.interrupted, base.shared, base.inputs, base.reader);
       if (base.vault.size) for (const row of records) {
         if (row.actions) for (const call of row.actions) {
           const args = base.vault.get(call.id)?.args;
@@ -573,6 +611,13 @@ export function createDirect(ctx, {
         observedInput.input.seen = true;
         observedInput.input.ready = false;
       }
+      // A new message revokes old authority. The device's eventual receipt
+      // will wake the same chat. A live process still offers a stop decision.
+      const interruptedDevice = !observedInput && !held.has('channel') && base.privateAccess && !base.shared &&
+        base.places.size === 1 && base.places.has(base.owner) && sameChat(base.self, base.owner) &&
+        [...flight].find(b => b.scope.invalid() && b.scope.privateAccess && b.scope.identity === base.identity &&
+          b.calls.some(c => stages.get(c.id)?.phase === 'executing' &&
+            (isComputerTool(c.name) || isPhoneTool(c.name))));
       const messages = [createSystemMessage(systemNow(!!base.shared))];
       if (jobs.length && !base.shared) {
         // This request-local observation is independent of chat history.
@@ -585,21 +630,32 @@ export function createDirect(ctx, {
       // user's words, a file handle, a delivery, or a persisted history row.
       const view = base.experience;
       if (view && sameChat(base.self, base.owner) && !base.shared) {
-        const at = messages.findIndex(m => m.id === view.input);
-        if (at >= 0) {
-          if (!Object.hasOwn(view, 'past')) {
-            const visible = new Set(records.flatMap(r => r.arrival ?
-              [r.arrival.id, r.arrival.source?.callId, r.legacyReceipt] : r.returns?.map(m => m.toolCallId) ?? []));
-            const maxChars = Number(cfg.recall?.maxChars) > 0 ? Number(cfg.recall.maxChars) : 1200;
-            const found = box('experience', {
-              self: base.self, place: base.owner, words: base.material.words, visible, maxChars, event: view.event,
-            });
-            const text = Array.isArray(found?.past) && found.past.length && JSON.stringify({ past: found.past });
-            view.past = text && text.length <= maxChars ? text : undefined;
-            if (view.past) audit('direct-experience', { version: history.version, rows: found.past.length, chars: text.length });
+        const maxChars = Number(cfg.recall?.maxChars) > 0 ? Number(cfg.recall.maxChars) : 1200;
+        if (!view.checked && messages.some(m => m.id === view.input)) {
+          view.checked = true;
+          const visible = new Set(records.flatMap(r => r.arrival ?
+            [r.arrival.id, r.arrival.source?.callId, r.legacyReceipt] : r.returns?.map(m => m.toolCallId) ?? []));
+          const found = box('experience', {
+            self: base.self, place: base.owner, words: base.material.words, visible, maxChars, event: view.event,
+          });
+          const text = Array.isArray(found?.past) && found.past.length && JSON.stringify({ past: found.past });
+          if (text && text.length <= maxChars) {
+            // Keep the first association when the same finding is retrieved again.
+            if (!view.prior.has(text)) view.prior.set(text, view.input);
+            audit('direct-experience', { version: history.version, rows: found.past.length, chars: text.length });
           }
-          if (view.past) messages.splice(at, 0, createAssistantMessage({
-            source: { provider: 'dsh-dot', model: 'direct-history' }, content: [textBlock(view.past)],
+        }
+        let remaining = maxChars;
+        for (const [text, id] of [...view.prior].reverse()) {
+          const at = messages.findIndex(m => m.id === id && m.role === 'user');
+          if (at < 0) {
+            view.prior.delete(text);
+            continue;
+          }
+          if (text.length > remaining) continue;
+          remaining -= text.length;
+          messages.splice(at, 0, createAssistantMessage({
+            source: { provider: 'dsh-dot', model: 'direct-history' }, content: [textBlock(text)],
           }));
         }
       }
@@ -651,10 +707,17 @@ export function createDirect(ctx, {
       const start = performance.now();
       let openDelay;
       const onChunk = () => { openDelay ??= Math.max(PIPE_SETTLE_MS, performance.now() - start); };
-      const answer = await decide({ messages, tools: schemas, signal, onChunk }).catch(err => {
+      const generation = controller.generation;
+      audit('direct-model-start', { generation });
+      let answer;
+      try {
+        answer = await decide({ messages, tools: schemas, signal, onChunk });
+      } catch (err) {
         account(err?.usage);
         throw err;
-      });
+      } finally {
+        audit('direct-model-end', { generation, aborted: signal.aborted, completed: !!answer });
+      }
       account(answer.usage);
       if (closed || signal.aborted || current !== controller || channel.hasUnread() ||
           base.identity !== identity() || accepting || history.version !== controller.validThrough) return;
@@ -712,7 +775,8 @@ export function createDirect(ctx, {
               inputs: new Set(messages.filter(m => m.role === 'user').map(m => m.id)),
             };
           }
-          const run = track(act(calls, base, lookup === 0 ? exchanges : undefined, openDelay, observedInput, recovery));
+          const run = track(act(calls, base, lookup === 0 ? exchanges : undefined, openDelay,
+            observedInput || interruptedDevice, recovery));
           run.catch(err => fault('admission', err));
         } else audit('direct-busy', { count: calls.length });
         return;
@@ -787,9 +851,13 @@ export function createDirect(ctx, {
           spend.keep();
           publish();
           if (!busy()) onRest();
+          if (!foreground()) onQuiet?.();
         });
         publish();
-      } else publish();
+      } else {
+        publish();
+        if (!foreground()) onQuiet?.();
+      }
     });
   }
   async function boot() {
@@ -875,6 +943,7 @@ export function createDirect(ctx, {
     id, ready, snapshot, deliver, stop, confirmed, bubble, scope, alone, observe, arriving,
     register: def => kit.register(def), get busy() { return busy(); },
     get hasHistory() { return !!history?.version; },
+    get foreground() { return foreground(); },
     dropped: flush, // arriving already revoked the earlier decision, never discard newer facts
   };
 }

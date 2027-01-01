@@ -48,7 +48,10 @@ async function setup(t, steps, { delayed = false, quietMs = 1, reuse, nativeMemo
     else process.env.DSH_HOME = prev;
     if (!reuse) rmSync(home, { recursive: true, force: true });
   });
-  let receive, early, begin, trunk;
+  let receive, early, begin, trunk, notify;
+  root.provide('dshPhone', {
+    onNotification(fn) { notify = fn; return () => { notify = undefined; }; },
+  });
   const qq = {
     owner: '2', selfId: '1', connected: true,
     onMessage(fn, arriving) {
@@ -119,7 +122,7 @@ async function setup(t, steps, { delayed = false, quietMs = 1, reuse, nativeMemo
     ctx.tools.register(accountTool(ctx, vault));
     trunk = applyTrunk(ctx, { ...defaults, home, direct: true, herEffort: 'off' }, {
       logger: { info() {}, warn() {} },
-      deps: { createMemory: () => box, quietMs, sleep: async () => {}, audit: (type, data) => events.push({ type, data }) },
+      deps: { createMemory: () => box, quietMs, noticeMs: 3, sleep: async () => {}, audit: (type, data) => events.push({ type, data }) },
     });
   });
   const runtime = trunk.direct;
@@ -136,6 +139,7 @@ async function setup(t, steps, { delayed = false, quietMs = 1, reuse, nativeMemo
   if (!delayed) await runtime.ready;
   return {
     home, root, runtime, qq, peer, attempts, requests, observed, events, device, box, hold, hear, idle,
+    notice: (text, pkg = "sample.mail") => notify({ pkg, title: "收件箱", text }),
     start: () => begin(), listening: () => !!receive,
     history: () => JSON.parse(readFileSync(join(home, 'dsh-dot-direct.json'), 'utf8')),
   };
@@ -379,4 +383,204 @@ test('a private delivery carries device outcomes without commands or device cont
   assert.deepEqual(receipt.chat.devices, [{tool:'bash', returned:1, errors:0}]);
   assert(!JSON.stringify(receipt.chat).includes('LOCAL-ONLY'));
   assert(!JSON.stringify(receipt.chat).includes('notice.txt'));
+});
+
+test('a phone notice during private work keeps its original speaker, delivery and experience', async t => {
+  const h = await setup(t, [[read('reading')], [send('report', '文件读完了')], 'idle', 'idle']);
+  h.hear('帮我读完文件');
+  await until(() => h.device.length === 1, 'not started');
+  h.notice('图书馆已经开门');
+  await wait(16);
+  assert.equal(h.requests.length, 1);
+  h.device[0].stdout.write('RETURNED-CONTENT');
+  h.device[0].finish();
+  await h.idle(4);
+  assert.equal(h.device.length, 1);
+  assert.match(visible(h.requests[1]), /RETURNED-CONTENT/);
+  assert.doesNotMatch(visible(h.requests[1]), /图书馆已经开门/);
+  assert.deepEqual(h.peer, [{ to: 'user:2', value: '文件读完了' }]);
+  const reply = h.observed.find(e => e.kind === 'said');
+  assert.deepEqual(reply.chat.devices, [{ tool: 'bash', returned: 1, errors: 0 }]);
+  assert.equal(h.observed.filter(e => e.kind === 'notice').length, 1);
+  const notice = h.requests[3].messages.at(-1);
+  assert.equal(notice.source.replyTo, '');
+  assert.equal(notice.source.place, '');
+  assert.match(text(notice), /图书馆已经开门/);
+});
+
+test('a phone notice does not cancel ongoing generation or the send awaiting a receipt', async t => {
+  let gate;
+  const h = await setup(t, [async function* () {
+    await gate.promise;
+    yield { type: 'block-end', index: 0, block: send('reply', '你好') };
+    yield { type: 'finish', reason: { kind: 'tool-calls' } };
+  }, 'idle', 'idle']);
+  gate = h.hold();
+  h.hear('打声招呼');
+  await until(() => h.requests.length === 1, 'not thinking');
+  h.notice('送达之前');
+  await wait(16);
+  assert.equal(h.runtime.snapshot().stale, 0);
+  const receipt = h.hold();
+  h.qq.onSend = async () => { await receipt.promise; return { sent: 1 }; };
+  gate.resolve();
+  await until(() => h.attempts.length === 1, 'send missed');
+  h.notice('等待确认');
+  await wait(16);
+  assert.equal(h.requests.length, 1);
+  receipt.resolve();
+  await h.idle(3);
+  assert.deepEqual(h.attempts, [{ to: 'user:2', value: '你好' }]);
+  assert.equal(h.observed.filter(e => e.kind === 'notice').length, 1);
+  assert.match(visible(h.requests[2]), /送达之前.*\n.*等待确认/);
+  assert.doesNotMatch(visible(h.requests[1]), /送达之前|等待确认/);
+});
+
+for (const [name, contact] of [['group', group], ['stranger', other]]) {
+  test('a phone notice with a ' + name + ' cannot mix private context or borrow a recipient', async t => {
+    const h = await setup(t, [[read('reading')], [send('report', '读完了')], 'idle',
+      [send('unbound', '另一个消息')], 'idle']);
+    h.hear('公开委托', contact);
+    await until(() => h.device.length === 1, 'not started');
+    h.notice('内部手机通知');
+    await wait(16);
+    h.device[0].finish();
+    await h.idle(5);
+    for (const request of h.requests.slice(0, 3)) {
+      assert.doesNotMatch(visible(request), /内部手机通知|PRIVATE-BLOCK/);
+      assert(!request.tools.some(tool => tool.name === 'memory'));
+    }
+    assert.match(visible(h.requests[3]), /内部手机通知/);
+    assert.equal(h.requests[3].messages.at(-1).source.replyTo, '');
+    assert.deepEqual(h.peer, [{ to: name === 'group' ? 'group:7' : 'user:4', value: '读完了' }]);
+    assert.equal(h.attempts.length, 1);
+  });
+}
+
+test('a phone notice cannot outrank a real withdrawal while a tool is executing', async t => {
+  const h = await setup(t, [[read('reading')], 'idle', 'idle', 'idle']);
+  h.hear('读一下文件');
+  await until(() => h.device.length === 1, 'not started');
+  h.notice('另一个应用');
+  h.hear('别发了，我已经处理');
+  await until(() => h.requests.length >= 2, 'withdrawal lost');
+  assert.match(visible(h.requests[1]), /别发了/);
+  assert.doesNotMatch(visible(h.requests[1]), /另一个应用/);
+  h.device[0].finish();
+  await h.idle(4);
+  assert.equal(h.attempts.length, 0);
+  assert.equal(h.device.length, 1);
+  assert.equal(h.observed.filter(e => e.kind === 'notice').length, 1);
+  assert.equal(h.requests.at(-1).messages.at(-1).source.replyTo, '');
+});
+
+test('an idle phone notice gets a separate decision and no default recipient', async t => {
+  const h = await setup(t, [[send('hello', '收到')], 'idle', [send('automatic', '主动消息')], 'idle']);
+  h.hear('好呀');
+  await h.idle(2);
+  h.notice('系统时钟');
+  await h.idle(4);
+  assert.equal(h.requests[2].messages.at(-1).source.replyTo, '');
+  assert.match(visible(h.requests[2]), /系统时钟/);
+  assert.deepEqual(h.peer, [{ to: 'user:2', value: '收到' }]);
+  assert.equal(h.observed.filter(e => e.kind === 'notice').length, 1);
+});
+
+test('a phone notice in the QQ batching window cannot preempt a pending owner claim', async t => {
+  const h = await setup(t, [[send('report', '收到啦')], 'idle', 'idle'], {quietMs: 35});
+  h.hear('这是本人私聊');
+  h.notice('会员提醒');
+  await h.idle(3);
+  assert.match(visible(h.requests[0]), /本人私聊/);
+  assert.doesNotMatch(visible(h.requests[0]), /会员提醒/);
+  assert.deepEqual(h.peer, [{ to: 'user:2', value: '收到啦' }]);
+  assert.match(visible(h.requests.at(-1)), /会员提醒/);
+});
+
+test('a phone notice echo from QQ during work is still coalesced with its real arrival', async t => {
+  const h = await setup(t, [[read('reading')], [send('report', '结束')], 'idle']);
+  h.hear('查查假期');
+  await until(() => h.device.length === 1, 'not started');
+  h.notice('查查假期', 'com.tencent.mobileqq');
+  await wait(16);
+  h.device[0].finish();
+  await h.idle(3);
+  assert.equal(h.observed.filter(e => e.kind === 'notice').length, 0);
+  assert.deepEqual(h.peer, [{to:'user:2', value:'结束'}]);
+});
+
+test('a phone notice cannot rebind to a replacement QQ owner', async t => {
+  const h = await setup(t, [[read('reading')], 'idle', 'idle']);
+  h.hear('原委托');
+  await until(() => h.device.length === 1, 'not started');
+  h.notice('上一个账号的通知');
+  await wait(16);
+  h.qq.owner = '9';
+  h.hear('新账号');
+  await until(() => h.requests.length >= 2, 'replacement not admitted');
+  h.device[0].finish();
+  await h.idle(2);
+  assert.doesNotMatch(visible(h.requests[1]), /上一个账号的通知|原委托/);
+  assert.deepEqual(h.peer, []);
+  assert(!h.observed.some(e => e.kind === 'notice'));
+});
+
+test('a running background job does not keep a phone notice from reaching an idle conversation', async t => {
+  const launch = call('start', 'bash', { command: 'fixture', run_in_background: true });
+  const h = await setup(t, [[launch], 'idle', 'idle', 'idle']);
+  h.hear('后台跑一下');
+  await until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking, 'not launched');
+  h.notice('后台消息');
+  await until(() => h.requests.length === 3, 'notification blocked');
+  assert.equal(h.device[0].exited, false);
+  assert.equal(h.requests[2].messages.at(-1).source.replyTo, '');
+  assert.match(visible(h.requests[2]), /后台消息/);
+  h.device[0].finish();
+  await h.idle(4);
+});
+
+
+test('a private message supersedes a phone notice during generation and regains its own scope', async t => {
+  let gate;
+  const h = await setup(t, [async function* () {
+    await gate.promise;
+    yield { type: 'block-end', index: 0, block: send('obsolete', '提醒里的话') };
+    yield { type: 'finish', reason: { kind: 'tool-calls' } };
+  }, [read('file')], [send('answer', '处理好了')], 'idle']);
+  gate = h.hold();
+  h.notice('日历更新');
+  await until(() => h.requests.length === 1, 'no phone wake');
+  assert.equal(h.requests[0].messages.at(-1).source.replyTo, '');
+  h.hear('读一下刚才的记录');
+  await until(() => h.device.length === 1, 'no device');
+  const scope = h.runtime.scope();
+  assert.deepEqual([...scope.places], ['user:2']);
+  assert.equal(scope.to, 'user:2');
+  assert.equal(scope.material.id, h.requests[1].messages.at(-1).id);
+  assert.equal(scope.experience.input, scope.material.id);
+  h.device[0].finish();
+  gate.resolve();
+  await h.idle(4);
+  assert.equal(h.runtime.snapshot().stale, 1);
+  assert.deepEqual(h.peer, [{to: 'user:2', value: '处理好了'}]);
+  assert.deepEqual(h.observed.find(e => e.kind === 'said').chat.devices, [{ tool:'bash', returned:1, errors:0 }]);
+});
+
+test('a public message that interrupts a phone notice only obtains its own context', async t => {
+  let gate;
+  const h = await setup(t, [async function* () {
+    await gate.promise;
+    yield { type: 'block-end', index: 0, block: send('old', '拦截') };
+    yield { type: 'finish', reason: {kind:'tool-calls'} };
+  }, [send('reply', '你好')], 'idle']);
+  gate = h.hold();
+  h.notice('我的手机');
+  await until(() => h.requests.length === 1, 'no phone wake');
+  h.hear('问候', group);
+  await until(() => h.requests.length >= 2, 'no group');
+  gate.resolve();
+  await h.idle(3);
+  assert.deepEqual(h.peer, [{to:'group:7', value:'你好'}]);
+  assert.doesNotMatch(visible(h.requests[1]), /我的手机|PRIVATE-/);
+  assert.equal(h.requests[1].messages.at(-1).source.replyTo, 'group:7');
 });

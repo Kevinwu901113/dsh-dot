@@ -589,6 +589,7 @@ export function createDirectTools(ctx, {
       exec.dotAuthorization = (operation, approval) => call.authorization?.(exec, operation, approval, target);
     }
     exec.dotCurrent = () => !lifetime.signal.aborted && !exec.signal.aborted && (!current || current() === true);
+    if (exec.name === 'read') exec.dotRetainRead = call.retainRead;
     const decision = call.before?.(exec);
     const why = decision?.then ? await decision : decision;
     if (why) throw Error(why);
@@ -599,6 +600,7 @@ export function createDirectTools(ctx, {
     exec.dotObserve = progress(exec);
     const pending = exec.definition.dotPending?.(exec.arguments);
     call.onStage?.(exec.callId, 'executing', undefined, pending);
+    audit('direct-tool-start', { session: id, tool: exec.name, callId: exec.callId });
     return next();
   });
   scope.ctx.on('tools/result', (exec, result) => {
@@ -627,11 +629,11 @@ export function createDirectTools(ctx, {
         } } }];
       });
     },
-    async execute({ calls, signal, before, current, onProgress, onStage, privateAccess, observations, approvalSignal, available, authorization, permitted }) {
+    async execute({ calls, signal, before, current, retainRead, onProgress, onStage, privateAccess, observations, approvalSignal, available, authorization, permitted }) {
       const declarations = await definitions();
       const toolStep = ToolStep.capture({ getAll: () => declarations }, key);
       const cancel = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
-      const outcome = await active.run({ session: mounted, before, current, onProgress, onStage, privateAccess, observations, approvalSignal, available, authorization, permitted }, () => local.execute({ calls, signal: cancel, agent: key, toolStep }));
+      const outcome = await active.run({ session: mounted, before, current, retainRead, onProgress, onStage, privateAccess, observations, approvalSignal, available, authorization, permitted }, () => local.execute({ calls, signal: cancel, agent: key, toolStep }));
       computer.announce(outcome.results);
       return outcome;
     },

@@ -208,3 +208,29 @@ test('private phone and browser addresses cannot displace a pending terminal', (
   const withoutPeer = projectHistory(rows, undefined, new Map(), stages);
   assert(pending(withoutPeer).every(item => Array.isArray(item)));
 });
+
+test('a desktop interruption preserves the same verified device reference as a private QQ input', () => {
+  const desk = () => input({ place: 'dsh', replyTo: 'owner' });
+  const a = call('a', 'phone_tap', { target: '[2]' });
+  const b = call('b', 'browser_act', { do: 'click', target: 'e12' });
+  for (const [first, second] of [[desk(), desk()], [desk(), input()], [input(), desk()]]) {
+    for (const device of [a, b]) {
+      const view = project([first, { actions: [device] }, second], running(device));
+      assert.deepEqual(pending(view)[0], { id: device.id, name: device.name, arguments: device.arguments, phase: 'executing' });
+      assert.equal(view.filter(m => m.role === 'tool').length, 0);
+    }
+  }
+  for (const other of [input({ place: 'dsh', replyTo: 'user:3' }), input({ place: 'dsh', self: '8', replyTo: 'owner' })]) {
+    const view = project([desk(), { actions: [a] }, other], running(a));
+    assert.deepEqual(pending(view)[0], ['a', 'phone_tap', 'executing']);
+  }
+});
+
+test('an interrupted desktop command cannot expose credential material in a pending summary', () => {
+  const desk = () => input({ place: 'dsh', replyTo: 'owner' });
+  const action = call('a', 'bash', { command: 'printf password=private-body' });
+  const stages = new Map([['a', { phase: 'executing' }]]);
+  const view = project([desk(), { actions: [action] }, desk()], stages);
+  assert.deepEqual(pending(view)[0], ['a', 'bash', 'executing']);
+  assert.doesNotMatch(JSON.stringify(view), /private-body/);
+});

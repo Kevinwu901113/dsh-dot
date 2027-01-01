@@ -3,6 +3,7 @@
 import { createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm';
 import { head, tail as lastChars } from '../cut.js';
 import { rejectReason } from '../memory-main/store.js';
+import { isComputerTool, isPhoneTool } from '../tool-prefixes.js';
 import { beforeRecall, bubbleLines, sentText } from './text.js';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
@@ -504,9 +505,29 @@ function overlapStart(rows, cuts, current, account) {
   return current;
 }
 
+// A receipt can arrive just before the next utterance. Its native group
+// already has a cut, but the conversation that led to it is still live.
+// Only inputs admitted in this exchange can move that cut back.
+function liveStart(rows, cuts, current, account, inputs) {
+  if (!account || !inputs?.size) return;
+  const [self, owner] = JSON.parse(account);
+  let start;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (!isUser(rows[i])) continue;
+    const { id, source, content } = rows[i].arrival;
+    const desktop = source?.place === 'dsh' && source.replyTo === 'owner';
+    const chat = source?.place === 'user:' + owner && source.replyTo === source.place;
+    if (!inputs.has(id) || source?.kind !== 'dsh-dot' || source.form !== 'trunk-message' ||
+        source.self !== self || source.idle || (!desktop && !chat) ||
+        content.some(b => b.type !== 'text' || rejectReason(b.text) === 'secret')) break;
+    if (i < current && cuts.includes(i)) start = i;
+  }
+  return start;
+}
+
 // A large device result should not push the live request out of context. Keep the native call
 // and result identities and label omissions explicitly. The full result stays on disk.
-function windowOf(rows, limit, recovered, account, interrupted) {
+function windowOf(rows, limit, recovered, account, interrupted, inputs) {
   if (limit < 2) return [];
   const delivery = new Map();
   if (rows.some(r => r.delivery)) {
@@ -529,7 +550,8 @@ function windowOf(rows, limit, recovered, account, interrupted) {
   const recent = tail(rows, limit, recovered, false, indexed);
   if (!latest || recent.length === rows.length) return recent;
   const { cuts, current: startOfInput } = indexed;
-  const start = overlapStart(rows, cuts, startOfInput, account);
+  const start = liveStart(rows, cuts, startOfInput, account, inputs) ??
+    overlapStart(rows, cuts, startOfInput, account);
   if (start < startOfInput && start < rows.length - recent.length) {
     // Older calls may contain large arguments or images that cannot be
     // excerpted. They must never make a previously readable input fail.
@@ -777,11 +799,15 @@ export function createDirectHistory(file, { legacy, evidence, logger, sensitive,
       if (!isUser(records.at(-1) ?? {})) return;
       return privateExchanges(visible(), records, maxBytes, recovered, state.active, false, observed);
     },
-    read(limit = maxBytes, interrupted, shared) {
+    read(limit = maxBytes, interrupted, shared, inputs, reader) {
       if (!Number.isSafeInteger(limit) || limit < 0) throw new RangeError('Invalid Dot history budget');
-      const rows = visible();
+      let rows = visible();
+      // Restore the original receipt at its call site before sizing the
+      // window. A different audience never sees transient private bytes.
+      if (reader?.size && !shared) rows = rows.map(row => row.returns ?
+        { ...row, returns: row.returns.map(r => reader.get(r.toolCallId) ?? r) } : row);
       return structuredClone(windowOf(shared ? sharedRows(rows, shared) : rows,
-        limit, recovered, state.active, interrupted));
+        limit, recovered, state.active, interrupted, shared ? undefined : inputs));
     },
   };
 }
@@ -794,13 +820,17 @@ function privateInterval(records, groups, peer) {
   for (const [i, row] of records.entries()) {
     if (isUser(row)) {
       const src = row.arrival.source;
-      if (src?.self !== peer.self || src.place !== peer.owner || src.replyTo !== peer.owner || src.idle) {
+      const desktop = src?.place === 'dsh' && src.replyTo === 'owner';
+      const chat = src?.place === peer.owner && src.replyTo === peer.owner;
+      if (src?.self !== peer.self || src.kind !== 'dsh-dot' || src.form !== 'trunk-message' ||
+          (!desktop && !chat) || src.idle) {
         from = until = command = interrupted = undefined;
         continue;
       }
       from ??= i;
       until = i;
-      if (command && (groups.get(command.id).end ?? Infinity) > i) interrupted = command;
+      if (command && (groups.get(command.id).end ?? Infinity) > i &&
+          rejectReason(command.arguments) !== 'secret') interrupted = command;
     } else if (from !== undefined && row.actions?.length === 1 && row.actions[0].name === 'bash') {
       command = row.actions[0];
     }
@@ -852,6 +882,11 @@ export function projectHistory(records, selection, partial = new Map(), stages =
         const ready = reads ? row.actions.filter(a => stages.get(a.id)?.result) : row.actions;
         const calls = ready.map(call => {
           const stage = stages.get(call.id);
+          // Pending evidence may include a status or screen. Even with that
+          // evidence, never expose the original URL, payload or typed text.
+          if (partial.has(call.id) && (isPhoneTool(call.name) || isComputerTool(call.name))) {
+            return { ...call, arguments: '{}' };
+          }
           if (!stage || partial.has(call.id) || (stage.result && call.name !== 'send')) return call;
           return { ...call, arguments: '{}' };
         });

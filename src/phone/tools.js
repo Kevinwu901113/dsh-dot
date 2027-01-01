@@ -639,7 +639,7 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
       const line = said(`key.${key}`), out = await done(await settled(), line, before);
       return key === 'enter' ? { ...out, receipt: line } : out;
     },
-    async phone_open(a, check) {
+    async phone_open(a, check, report) {
       const before = shown;
       const guard = check ? [check] : [];
       if (has(a.link)) {
@@ -662,9 +662,12 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
       }
       check?.();
       await backend.launch(f.app.pkg, ...guard);
+      // The launch request returned. A subsequent screen will tell us
+      // which app is actually in front, even if the request was redirected.
+      report?.(JSON.stringify({ launchReturned: f.app.pkg }));
       return done(await settled({ opening: f.app }), said(a.fresh ? 'requested.fresh' : 'requested', { app: appLine(f.app) }), before, a.image);
     },
-    async phone_wait(a) {
+    async phone_wait(a, _check, report) {
       const before = shown;
       const want = has(a.appear) ? String(a.appear) : '', gone = has(a.gone) ? String(a.gone) : '';
       const limit = Math.min(WAIT_MAX_S, Math.max(1, Number(a.seconds) > 0 ? Number(a.seconds) : want || gone ? 15 : 3));
@@ -704,6 +707,10 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
         }
         const left = limit * 1000 - (now() - start);
         if (left <= 0 || (visual && !backend.recognize) || (seen && !sameWindow(seen, r))) break;
+        if (report && r.view?.list.length) {
+          report([appLine(r.app), screenText(r.view)].join('\n'));
+          report = undefined;
+        }
         await sleep(Math.min(left, box ? 25 : backend.settle ? 140 : 1000));
       }
       if (!r.view?.list.length || (gone && !seen)) {
@@ -756,7 +763,7 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
       const check = exec?.dotCurrent || exec?.signal ? () => {
         if (exec.dotCurrent?.() === false || exec.signal?.aborted) throw Error('判断已失效，停止后续手机动作');
       } : undefined;
-      try { return await tools[tool](a, check); } catch (err) {
+      try { return await tools[tool](a, check, exec?.dotObserve); } catch (err) {
         audit({ kind: 'phone-tool-error', tool, error: String(err?.message ?? err).slice(0, 300) });
         const r = await read(), why = String(err?.message ?? err).split('\n')[0].slice(0, 200);
         if (err?.unknown) return { ...await done(r, why, shown, a.image), error: true, receipt: why };

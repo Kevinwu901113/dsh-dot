@@ -213,6 +213,34 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
     return mark;
   }
 
+  // The main document's HTTP response precedes DOM readiness. Listen only
+  // during this navigation and let the original goto own the final outcome.
+  async function navigate(p, url, report) {
+    const goto = () => p.goto(url, { waitUntil: 'domcontentloaded', timeout: NAV_MS });
+    if (!report || typeof p.off !== 'function') return goto();
+    const receive = response => {
+      try {
+        const request = response.request();
+        if (!request.isNavigationRequest() || request.frame() !== p.mainFrame()) return;
+        const status = response.status();
+        if (status >= 300 && status < 400) return;
+        // The user can navigate the same tab. Only follow this request's
+        // redirect chain, comparing URLs before the fragment is applied.
+        let first = request;
+        for (let prior; (prior = first.redirectedFrom());) first = prior;
+        const target = new URL(url);
+        target.hash = '';
+        if (first.url() !== target.href) return;
+        const final = new URL(response.url());
+        if (final.protocol === 'http:' || final.protocol === 'https:') {
+          report(JSON.stringify({ httpStatus: status, origin: final.origin }));
+        }
+      } catch { /* an unavailable frame cannot supply observation evidence */ }
+    };
+    p.on('response', receive);
+    try { await goto(); } finally { p.off('response', receive); }
+  }
+
   return {
     ready,
     async read(check) {
@@ -231,10 +259,10 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
       await p.waitForLoadState('domcontentloaded', { timeout: SETTLE_MS }).catch(() => {});
       await new Promise((r) => setTimeout(r, 400));
     },
-    async open(url, check) {
+    async open(url, check, report) {
       const p = await page(check, true);
       check?.();
-      await p.goto(url, { waitUntil: 'domcontentloaded', timeout: NAV_MS });
+      await navigate(p, url, report);
     },
     async back(check) {
       const p = await page(check);
@@ -251,13 +279,13 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
       check?.();
       await p.reload({ waitUntil: 'domcontentloaded', timeout: NAV_MS });
     },
-    async newTab(url, check) {
+    async newTab(url, check, report) {
       await connect(true);
       check?.();
       const p = await context.newPage();
       check?.();
       active = p;
-      await p.goto(url, { waitUntil: 'domcontentloaded', timeout: NAV_MS });
+      await navigate(p, url, report);
     },
     async switchTab(i, check, expectedPageId) {
       await connect();

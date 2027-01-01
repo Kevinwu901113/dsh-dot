@@ -59,11 +59,15 @@ function fileTool(ctx, herDir, name) {
         // Publish a file observation only if the content and the observed
         // version belong to the same stable read.
         const after = await fs.stat(target, exec.signal);
-        currentCall(exec);
+        exec.signal.throwIfAborted();
+        const current = exec.dotCurrent?.() !== false;
+        if (!current && !exec.dotRetainRead?.()) throw Error('现场已改变，操作未提交');
         if (info.version == null || (after && after.version == null)) throw Error('无法核验读取的文件版本');
         if (!after || after.type !== 'file' || after.size !== info.size || after.version !== info.version)
           throw Error('读取期间文件发生变化，未取得一致版本');
-        observe(info.version);
+        // An interrupted read may return the bytes already acquired for
+        // this reader. Do not mint a fresh write observation for them.
+        if (current) observe(info.version);
         const lines = data.split(/\r?\n/);
         const start = (args.offset ?? 1) - 1;
         const end = Math.min(lines.length, start + (args.limit ?? 2000));

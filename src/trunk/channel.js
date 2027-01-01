@@ -230,6 +230,7 @@ export function createChannel({ qq, deliver, replyTo, onBubble, onArrival, onDro
     const to = String(args.to ?? '').trim() || from;
     if (!to) return refused(prompt('dot.trunk.send.nowhere').trim());
     const key = placeKey(to, q.owner);
+    if (scope()?.reader?.size && key !== placeKey('owner', q.owner)) return refused('这次读取的内容仅限本人');
     if (scope()?.vault?.size && key !== placeKey('owner', q.owner)) return refused('本次查看的账号资料仅限本人');
     if (!key) return refused(prompt('dot.trunk.send.to', { to }).trim());
     // qq.send splits a text on <sep/> (several bubbles in one text): a bubble here is one

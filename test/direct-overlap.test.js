@@ -76,3 +76,44 @@ test('a recovered pending call does not tie a new question to an older one', t =
   for (const r of [user('current'), action('b'),result('b',long)]) restored.append(r);
   assert.deepEqual(inputs(restored.read()), ['current']);
 });
+
+test('a finished page before an interruption stays tied to this live private exchange', t => {
+  const h = fixture(t);
+  const first = user('坐捷运去展馆，哪站下车？');
+  const chat = user('你喜欢坐车看展吗？');
+  const page = (id, size) => [
+    { actions: [{ type: 'tool-call', name: 'web_fetch', id, arguments: '{}' }] },
+    result(id, 'a'.repeat(size - 12) + '车站与步行时间'),
+  ];
+  const earlier = user('先前已结束的谈话');
+  for (const row of [earlier, ...page('before', 49932), first, ...page('a', 49932), chat,
+    ...page('b', 15356), ...page('c', 49932), ...page('d', 17000)]) h.append(row);
+  const bytes = readFileSync(h.file);
+  assert.deepEqual(inputs(h.read()), ['你喜欢坐车看展吗？']);
+  const admitted = new Set([first.arrival.id, chat.arrival.id]);
+  const view = h.read(undefined, undefined, undefined, admitted);
+  assert.deepEqual(inputs(view), ['坐捷运去展馆，哪站下车？', '你喜欢坐车看展吗？']);
+  assert.ok(Buffer.byteLength(JSON.stringify(view)) <= 128 * 1024);
+  const tools = projectHistory(view).filter(m => m.role === 'tool');
+  assert.deepEqual(tools.map(m => m.toolCallId), ['a', 'b', 'c', 'd']);
+  assert.match(tools.at(-1).content[0].text, /车站与步行时间/);
+  assert.deepEqual(readFileSync(h.file), bytes);
+  assert.deepEqual(inputs(createDirectHistory(h.file).read()), ['你喜欢坐车看展吗？']);
+  const later = user('换一件事');
+  h.append(later);
+  for (const r of page('new', 49932)) h.append(r);
+  assert.deepEqual(inputs(h.read(undefined, undefined, undefined, new Set([later.arrival.id]))), ['换一件事']);
+});
+
+test('a live span stops at the first unknown source or changed audience', t => {
+  for (const barrier of [user('这里是群', 'group:3'), user('系统通知', '', {replyTo:''}),
+    user('换号', 'dsh', {self:'3'}), user('未确认的输入'), user('密码')]) {
+    const h = fixture(t);
+    const first = user('第一句'), next = user('新的问题');
+    for (const r of [first, action('a'), result('a', long), barrier, next, action('b'), result('b', long)]) h.append(r);
+    const scope = new Set([first.arrival.id, next.arrival.id]);
+    if (barrier.arrival.content[0].text !== '未确认的输入') scope.add(barrier.arrival.id);
+    const view = h.read(undefined, undefined, undefined, scope);
+    assert.deepEqual(inputs(view), ['新的问题']);
+  }
+});

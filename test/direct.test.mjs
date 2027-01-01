@@ -788,8 +788,8 @@ const saved = (h, id) => {
   return state.accounts[state.active].find(row => row.returns?.some(m => m.toolCallId === id));
 };
 
-async function fileScene(t, steps, { fast = false, fail = false } = {}) {
-  const h = await setup(t, steps, { delayed: true });
+async function fileScene(t, steps, { fast = false, fail = false, quietMs = 1 } = {}) {
+  const h = await setup(t, steps, { delayed: true, quietMs });
   const dir = join(h.home, 'her');
   const north = join(dir, 'north.txt'), west = join(dir, 'west.txt');
   writeFileSync(north, '北门 817');
@@ -1588,4 +1588,226 @@ test('withdrawal cancels an in-progress correction of a truncated response', asy
   assert.deepEqual(h.device, []);
   assert.deepEqual(h.attempts, []);
   assert.doesNotMatch(visible(h.requests[2]), /max-tokens/);
+});
+
+for (const origin of ['dsh', 'user:2']) {
+  test('an interrupted private lookup keeps its source evidence through delivery on ' + origin, async t => {
+    const h = await setup(t, [[read('pending')], [send('chat', '我也喜欢窗边的光')], [quiet('pause')],
+      [send('answer', '书名和作者都找到了')], [quiet('done')], 'idle']);
+    const ask = words => origin === 'dsh'
+      ? h.runtime.deliver({ kind: 'message', from: 'owner', place: 'dsh', replyTo: 'owner', text: '[他]：' + words },
+        { words: [words] })
+      : h.hear(words);
+    const remembered = '那篇昨天推荐的散文是《桥》';
+    h.box.experience = ({ words }) => words.includes('帮我找昨天的散文') ?
+      { past: [{ at: 123, who: 'her', said: remembered }] } : undefined;
+    await ask('帮我找昨天的散文');
+    await until(() => h.device.length === 1, 'the first action did not begin');
+    await ask('你喜欢坐窗边吗？');
+    await until(() => h.requests.length === 3 && h.peer.length === 1 &&
+      h.runtime.snapshot().inFlight === 1 && !h.runtime.snapshot().thinking, 'failed to finish the live chat');
+    const during = h.requests[1].messages;
+    const anchor = during.findIndex(m => m.role === 'user' && text(m).includes('帮我找昨天'));
+    const before = during[anchor - 1];
+    assert.equal(before?.role, 'assistant');
+    assert.match(text(before), /昨天推荐的散文/);
+    assert.match(visible(h.requests[1]), /你喜欢坐窗边吗/);
+    assert.equal(h.device.length, 1);
+    h.device[0].stdout.write('原文与作者');
+    h.device[0].finish();
+    await h.idle(5);
+    assert.match(visible(h.requests[3]), /昨天推荐的散文/);
+    assert.match(visible(h.requests[3]), /原文与作者/);
+    assert.equal(h.device.length, 1);
+    assert.deepEqual(h.peer.map(p => p.value), ['我也喜欢窗边的光', '书名和作者都找到了']);
+    assert(!JSON.stringify(h.history()).includes(remembered));
+    await ask('明天想吃什么？');
+    await h.idle(6);
+    assert(!visible(h.requests[5]).includes(remembered));
+  });
+}
+
+test('withdrawal during a lookup cannot replay a pending answer, even with earlier evidence', async t => {
+  const h = await setup(t, [[read('a')], [quiet('pause')], [quiet('close')], 'idle']);
+  h.box.experience = ({ words }) => words.includes('查上次那条通知') ?
+    { past: [{ at: 123, who: 'her', said: '上次是东门' }] } : undefined;
+  h.hear('查上次那条通知');
+  await until(() => h.device.length === 1, 'device not running');
+  h.hear('不用发了，我已经知道了');
+  await until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking, 'withdrawal not received');
+  h.device[0].stdout.write('现在是西门');
+  h.device[0].finish();
+  await h.idle(3);
+  assert.match(visible(h.requests[2]), /现在是西门/);
+  assert.match(visible(h.requests[2]), /不用发了/);
+  assert.equal(h.device.length, 1);
+  assert.deepEqual(h.attempts, []);
+  h.hear('午饭想吃什么？');
+  await h.idle(4);
+  assert.doesNotMatch(visible(h.requests[3]), /上次是东门/);
+});
+
+test('a bound recollection follows neither a different owner nor a new personal session', async t => {
+  const h = await setup(t, [[read('a')], 'idle', 'idle']);
+  h.box.experience = ({ words }) => words.includes('看上次的记录') ?
+    { past: [{ at: 123, who: 'her', said: '仅本人原话' }] } : undefined;
+  h.hear('看上次的记录');
+  await until(() => h.device.length === 1, 'device not running');
+  h.qq.owner = '3';
+  h.hear('你在做什么？');
+  await until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking, 'new owner missing');
+  h.device[0].finish();
+  await h.idle(2);
+  assert.doesNotMatch(visible(h.requests[1]), /仅本人原话|看上次的记录/);
+  assert.deepEqual(h.attempts, []);
+});
+
+test('a live private recall stays bounded and unique through several interruptions', async t => {
+  const h = await setup(t, [[read('a')], 'idle', 'idle', 'idle']);
+  const reply = { past: [{ at: 123, who: 'her', said: '旧通知' }] };
+  h.box.experience = () => reply;
+  h.hear('查一下');
+  await until(() => h.device.length === 1, 'device not running');
+  h.hear('还有一个问题');
+  await until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking, 'interruption missing');
+  h.hear('你怎么想？');
+  await until(() => h.requests.length === 3 && !h.runtime.snapshot().thinking, 'second interruption missing');
+  h.device[0].finish();
+  await h.idle(4);
+  for (const request of h.requests) {
+    const past = request.messages.filter(m => m.role === 'assistant' && text(m).includes('旧通知'));
+    assert.equal(past.length, 1);
+  }
+  assert.equal(h.device.length, 1);
+  assert(!JSON.stringify(h.history()).includes('旧通知'));
+});
+
+
+test('a private acknowledgement can be followed by an independent stop before the process returns', async t => {
+  const h = await setup(t, [
+    [read('front')], [send('ack', '好，我来停掉。')], [kill('stop', 'front')], [quiet('hold')], 'idle',
+  ]);
+  h.hear('帮我跑一下。');
+  await until(() => h.device.length === 1, 'missing process');
+  await wait(80);
+  assert.equal(h.requests.length, 1);
+  h.hear('不用了，现在停止。');
+  await until(() => h.requests.length === 4 && h.runtime.snapshot().inFlight === 1, 'missing stop decision');
+  assert.equal(h.device[0].stops, 1);
+  assert.equal(h.device[0].exited, false);
+  assert.equal(h.device.length, 1);
+  assert.deepEqual(h.peer.map(m => m.value), ['好，我来停掉。']);
+  h.device[0].finish({ signal: 'SIGTERM' });
+  await h.idle(5);
+  assert.equal(h.device[0].stops, 1);
+  assert.equal(h.runtime.snapshot().progress, 0);
+});
+
+test('a completed private read survives a new question without renewing write evidence', async t => {
+  const { h, gates, reads } = await fileScene(t, [
+    [fileRead('first')], [quiet('waiting')], [quiet('listening')], [send('reply', '北门 817。')], 'idle',
+  ]);
+  let observed = 0;
+  h.root.on('fs/observed', () => { observed++; });
+  await whileReading(h, 2);
+  h.hear('顺便聊聊午饭呀');
+  await whileReading(h, 3);
+  gates[0].resolve();
+  await h.idle(5);
+  assert.equal(reads.length, 1);
+  assert.match(text(receipt(h.requests[3], 'first')), /北门 817/);
+  assert.doesNotMatch(text(saved(h, 'first').returns[0]), /817/);
+  assert.equal(observed, 0);
+  assert.deepEqual(delivered(h), ['北门 817。']);
+});
+
+test('an interrupted file still requires the same version', async t => {
+  const { h, gates, reads, north } = await fileScene(t, [
+    [fileRead('first')], [quiet('waiting')], [quiet('listening')], 'idle',
+  ]);
+  await whileReading(h, 2);
+  h.hear('顺便聊聊午饭呀');
+  await whileReading(h, 3);
+  writeFileSync(north, '北门 819');
+  gates[0].resolve();
+  await h.idle(4);
+  assert.equal(reads.length, 1);
+  const result = receipt(h.requests[3], 'first');
+  assert.equal(result.isError, true);
+  assert.doesNotMatch(text(result), /817|819/);
+});
+
+test('a second large page after a desktop interruption still shows the first request and the change', async t => {
+  const fetch = id => call(id, 'web_fetch', { url: 'https://example.invalid/' + id });
+  let pause;
+  const h = await setup(t, [[fetch('first')], async function* () {
+    await pause.promise;
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  }, [fetch('second')], [fetch('third')], [quiet('end')], [fetch('next')], [quiet('stop')]]);
+  pause = h.hold();
+  const visits = [];
+  h.root.provide('web', {
+    fetchReady: () => true,
+    fetch: async ({ url }) => {
+      visits.push(url);
+      return { url, statusCode: 200, body: { kind: 'text', content: '正文'.repeat(24000) + '完整的末尾' } };
+    },
+  });
+  const ask = words => h.runtime.deliver({kind:'message', from:'owner', place:'dsh', replyTo:'owner',
+    text:'[他]：' + words}, { words: [words] });
+  await ask('查去美术馆的交通');
+  await until(() => h.requests.length === 2, 'first page missing');
+  await ask('改成只查地铁。你喜欢坐车吗？');
+  await until(() => h.requests.length >= 3, 'interruption lost');
+  pause.resolve();
+  await h.idle(5);
+  const request = h.requests[4];
+  assert.match(visible(request), /查去美术馆的交通/);
+  assert.match(visible(request), /改成只查地铁/);
+  assert.deepEqual(request.messages.filter(m => m.role === 'tool').map(m => m.toolCallId), ['first','second','third']);
+  assert.match(text(request.messages.at(-1)), /完整的末尾/);
+  assert.equal(visits.length, 3);
+  await ask('另找一件事');
+  await h.idle(7);
+  assert.doesNotMatch(visible(h.requests[6]), /查去美术馆的交通|改成只查地铁/);
+  assert.equal(visits.length, 4);
+});
+
+test('the owner speaking while a read returns preserves the observation only for this recipient', async t => {
+  const { h, reads, gates } = await fileScene(t, [
+    [fileRead('first')], [quiet('wait')], [call('foreign', 'send', { to: 'group:7', bubbles: ['北门 817'] })], 'idle', 'idle',
+  ], { quietMs: 130 });
+  await whileReading(h, 2);
+  h.hear('先聊两句');
+  gates[0].resolve();
+  await until(() => saved(h, 'first'), 'read not recorded');
+  assert.equal(h.requests.length, 2);
+  await h.idle(4);
+  assert.equal(reads.length, 1);
+  assert.match(text(receipt(h.requests[2], 'first')), /北门 817/);
+  assert.deepEqual(h.attempts, []);
+  assert.doesNotMatch(JSON.stringify(saved(h, 'first')), /817/);
+  h.hear('新一轮');
+  await h.idle(5);
+  assert.doesNotMatch(text(receipt(h.requests[4], 'first')), /817/);
+});
+
+test('a brief VM tail is coalesced using the actual opening delay without delaying its terminal event', async t => {
+  const h = await setup(t, [async function* () {
+    await wait(220);
+    yield { type: 'block-end', index: 0, block: read('brief') };
+    yield { type: 'finish', reason: { kind: 'tool-calls' } };
+  }, 'idle']);
+  h.hear('看一眼结果。');
+  await until(() => h.device.length === 1, 'missing VM');
+  h.device[0].stdout.write('items 12');
+  await wait(75);
+  assert.equal(h.requests.length, 1);
+  h.device[0].finish();
+  await h.idle(2);
+  assert.equal(h.runtime.snapshot().progress, 0);
+  assert.match(visible(h.requests[1]), /items 12/);
+  const times = h.events.filter(e => /^direct-model-(start|end)$/.test(e.type));
+  assert.deepEqual(times.map(e => e.data.generation), [1, 1, 2, 2]);
+  assert.deepEqual(h.events.filter(e => e.type === 'direct-tool-start').map(e => e.data.callId), ['brief']);
 });

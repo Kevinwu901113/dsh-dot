@@ -357,16 +357,25 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   ctx.effect(() => () => channel.stop(), 'dsh-dot/trunk: batches waiting');
   // What her phone shows her (the phone says which apps count): the notifications of a second or two as one message.
   const notices = []; let noticeTimer = null;
+  const binding = () => JSON.stringify([qq()?.selfId, qq()?.owner]);
   const flushNotices = () => {
     noticeTimer = null;
     const twice = (n) => n.pkg === QQ_APP && Boolean(n.text) && viaQq.some((q) => now() - q.at < 120_000 && (q.text === n.text || q.text.endsWith(n.text)));
-    const kept = notices.splice(0).filter((n) => !twice(n));
+    const identity = binding();
+    const kept = notices.splice(0).filter(n => !twice(n) && (!direct || n.binding === identity));
     if (!kept.length) return;
+    // A phone notification has no QQ sender. Keep it at the source while
+    // a conversation is live. On its own wake it has no default address.
+    if (runtime?.foreground) { notices.push(...kept); return; }
     const text = kept.map((n) => `${n.pkg}：${[n.title, n.text].filter(Boolean).join(' — ')}`).join('\n');
-    deliver({ kind: 'notice', label: prompt('dot.trunk.notice.label').trim(), text }).catch((err) => logger.warn(`trunk: phone notification not delivered: ${err.message}`));
+    deliver({ kind: 'notice', at: kept[0].at, label: prompt('dot.trunk.notice.label').trim(), text }).catch((err) => logger.warn(`trunk: phone notification not delivered: ${err.message}`));
+  };
+  const resumeNotices = () => {
+    if (notices.length && !noticeTimer) flushNotices();
   };
   ctx.inject(['dshPhone'], (c) => c.effect(() => c.dshPhone.onNotification?.((n) => {
-    notices.push({ pkg: String(n.pkg ?? ''), title: preview(String(n.title ?? ''), 80), text: preview(String(n.text ?? ''), 300) });
+    notices.push({ pkg: String(n.pkg ?? ''), title: preview(String(n.title ?? ''), 80), text: preview(String(n.text ?? ''), 300),
+      at: now(), binding: binding() });
     if (!noticeTimer) { noticeTimer = setTimeout(flushNotices, deps.noticeMs ?? 1500); noticeTimer.unref?.(); }
   }) ?? (() => {}), 'dsh-dot/trunk: phone notifications'));
   ctx.effect(() => () => { clearTimeout(noticeTimer); }, 'dsh-dot/trunk: notifications waiting');
@@ -468,7 +477,7 @@ export function applyTrunk(ctx, cfg, { logger, deps = {} }) {
   if (direct) {
     runtime = createDirect(ctx, {
       cfg, home, herDir, store, channel, qq, memory, memoryCheck, memoryTools, tools, valve, observed, recall, box,
-      sameChat, privateChat, reply, rememberReminder, spend, systemNow, audit, logger, now, probe, onRest,
+      sameChat, privateChat, reply, rememberReminder, spend, systemNow, audit, logger, now, probe, onRest, onQuiet: resumeNotices,
       onContext: u => { context = Number(u.inputTokens ?? 0) + Number(u.cacheReadTokens ?? 0) + Number(u.cacheWriteTokens ?? 0); },
     });
     return mount();
