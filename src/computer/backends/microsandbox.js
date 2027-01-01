@@ -2,6 +2,7 @@
 // inside the `microsandbox` npm package, so users need no Docker or other separate install.
 // msb boots its own agent as PID 1 and does not run the image ENTRYPOINT; the AIO services are
 // therefore started with `msb exec -d` (a runtime-owned job) after create/start.
+import { envFlags, serviceFlags, waitPrefix } from './guest.js';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -22,7 +23,7 @@ export const msbHome = (config = {}) => settingPath(config.home) || process.env.
  * A blocked registry (ghcr.io from mainland China without a proxy) makes `msb pull` hang for a long
  * time; ask the registry first (any HTTP answer, 401 included, means reachable) and fail in seconds.
  */
-async function registryReachable(image, run = (cmd, args, opts) => promisify(execFile)(cmd, args, opts)) {
+async function registryReachable(image, run = execFileAsync) {
   const host = String(image).split('/')[0];
   if (!host.includes('.')) return true; // Docker Hub short names: let msb handle it
   try {
@@ -69,12 +70,6 @@ function guestPath(hostPath) {
   if (process.platform !== 'win32') return hostPath;
   const m = /^([A-Za-z]):[\\/]?(.*)$/.exec(hostPath);
   return m ? `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, '/')}` : hostPath.replace(/\\/g, '/');
-}
-
-function envFlags(env) {
-  const flags = [];
-  for (const [k, v] of Object.entries(env || {})) if (typeof v === 'string') flags.push('-e', `${k}=${v}`);
-  return flags;
 }
 
 export function createMicrosandboxBackend(config, logger, deps = {}) {
@@ -128,25 +123,25 @@ export function createMicrosandboxBackend(config, logger, deps = {}) {
   }
 
   // SANDBOX_API_KEY makes the image's gateway refuse callers without the key (see ../key.js).
-  const serviceEnv = { ...(config.apiKey ? { SANDBOX_API_KEY: config.apiKey } : {}), ...(config.slim ? { DISABLE_JUPYTER: 'true', DISABLE_CODE_SERVER: 'true', DISABLE_NODEJS_REPL: 'true' } : {}) };
+  const services = serviceFlags(config);
   const mountSpec = (m) => `${m}:${guestPath(m)}:uid=1000,gid=1000`;
+
+  const rootScript = script => msb(['exec', '-u', 'root', '--no-tty', '--no-stdin', name, '--', 'sh', '-c', script]);
 
   async function startServices(waitHealthy) {
     if (await waitHealthy(3_000)) return;
-    const running = await msb(['exec', '-u', 'root', '--no-tty', '--no-stdin', name, '--', 'sh', '-c', 'pgrep -x supervisord >/dev/null && echo yes || echo no']).catch(() => 'no');
+    const running = await rootScript('pgrep -x supervisord >/dev/null && echo yes || echo no').catch(() => 'no');
     if (running !== 'yes') {
       // /tmp survives a VM restart; an X lock left by the previous boot makes Xvfb refuse to
       // start, which takes VNC and the browser down with it. Nothing runs yet, so they are stale.
-      await msb(['exec', '-u', 'root', '--no-tty', '--no-stdin', name, '--', 'sh', '-c',
-        'rm -f /tmp/.X*-lock /tmp/.X11-unix/X* 2>/dev/null; true']).catch((err) => logger.warn(`clearing stale X locks failed: ${err.message}`));
+      await rootScript('rm -f /tmp/.X*-lock /tmp/.X11-unix/X* 2>/dev/null; true').catch((err) => logger.warn(`clearing stale X locks failed: ${err.message}`));
       logger.info('starting VM services (/opt/gem/run.sh)');
-      await msb(['exec', '-d', '-u', 'root', ...envFlags(serviceEnv), name, '--', '/opt/gem/run.sh']);
+      await msb(['exec', '-d', '-u', 'root', ...services, name, '--', '/opt/gem/run.sh']);
     }
   }
   /** Stop the image's services and start them again with the current env (used when they run without the key). */
   async function restartServices(waitHealthy) {
-    await msb(['exec', '-u', 'root', '--no-tty', '--no-stdin', name, '--', 'sh', '-c',
-      'supervisorctl -c /opt/gem/supervisord.conf shutdown >/dev/null 2>&1; i=0; while pgrep -x supervisord >/dev/null && [ $i -lt 30 ]; do i=$((i+1)); sleep 1; done; pkill -x nginx; true']).catch(() => {});
+    await rootScript('supervisorctl -c /opt/gem/supervisord.conf shutdown >/dev/null 2>&1; i=0; while pgrep -x supervisord >/dev/null && [ $i -lt 30 ]; do i=$((i+1)); sleep 1; done; pkill -x nginx; true').catch(() => {});
     await startServices(waitHealthy);
   }
 
@@ -205,7 +200,7 @@ export function createMicrosandboxBackend(config, logger, deps = {}) {
      * VM accepts commands as `user`, then execs the rest of argv.
      */
     waitPrefix(user, lockFile) {
-      return ['/bin/sh', '-c', 'i=0; until [ ! -e "$4" ] && "$1" exec -u "$2" --no-tty --no-stdin "$3" -- true </dev/null >/dev/null 2>&1; do i=$((i+1)); [ $i -gt 900 ] && { echo "dsh-computer: VM not ready" >&2; exit 125; }; sleep 1; done; shift 4; exec "$@"', 'dsh-computer-wait', bin, user, name, lockFile];
+      return waitPrefix(bin, user, name, lockFile, true);
     },
 
     async rootShell(script, opts) {
@@ -255,7 +250,7 @@ export function createMicrosandboxBackend(config, logger, deps = {}) {
           '--label', `dsh-computer.mounts=${JSON.stringify(mounts)}`,
         ];
         for (const m of mounts) args.push('--mount-dir', mountSpec(m));
-        for (const [k, v] of Object.entries(serviceEnv)) args.push('-e', `${k}=${v}`);
+        args.push(...services);
         args.push(config.image);
         logger.info(`creating computer "${name}" (mounts: ${mounts.join(', ')})`); onStage('installing');
         await msb(args, { timeout: 10 * 60_000 });

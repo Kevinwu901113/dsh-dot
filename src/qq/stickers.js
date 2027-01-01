@@ -56,7 +56,7 @@ export function createStickers(file, { fetch = globalThis.fetch, onChange = () =
     note({ file: name, url, from }) {
       const key = String(name || url || '').replace(/[?#].*$/, '');
       if (!key || !url) return null;
-      const id = createHash('sha1').update(key).digest('hex').slice(0, 10);
+      const id = digest(key).slice(0, 10);
       let s = stickers.get(id);
       if (s) { s.seen = (s.seen ?? 1) + 1; if (!s.saved) s.url = url; save(); return { id, isNew: false }; }
       s = { id, url, from: String(from ?? ''), at: new Date().toISOString().slice(0, 10), seen: 1, saved: false };
@@ -85,11 +85,12 @@ export function createStickers(file, { fetch = globalThis.fetch, onChange = () =
     /** Keep an image she chose herself (bytes): one entry per picture (by content). Returns { id, isNew }. */
     keep(buf, { from = '自己存的', note = '' } = {}) {
       if (!buf?.length || buf.length > STICKER_MAX_BYTES) throw new Error(`sticker must be 1 byte – ${STICKER_MAX_BYTES / 1048576} MB`);
-      const id = createHash('sha1').update(buf).digest('hex').slice(0, 10);
-      const s = stickers.get(id) ?? list.find((x) => x.saved && !x.same && (x.sum ?? sumOf(x.id)) === digest(buf));
+      const sum = digest(buf);
+      const id = sum.slice(0, 10);
+      const s = stickers.get(id) ?? list.find((x) => x.saved && !x.same && (x.sum ?? sumOf(x.id)) === sum);
       if (s) { if (note) s.note = String(note).slice(0, 40); s.picked = true; s.pickedAt = Date.now(); save(); return { id: s.id, isNew: false }; }
       mkdirSync(dir, { recursive: true }); writeFileSync(path(id), buf);
-      add({ id, from: String(from), note: String(note).slice(0, 40), at: new Date().toISOString().slice(0, 10), seen: 1, saved: true, picked: true, pickedAt: Date.now(), sum: digest(buf) });
+      add({ id, from: String(from), note: String(note).slice(0, 40), at: new Date().toISOString().slice(0, 10), seen: 1, saved: true, picked: true, pickedAt: Date.now(), sum });
       onChange();
       return { id, isNew: true };
     },
@@ -112,10 +113,10 @@ export function createStickers(file, { fetch = globalThis.fetch, onChange = () =
      * twelve, the old favourites fell off the list). [{ id, note, looks, from, seen, picked }]
      */
     saved(n = 12) {
-      const have = list.filter((s) => s.saved && !s.same);
+      const have = list.filter(s => s.saved && !s.same).reverse();
       const rank = (s) => (s.picked ? 0 : s.note ? 1 : 2);
-      return have.map((s, i) => ({ s, i })).sort((a, b) => rank(a.s) - rank(b.s) || (b.s.pickedAt ?? 0) - (a.s.pickedAt ?? 0) || b.i - a.i).slice(0, n)
-        .map(({ s }) => ({ id: s.id, note: s.note || '', looks: s.looks || '', from: s.from || '', seen: s.seen ?? 1, picked: Boolean(s.picked) }));
+      return have.sort((a, b) => rank(a) - rank(b) || (b.pickedAt ?? 0) - (a.pickedAt ?? 0)).slice(0, n)
+        .map(s => ({ id: s.id, note: s.note || '', looks: s.looks || '', from: s.from || '', seen: s.seen ?? 1, picked: Boolean(s.picked) }));
     },
     /** One line for her prompt: the same ones. */
     prompt(n = 12) {

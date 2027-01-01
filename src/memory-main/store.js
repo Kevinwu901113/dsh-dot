@@ -98,6 +98,19 @@ export function rejectReason(text) {
 
 // ── banks (Hermes) ────────────────────────────────────────────────────────────
 
+// A replacement or removal must identify exactly one original entry.
+function findUnique(list, oldText, noun) {
+  const old = String(oldText ?? '').trim();
+  if (!old) return { error: noun === 'line' ? 'oldText is required (a piece of the line)' : 'oldText is required' };
+  const hits = list.flatMap((entry, i) => {
+    const text = noun === 'entry' ? entry : entry.text;
+    return text.includes(old) ? [i] : [];
+  });
+  if (!hits.length) return { error: `no ${noun} contains "${old}"` };
+  if (hits.length > 1) return { error: `"${old}" matches ${hits.length} ${noun === 'entry' ? 'entries' : noun + 's'}; use a longer piece` };
+  return { index: hits[0] };
+}
+
 export const bankSize = (entries) => (entries ?? []).reduce((n, e) => n + e.length + 1, 0);
 
 /**
@@ -110,31 +123,24 @@ export const bankSize = (entries) => (entries ?? []).reduce((n, e) => n + e.leng
 export function bankOp(entries, op, limit) {
   const list = [...(entries ?? [])];
   const content = String(op?.content ?? '').trim();
+  const action = op?.action;
   const old = String(op?.oldText ?? '').trim();
-  const find = () => {
-    if (!old) return { error: 'oldText is required' };
-    const hits = list.map((e, i) => (e.includes(old) ? i : -1)).filter((i) => i >= 0);
-    if (hits.length === 0) return { error: `no entry contains "${old}"` };
-    if (hits.length > 1) return { error: `"${old}" matches ${hits.length} entries; use a longer piece` };
-    return { index: hits[0] };
-  };
-  if (op?.action === 'add') {
-    if (!content) return { ok: false, error: 'content is required' };
-    const why = rejectReason(content);
-    if (why) return { ok: false, error: `not kept (${why})` };
+  if (!['add', 'replace', 'remove'].includes(action)) return { ok: false, error: `unknown action ${action}` };
+  const match = action === 'add' ? null : findUnique(list, old, 'entry');
+  if (match?.error) return { ok: false, error: match.error };
+  if (action === 'remove') {
+    list.splice(match.index, 1);
+    return { ok: true, entries: list };
+  }
+  if (!content) return { ok: false, error: action === 'add' ? 'content is required' : 'content is required (use remove to delete)' };
+  const why = rejectReason(content);
+  if (why) return { ok: false, error: `not kept (${why})` };
+  if (action === 'add') {
     if (list.some((e) => normText(e) === normText(content) || jaccard(e, content) >= 0.82)) return { ok: true, entries: list, note: 'already there' };
     list.push(content);
-  } else if (op?.action === 'replace') {
-    const f = find(); if (f.error) return { ok: false, error: f.error };
-    if (!content) return { ok: false, error: 'content is required (use remove to delete)' };
-    const why = rejectReason(content);
-    if (why) return { ok: false, error: `not kept (${why})` };
-    list[f.index] = content;
-  } else if (op?.action === 'remove') {
-    const f = find(); if (f.error) return { ok: false, error: f.error };
-    list.splice(f.index, 1);
-  } else return { ok: false, error: `unknown action ${op?.action}` };
-  if (bankSize(list) > limit && bankSize(list) > bankSize(entries)) return { ok: false, full: true, error: `over the limit (${bankSize(list)}/${limit} chars): replace an entry that matters less now, or remove a stale one, then retry` };
+  } else list[match.index] = content;
+  const size = bankSize(list);
+  if (size > limit && size > bankSize(entries)) return { ok: false, full: true, error: `over the limit (${size}/${limit} chars): replace an entry that matters less now, or remove a stale one, then retry` };
   return { ok: true, entries: list };
 }
 
@@ -259,8 +265,7 @@ function migratePeople(memory) {
 /** The person holding this exact handle, or null. */
 function byHandle(people, handle) {
   if (!handle) return null;
-  for (const p of Object.values(people)) if (p.handles.includes(handle)) return p;
-  return null;
+  return Object.values(people).find(p => p.handles.includes(handle)) ?? null;
 }
 
 /**
@@ -469,14 +474,7 @@ export function saidOp(card, op, { words = [], now = Date.now() } = {}) {
   if (card.tier === 'owner') return { ok: false, error: 'his own card has no said: what is about him goes in target=owner' };
   const list = card.said ?? [];
   const action = String(op?.action ?? '');
-  const find = () => {
-    const old = String(op?.oldText ?? '').trim();
-    if (!old) return { error: 'oldText is required (a piece of the line)' };
-    const hits = list.map((s, i) => (s.text.includes(old) ? i : -1)).filter((i) => i >= 0);
-    if (!hits.length) return { error: `no line contains "${old}"` };
-    if (hits.length > 1) return { error: `"${old}" matches ${hits.length} lines; use a longer piece` };
-    return { index: hits[0] };
-  };
+  const find = () => findUnique(list, op?.oldText, 'line');
   if (action === 'remove') {
     const f = find(); if (f.error) return { ok: false, error: f.error };
     card.said = list.filter((_, i) => i !== f.index);
@@ -584,15 +582,6 @@ export function dueSaid(due, segment) {
 /** `content` without the "（=MM-DD）" marks that disagree with the day `due` (YYYY-MM-DD) it keeps. */
 const dropStaleMarks = (content, due) => content.replace(/[（(]=\s*(?:(\d{4})-)?(\d{1,2})-(\d{1,2})\s*[）)]/g, (all, y, mo, d) =>
   (`${due.slice(5, 7)}-${due.slice(8)}` === `${mo.padStart(2, '0')}-${d.padStart(2, '0')}` && (!y || y === due.slice(0, 4)) ? all : ''));
-/** The item in `list` whose text contains `old` uniquely: { index } or { error }. */
-function findItem(list, old) {
-  const o = String(old ?? '').trim();
-  if (!o) return { error: 'oldText is required' };
-  const hits = list.map((x, i) => (x.text.includes(o) ? i : -1)).filter((i) => i >= 0);
-  if (!hits.length) return { error: `no item contains "${o}"` };
-  if (hits.length > 1) return { error: `"${o}" matches ${hits.length} items; use a longer piece` };
-  return { index: hits[0] };
-}
 // The life of an item is code's: `at` when it was added, `saidAt` the last time it came up again (an
 // add that was already there, a replace). Expiry options: { now, keepAfterDue, keepIdle } (days).
 // Whole local days, so what she is shown changes at midnight, not in the middle of a conversation.
@@ -633,9 +622,11 @@ export function openOp(memory, op, { now = Date.now(), segment } = {}) {
     memory.open.push({ id: `o${String((memory.oseq = (memory.oseq ?? 0) + 1)).padStart(4, '0')}`, text: content, at: now, due: due || '' });
     return { ok: true };
   }
+  if (action === 'shelve' || action === 'restore') return { ok: true, note: 'shelve / restore no longer exist: items stay until done, or go by themselves after their date' };
+  if (!['replace', 'done', 'remove'].includes(action)) return { ok: false, error: `unknown action ${action}` };
+  const f = findUnique(memory.open, op?.oldText, 'item');
+  if (f.error) return { ok: false, error: f.error };
   if (action === 'replace') {
-    const f = findItem(memory.open, op?.oldText);
-    if (f.error) return { ok: false, error: f.error };
     if (!content) return { ok: false, error: 'content is required (use done when it is over)' };
     if (rejectReason(content)) return { ok: false, error: `not kept (${rejectReason(content)})` };
     const x = memory.open[f.index];
@@ -647,15 +638,9 @@ export function openOp(memory, op, { now = Date.now(), segment } = {}) {
     x.saidAt = now;
     return keep ? { ok: true, dueKept: true } : { ok: true };
   }
-  if (action === 'done' || action === 'remove') {
-    const f = findItem(memory.open, op?.oldText);
-    if (f.error) return { ok: false, error: f.error };
-    if (segment != null && touchShare(memory.open[f.index].text, segment) < TOUCH_MIN) return { ok: false, error: `done skipped, the record read does not mention it: ${memory.open[f.index].text.slice(0, 60)}` };
-    memory.open.splice(f.index, 1);
-    return { ok: true };
-  }
-  if (action === 'shelve' || action === 'restore') return { ok: true, note: 'shelve / restore no longer exist: items stay until done, or go by themselves after their date' };
-  return { ok: false, error: `unknown action ${action}` };
+  if (segment != null && touchShare(memory.open[f.index].text, segment) < TOUCH_MIN) return { ok: false, error: `done skipped, the record read does not mention it: ${memory.open[f.index].text.slice(0, 60)}` };
+  memory.open.splice(f.index, 1);
+  return { ok: true };
 }
 
 /** One item as she reads it: its words, and the due date when it has one. */
@@ -753,23 +738,33 @@ export function openView(memory, { limits = DEFAULT_LIMITS, now = Date.now(), ke
   return { today, list };
 }
 
+export function noteSection(title, items) {
+  return items.length ? `${title}\n${items.map(e => `- ${e}`).join('\n')}` : '';
+}
+
+// The frozen block folds today's items into open. The standalone view lists them separately.
+export function standingSections(memory, { banks = true, fold = false, now = Date.now(), ...view } = {}) {
+  const { today, list } = openView(memory, { now, ...view });
+  const t = table('standing');
+  const open = fold ? [...today, ...list] : list;
+  return {
+    owner: banks ? noteSection(t.owner, memory.owner) : '',
+    self: banks ? noteSection(t.self, memory.self) : '',
+    words: noteSection(t.words, memory.words ?? []),
+    today: noteSection(t.today, today.map(x => renderItem(x, now))),
+    open: noteSection(t.open, open.map(x => renderItem(x, now))),
+  };
+}
+
 /**
  * What every turn of hers sees: you, her own notes, what is due today, what else is not over yet.
  * Byte-stable for the same memory and day (no counters; the clock only through the day), because a
  * context snapshot is re-sent only when its text changes.
  */
-export function renderStanding(memory, { banks = true, now = Date.now(), limits = DEFAULT_LIMITS, ...view } = {}) {
-  const { today, list } = openView(memory, { now, limits, ...view });
-  const t = table('standing');
-  const parts = [];
-  // banks: false when another memory plugin narrates the owner/self memories (coexist people-only).
-  if (banks && memory.owner.length) parts.push(`${t.owner}\n${memory.owner.map((e) => `- ${e}`).join('\n')}`);
-  if (banks && memory.self.length) parts.push(`${t.self}\n${memory.self.map((e) => `- ${e}`).join('\n')}`);
-  if (memory.words?.length) parts.push(`${t.words}\n${memory.words.map((e) => `- ${e}`).join('\n')}`);
-  if (today.length) parts.push(`${t.today}\n${today.map((x) => `- ${renderItem(x, now)}`).join('\n')}`);
-  if (list.length) parts.push(`${t.open}\n${list.map((x) => `- ${renderItem(x, now)}`).join('\n')}`);
+export function renderStanding(memory, options = {}) {
+  const parts = Object.values(standingSections(memory, options)).filter(Boolean);
   if (!parts.length) return '';
-  return ['<memory>', t.intro, ...parts, '</memory>'].join('\n');
+  return ['<memory>', table('standing').intro, ...parts, '</memory>'].join('\n');
 }
 
 /** Lines matching a query (character bigrams), for the recall tool. */

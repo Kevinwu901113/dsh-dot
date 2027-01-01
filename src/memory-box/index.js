@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 export const MEMORY_FILE = '记忆.md';
 export const MEMORY_LIMIT = 3600;
 const TEXTS = join(dirname(fileURLToPath(import.meta.url)), 'texts');
+const format = (x) => x.toLocaleString('en-US');
 const count = (s) => [...String(s ?? '')].length;
 const lf = (s) => String(s ?? '').replace(/\r\n?/g, '\n');
 const real = (p) => { try { return realpathSync(p); } catch { return p; } };
@@ -37,9 +38,9 @@ export function createMemory({ dir, limit: asked, texts } = {}) {
   function after(tool, input) {
     if (tool === 'write') return typeof input.content === 'string' ? count(lf(input.content)) : null;
     const was = lf(readFileSync(file, 'utf8')), from = lf(input.old_string), to = lf(input.new_string ?? '');
-    const n = from ? was.split(from).length - 1 : 0;
-    if (!n || (n > 1 && input.replace_all !== true)) return null;
-    return count(input.replace_all === true ? was.split(from).join(to) : was.replace(from, () => to));
+    const parts = from ? was.split(from) : [];
+    if (parts.length < 2 || (parts.length > 2 && input.replace_all !== true)) return null;
+    return count(parts.join(to));
   }
   return {
     name: 'memory', file,
@@ -58,8 +59,7 @@ export function createMemory({ dir, limit: asked, texts } = {}) {
       try { was = count(lf(readFileSync(file, 'utf8'))); } catch { /* none yet */ }
       try { n = after(tool, input); } catch { return null; }
       if (n == null || n <= limit || n <= was) return null;
-      const f = (x) => x.toLocaleString('en-US');
-      return { refuse: text('full', { now: f(was), limit: f(limit), after: f(n) }) };
+      return { refuse: text('full', { now: format(was), limit: format(limit), after: format(n) }) };
     },
     // 4 observe: nothing is kept of what happens — her conversation is the record (C13).
     observe() {},
@@ -70,8 +70,8 @@ export function createMemory({ dir, limit: asked, texts } = {}) {
     moment(name) {
       if (name === 'opened') now = read();
       if (name !== 'quiet') return undefined;
-      const f = (x) => x.toLocaleString('en-US'), fresh = read();
-      return fresh.error ? undefined : { text: text('quiet', { used: f(count(lf(fresh.text))), limit: f(limit) }) };
+      const fresh = read();
+      return fresh.error ? undefined : { text: text('quiet', { used: format(count(lf(fresh.text))), limit: format(limit) }) };
     },
     status: () => `记忆文件：${now.error ? `读不到（${now.error.message}）` : `${count(lf(now.text))}/${limit} 字`}（${file}）`,
   };

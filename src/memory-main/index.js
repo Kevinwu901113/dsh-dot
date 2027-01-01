@@ -23,13 +23,13 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
   DEFAULT_LIMITS, bankOp, noteChange, bankSize, bankUsage, bankFull, emptyMemory, findPerson, normalizeMemory, kindOf, saidOp, openOp, expireOpen, openView, renderItem, setImpression,
-  handleOf, renderPerson, search, touchPerson, rejectReason, wordOp, resolvePerson, setOwner, ownerOf, proposeMerge, cardKind, findCard,
+  handleOf, noteSection, standingSections, renderPerson, search, touchPerson, rejectReason, wordOp, resolvePerson, setOwner, ownerOf, proposeMerge, cardKind, findCard,
 } from './store.js';
 import { createRecall, factLines } from './recall.js';
 import { privateExperience } from './experience.js';
 import { createFacts } from './facts.js';
 import { annotate } from './when.js';
-import { configureTexts, dayMark, head, lastMidnight, nameText, oneLine, prompt, readJsonl, table, tagged } from './support.js';
+import { clip, configureTexts, lastMidnight, localStamp, nameText, oneLine, p2, prompt, readJsonl, stamp, table, tagged, WEEKDAY, WHO } from './support.js';
 
 export const MEMORY_DIR = 'memory';
 /** The box's data folder: `data` when set, else <her folder>/../memory (<dot home>/memory, the folder main used). */
@@ -59,10 +59,8 @@ export const defaults = {
   recallSiliconflowUrl: 'https://api.siliconflow.cn/v1', recallDashscopeUrl: 'https://dashscope.aliyuncs.com',
 };
 
-const clip = (s, n) => (s.length > n ? `${head(s, n)}…` : s);
-const stamp = (ms, now = Date.now()) => { const d = new Date(ms); const p = (n) => String(n).padStart(2, '0'); return `${dayMark(ms, now)} ${p(d.getHours())}:${p(d.getMinutes())}`; };
 /** "2026-10-27 周一" — a day as the diary heads it (local time). */
-export const dayLabel = (d) => { const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${'周日周一周二周三周四周五周六'.slice(d.getDay() * 2, d.getDay() * 2 + 2)}`; };
+export const dayLabel = d => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} 周${WEEKDAY[d.getDay()]}`;
 const byTime = (a, b) => (a.at ?? 0) - (b.at ?? 0);
 
 /**
@@ -70,9 +68,9 @@ const byTime = (a, b) => (a.at ?? 0) - (b.at ?? 0);
  * another year), with 明天 / 下周三 given their date by code (when.js).
  */
 export function transcriptLine(l, { now = Date.now() } = {}) {
-  const who = { owner: '他', her: '我', phone: '[手机]', note: '[我刚做的]', schedule: '[定时任务]' }[l.who] ?? l.who;
+  const who = WHO[l.who] ?? l.who;
   const to = l.who === 'her' && l.to && l.to !== 'owner' ? `（发给 ${l.to}）` : '';
-  return `[${stamp(l.at, now)}] ${who}${to}：${annotate(l.who === 'note' ? factLines(l.text) : l.text, l.at, now)}`;
+  return `[${localStamp(l.at, now)}] ${who}${to}：${annotate(l.who === 'note' ? factLines(l.text) : l.text, l.at, now)}`;
 }
 
 /** The oldest transcript lines whose rendered text fits in `maxChars` (always at least one). */
@@ -239,12 +237,11 @@ export function createMemory(options = {}) {
   function renderMarkdown() {
     const cards = Object.values(memory.people).sort((a, b) => (b.lastSeen ?? 0) - (a.lastSeen ?? 0));
     const people = cards.filter((p) => cardKind(p) === 'person'), places = cards.filter((p) => cardKind(p) !== 'person');
-    const usage = (items, limit) => `${items.reduce((n, x) => n + x.text.length + 1, 0)}/${limit} chars`;
     return [
       `# 她记得的（第 ${memory.gen} 段，整理过 ${memory.consolidations} 次）`, '',
       `## 关于你（${bankUsage(memory.owner, cfg.limits.owner)}）`, ...memory.owner.map((e) => `- ${e}`), '',
       `## 她自己记下的（${bankUsage(memory.self, cfg.limits.self)}）`, ...memory.self.map((e) => `- ${e}`), '',
-      `## 还没了的事（${usage(memory.open, cfg.limits.open)}）`, ...memory.open.map((x) => `- ${x.id} ${renderItem(x)}`), '',
+      `## 还没了的事（${bankUsage(memory.open.map(x => x.text), cfg.limits.open)}）`, ...memory.open.map((x) => `- ${x.id} ${renderItem(x)}`), '',
       `## 认识的人（${people.length}）`, ...people.map((p) => renderPerson(p)), '',
       `## 去过的群（${places.length}）`, ...places.map((p) => renderPerson(p)), '',
       `## 待确认的合并（${memory.merges.length}）`, ...memory.merges.map((m) => `- ${m.id} · ${m.a} + ${m.b}：${m.why}`), '',
@@ -277,8 +274,12 @@ export function createMemory(options = {}) {
   if (expireOpen(memory, keep)) save();
 
   // ── transcript ──
-  let lines = [];
-  { const got = readJsonl(files.transcript); lines = got.rows.sort(byTime); if (got.bad) { logger.warn(`transcript: ${got.bad} unreadable line(s) skipped`); audit('transcript-bad-lines', { bad: got.bad }); } }
+  const { rows, bad } = readJsonl(files.transcript);
+  let lines = rows.sort(byTime);
+  if (bad) {
+    logger.warn(`transcript: ${bad} unreadable line(s) skipped`);
+    audit('transcript-bad-lines', { bad });
+  }
   const record = (l) => {
     const line = { at: Date.now(), ...l, text: clip(String(l.text ?? '').trim(), 2000) };
     if (!line.text) return null;
@@ -340,10 +341,11 @@ export function createMemory(options = {}) {
     if (spent) { memory.ledger.in += spent.in; memory.ledger.out += spent.out; }
     return { raw: got.text, spent, ...(got.truncated ? { truncated: true } : {}) };
   }
-  const recallEngine = createRecall({ cfg, dir: data, lines: () => lines, transcriptFile: files.transcript, logger, audit, embedder: recallEmbedder });
+  const context = { dir: data, lines: () => lines, logger, audit };
+  const recallEngine = createRecall({ ...context, cfg, transcriptFile: files.transcript, embedder: recallEmbedder });
   // Facts need the model on both ends (written at consolidation, picked at a wake): off without one.
   const factsCfg = Object.defineProperty({ ...cfg }, 'facts', { get: () => cfg.facts !== false && hasModel(), enumerable: true });
-  const facts = createFacts({ cfg: factsCfg, dir: data, recall: recallEngine, complete: (text, reason, o) => complete(text, reason, o), lines: () => lines, logger, audit });
+  const facts = createFacts({ ...context, cfg: factsCfg, recall: recallEngine, complete });
 
   // Work the box does in the background (consolidation, the daily call, indexing): never waited for by the trunk.
   const work = new Set();
@@ -351,21 +353,21 @@ export function createMemory(options = {}) {
   { const t = setTimeout(() => { bg(recallEngine.sync()); }, 20000); t.unref?.(); } // catch the index up with what happened while dsh was down
 
   // ── the day: midnight to midnight (no trunk tells her nights) ──
-  const herDay = (now = new Date()) => dayLabel(new Date(lastMidnight(now)));
   const endedDay = (now = new Date()) => dayLabel(new Date(lastMidnight(now) - 1));
   const sinceDayEnd = (now = new Date()) => { const last = Number(memory.lastDiaryAt ?? 0), start = lastMidnight(new Date(lastMidnight(now) - 1)); return last > now.getTime() - 36 * 3600000 ? last : start; };
-  const dailyDue = () => {
-    if (!memory.lastDiary) { memory.lastDiary = endedDay().slice(0, 10); return false; }
-    return memory.lastDiary < endedDay().slice(0, 10);
-  };
-  if (!memory.lastDiary) memory.lastDiary = endedDay().slice(0, 10); // a new memory: its first day ends tonight
-  const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
+  const lastDiary = () => memory.lastDiary ||= endedDay().slice(0, 10);
+  lastDiary(); // a new memory: its first day ends tonight
 
   // ── consolidation (main's, as it was) ──
   let consolidating = null;
   let failStreak = 0;
   let holdUntil = 0;
   const chunkLines = () => Math.max(cfg.minChunkLines, Math.floor(cfg.chunkLines / 2 ** failStreak));
+  // Only replies are logged, even when parsing them later fails.
+  function recordCall(reason, count, reply) {
+    const entry = { at: new Date().toISOString(), reason, lines: count, usage: reply.spent, reply: clip(reply.raw, 4000) };
+    try { appendFileSync(files.calls, `${JSON.stringify(entry)}\n`); } catch { /* a line less */ }
+  }
   async function consolidate({ reason = 'lines' } = {}) {
     if (!hasModel()) return { skipped: 'no model' };
     if (consolidating) return consolidating;
@@ -396,15 +398,15 @@ export function createMemory(options = {}) {
     const view = openView(memory, { limits: cfg.limits, ...keep });
     const ask = extractPrompt({ text, known, things: '', words: memory.words ?? [], open: [...view.today, ...view.list].map((x) => `- ${renderItem(x)}`).join('\n') });
     const r = await complete(ask, 'consolidation');
-    if (!r.raw && r.raw !== '') return r;
-    try { appendFileSync(files.calls, `${JSON.stringify({ at: new Date().toISOString(), reason, lines: fresh.length, usage: r.spent, reply: clip(r.raw, 4000) })}\n`); } catch { /* a line less */ }
+    if (r.raw === undefined) return r;
+    recordCall(reason, fresh.length, r);
     if (r.truncated) { audit('consolidate-failed', { reason, error: `output cut at maxTokens (${r.spent?.out ?? '?'} output tokens)` }); return { error: 'reply cut at maxTokens' }; }
     const out = parseLooseJson(r.raw);
     if (!out) { audit('consolidate-unparsed', { reason, chars: r.raw.length, out: r.spent?.out ?? 0 }); return { error: r.raw.trim() ? 'reply was not JSON' : `empty reply (${r.spent?.out ?? '?'} output tokens: the output cap went to reasoning?)` }; }
     const report = applyExtraction(memory, out, { limits: cfg.limits, ...keep, segment: text });
     for (const e of report.errors) if (e.startsWith('open: done skipped')) logger.warn(e);
     const note = typeof out.day === 'string' ? clip(out.day.trim(), 400) : '';
-    memory.dayNotes = (memory.dayNotes ?? []).filter((n) => n.at >= startOfToday() - 86400000);
+    memory.dayNotes = (memory.dayNotes ?? []).filter((n) => n.at >= lastMidnight() - 86400000);
     if (note && !rejectReason(note) && fresh.length) memory.dayNotes.push({ from: fresh[0].at, at: fresh.at(-1).at, text: note });
     const last = fresh.at(-1).at;
     memory.cursorRows = (last === memory.cursor ? memory.cursorRows : 0) + fresh.filter(l => l.at === last).length;
@@ -420,7 +422,7 @@ export function createMemory(options = {}) {
 
   // ── the daily call: the diary, and the owner / self banks (main's, as it was) ──
   let writingDiary = null;
-  async function diary({ reason = 'daily', day = herDay() } = {}) {
+  async function diary({ reason = 'daily', day = dayLabel(new Date()) } = {}) {
     if (!hasModel()) return { skipped: 'no model' };
     if (writingDiary) return writingDiary;
     writingDiary = (async () => {
@@ -429,29 +431,31 @@ export function createMemory(options = {}) {
       const earlier = (memory.dayNotes ?? []).filter((n) => n.at >= from).map((n) => `[${stamp(n.from)} 到 ${stamp(n.at)} 的摘记] ${n.text}`);
       if (!today.length && !earlier.length) { memory.lastDiary = day.slice(0, 10); memory.lastDiaryAt = Date.now(); save(); return { skipped: 'nothing happened today' }; }
       const notes = {};
-      const note = (bank, n) => { if (n) notes[bank] = notes[bank] ? `${notes[bank]}; ${n}` : n; };
-      // The day is settled only once every call's reply was read and the diary is on disk: until then the banks' changes
+        // The day is settled only once every call's reply was read and the diary is on disk: until then the banks' changes
       // are on a copy (a later call reads the banks as the earlier ones left them), and a reply that is not the day's
       // JSON, or a diary that could not be written, leaves the day as it was — the notes, the date, the banks — for the
       // next try, which does the whole day again (each op goes in once).
       const initial = { owner: memory.owner, self: memory.self }, work = { ...initial }, changes = [];
       const dayNotes = memory.dayNotes;
-      let left = today, out = null, first = true, n = 0;
+      let left = today, out = null, n = 0;
       do {
-        const part = left.length ? takeChunk(left, cfg.inputChars) : [];
+        const part = takeChunk(left, cfg.inputChars);
         left = left.slice(part.length);
-        const text = [...(first ? earlier : []), ...part.map((l) => transcriptLine(l))].join('\n');
-        first = false; n++;
-        const r = await complete(dailyPrompt({ day, text, banks: { owner: work.owner, self: work.self }, limits: cfg.limits }), 'daily');
+        const text = [...(n === 0 ? earlier : []), ...part.map((l) => transcriptLine(l))].join('\n');
+        n++;
+        const r = await complete(dailyPrompt({ day, text, banks: work, limits: cfg.limits }), 'daily');
         if (r.raw === undefined) return r;
-        try { appendFileSync(files.calls, `${JSON.stringify({ at: new Date().toISOString(), reason, lines: part.length, usage: r.spent, reply: clip(r.raw, 4000) })}\n`); } catch { /* a line less */ }
+        recordCall(reason, part.length, r);
         out = parseLooseJson(r.raw);
         if (r.truncated || typeof out?.diary !== 'string') {
           logger.warn(`daily (${reason}): incomplete reply ${n}; the day is left for the next try`);
           audit('daily-unparsed', { reason, call: n, chars: r.raw.length });
           return { error: 'incomplete diary reply' };
         }
-        for (const bank of BANKS) note(bank, applyOps(bank, out, work, changes));
+        for (const bank of BANKS) {
+          const change = applyOps(bank, out, work, changes);
+          if (change) notes[bank] = notes[bank] ? `${notes[bank]}; ${change}` : change;
+        }
       } while (left.length);
       // The model call yielded. Never commit its stale snapshot over a tool edit or newer notes.
       if (dayNotes !== memory.dayNotes || BANKS.some(b => memory[b] !== initial[b])) {
@@ -508,16 +512,7 @@ export function createMemory(options = {}) {
   }
 
   // ── her block (C4: as it was when her conversation was opened) and what changed since ──
-  const noteSection = (title, items) => (items.length ? `${title}\n${items.map((e) => `- ${e}`).join('\n')}` : '');
-  const sectionsNow = (now = Date.now()) => {
-    const t = table('standing');
-    const { today, list } = openView(memory, { limits: cfg.limits, now, ...keep });
-    const open = [...today, ...list];
-    return {
-      owner: noteSection(t.owner, memory.owner), self: noteSection(t.self, memory.self), words: noteSection(t.words, memory.words ?? []),
-      open: noteSection(t.open, open.map((x) => renderItem(x, now))), today: noteSection(t.today, today.map((x) => renderItem(x, now))),
-    };
-  };
+  const sectionsNow = (now = Date.now()) => standingSections(memory, { limits: cfg.limits, now, ...keep, fold: true });
   const SHOWN = ['owner', 'self', 'words', 'open'];
   let block = null; // frozen text and, per section, the version shown and any undelivered tail
   // A compacted conversation has lost the original day. Reuse the dated entry once in its opening block.
@@ -631,7 +626,7 @@ export function createMemory(options = {}) {
       bg(recallEngine.said()); // her turn's words went out: the turn is complete, it is indexed
     }
     if (!hasModel()) return;
-    if (dailyDue()) bg(dayEnd());
+    if (lastDiary() < endedDay().slice(0, 10)) bg(dayEnd());
     const pending = sinceCursor().length;
     if (pending >= cfg.consolidateEveryLines && pending >= holdUntil) bg(consolidate({ reason: 'lines' }));
   }
@@ -672,8 +667,7 @@ export function createMemory(options = {}) {
     }).catch((err) => { logger.warn(`recall query failed: ${err.message}`); return null; }) : null;
     const picked = q ? facts.prepare(windowId(), q, { now }) : null;
     const [r, f] = await Promise.all([waited(turns, cfg.recallWaitMs), waited(picked, cfg.factsWaitMs)]);
-    if (f?.text) parts.push(f.text);
-    if (r?.text) parts.push(r.text);
+    for (const item of [f, r]) if (item?.text) parts.push(item.text);
     const text = parts.join('\n\n').trim();
     return text ? { text } : null;
   }

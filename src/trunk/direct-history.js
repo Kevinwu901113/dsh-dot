@@ -4,7 +4,7 @@ import { createAssistantMessage, createToolResultMessage } from '@deepseek-ai/ds
 import { head, tail as lastChars } from '../cut.js';
 import { rejectReason } from '../memory-main/store.js';
 import { isComputerTool, isPhoneTool } from '../tool-prefixes.js';
-import { beforeRecall, bubbleLines, sentText } from './text.js';
+import { beforeRecall, bubbleLines, MESSAGE_SOURCE, sentText } from './text.js';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -19,6 +19,8 @@ const isUser = row => row.arrival?.role === 'user';
 const isBubble = row => row.arrival?.role === 'assistant' && row.arrival.source?.form === 'sent';
 const callIds = list => list.map(c => c.id);
 const resultIds = list => list.map(r => r.toolCallId);
+const historySource = { provider: 'dsh-dot', model: 'direct-history' };
+const historyMessage = content => createAssistantMessage({ source: historySource, content });
 const sameIds = (a, b) => a.length === b.length && a.every((id, i) => id === b[i]);
 const binding = (self, owner) => {
   const key = String(owner ?? '').replace(/^user:/, '');
@@ -45,13 +47,15 @@ export async function readLegacy(ctx, id) {
   return { id, messages };
 }
 
-// A private message is a single text envelope, optionally followed by memory's
-// recall. Only the part written by the speaker may be compared or inherited.
+function trunkInput(source) {
+  return source?.kind === MESSAGE_SOURCE.kind && source.form === MESSAGE_SOURCE.form && !source.idle;
+}
+
+// Only the speaker's words may be compared or inherited, excluding recall.
 function privateWords(message) {
   const { source, content } = message;
-  if (source?.kind !== 'dsh-dot' || source.form !== 'trunk-message' ||
-      !/^user:\d+$/.test(source.place) || source.replyTo !== source.place ||
-      source.idle || content?.length !== 1 || content[0]?.type !== 'text' ||
+  if (!trunkInput(source) || !/^user:\d+$/.test(source.place) || source.replyTo !== source.place ||
+      content?.length !== 1 || content[0]?.type !== 'text' ||
       typeof content[0].text !== 'string') return;
   const lines = content[0].text.split('\n').slice(1);
   const words = [];
@@ -62,19 +66,28 @@ function privateWords(message) {
   return words.join('\n').trim();
 }
 
+function addressedTo(to, place) {
+  return !to || to === 'owner' || to === place || to === place.slice(5);
+}
+
+// Both historical imports and live speech require the same recipient and
+// literal send arguments. Each transport verifies its own receipt below.
+function sentBubbles(call, place) {
+  let args;
+  try { args = JSON.parse(call.arguments); } catch { return; }
+  if (!args || Object.keys(args).some(k => !['to', 'bubbles', 'end_turn'].includes(k))) return;
+  const { to, bubbles } = args;
+  if (addressedTo(to, place) && Array.isArray(bubbles) && bubbles.length && bubbles.length <= 3 &&
+      bubbles.every(s => typeof s === 'string' && s.trim())) return bubbles;
+}
+
 function verifiedReply(call, result, place, line) {
   if (!result || result.isError !== false || result.source?.kind !== 'tool' ||
       result.source.callId !== call.id || result.toolCallId !== call.id ||
       result.content?.length !== 1 || result.content[0]?.type !== 'text' ||
       typeof result.content[0].text !== 'string') return false;
-  let args;
-  try { args = JSON.parse(call.arguments); } catch { return false; }
-  if (!args || Object.keys(args).some(k => !['to', 'bubbles', 'end_turn'].includes(k))) return false;
-  const { to, bubbles } = args;
-  if (to && to !== 'owner' && to !== place && to !== place.slice(5)) return false;
-  if (!Array.isArray(bubbles) || !bubbles.length || bubbles.length > 3 ||
-      !bubbles.every(s => typeof s === 'string' && s.trim() && s === s.trim() && !/[\r\n]/.test(s)) ||
-      bubbles.join(' / ') !== line) return false;
+  const bubbles = sentBubbles(call, place);
+  if (!bubbles || bubbles.some(s => s !== s.trim() || /[\r\n]/.test(s)) || bubbles.join(' / ') !== line) return false;
   const delivered = bubbles.map(s => '「' + s + '」').join('\n');
   const [header, ...lines] = result.content[0].text.split('\n');
   return header.includes(' ' + bubbles.length + ' ') &&
@@ -131,12 +144,9 @@ export function checkedExchanges(memory, legacy) {
     if (sends.length !== 1 || sends[0].id !== reply.chat.id ||
         !sameIds(callIds(calls), resultIds(results)) || new Set(callIds(calls)).size !== calls.length ||
         !verifiedReply(sends[0], results.find(m => m.toolCallId === reply.chat.id), place, reply.text)) break;
-    const fact = createAssistantMessage({
-      source: { provider: 'dsh-dot', model: 'direct-history' },
-      content: [{ type: 'text', text: JSON.stringify({
-        history: 'private-chat', ownerAt: from.at, owner: from.text, sentAt: reply.at, sent: reply.text,
-      }) }],
-    });
+    const fact = historyMessage([{ type: 'text', text: JSON.stringify({
+      history: 'private-chat', ownerAt: from.at, owner: from.text, sentAt: reply.at, sent: reply.text,
+    }) }]);
     rows.unshift({ arrival: { ...fact, id: message.id }, legacyReceipt: reply.chat.id });
     before = i;
     beforeAt = from.at;
@@ -213,11 +223,11 @@ function index(rows, recovered) {
 // current exchange itself is larger: it can be cut at the next input, never inside a live call.
 function tail(rows, limit, recovered, retain = false, indexed = index(rows, recovered)) {
   const { cuts, current } = indexed;
-  let start = rows.length, size = 2;
+  let start = rows.length, size = 1;
   for (let i = cuts.length - 1; i >= 0; i--) {
     const cut = cuts[i];
     const extra = rows.slice(cut, start).reduce((n, row) => n + bytes(row) + 1, 0);
-    if (size + extra - 1 > limit && (!retain || cut < current)) break;
+    if (size + extra > limit && (!retain || cut < current)) break;
     size += extra;
     start = cut;
   }
@@ -304,13 +314,8 @@ function confirmedBubbles(rows, groups, bubbles, id, self, place) {
       content.length === 1 && content[0].type === 'text' && typeof content[0].text === 'string';
   })) return;
   const actual = seen.map(({ message }) => message.content[0].text);
-  let args;
-  try { args = JSON.parse(row.actions[0].arguments); } catch { return; }
-  if (!args || Object.keys(args).some(k => !['to', 'bubbles', 'end_turn'].includes(k))) return;
-  const { to, bubbles: sent } = args;
-  if (to && to !== 'owner' && to !== place && to !== place.slice(5)) return;
-  if (!Array.isArray(sent) || !sent.length || sent.length > 3 ||
-      !sent.every(s => typeof s === 'string' && s.trim())) return;
+  const sent = sentBubbles(row.actions[0], place);
+  if (!sent) return;
   const expected = sent.map(s => bubbleLines(s).join('\n')).filter(Boolean);
   if (!actual.length || expected.length !== sent.length || !sameIds(expected, actual) || rejectReason(actual.join(' / ')) === 'secret') return;
   if (result.content[0].text === sentText({ status: 'sent', to: place, sent: actual.length, said: actual })) return actual;
@@ -363,8 +368,7 @@ function privateExchanges(rows, recent, limit, recovered, account, continuing = 
       if (call.name !== 'send') return true;
       let args;
       try { args = JSON.parse(call.arguments); } catch { return false; }
-      const to = args?.to;
-      return !to || to === 'owner' || to === place || to === place.slice(5);
+      return addressedTo(args?.to, place);
     });
   };
   if (!recent.every(within)) return;
@@ -457,10 +461,7 @@ function trace(turns, self, place, bubbles) {
     }));
     return [stamp, lines.join('\n'), ...replies];
   });
-  return createAssistantMessage({
-    source: { provider: 'dsh-dot', model: 'direct-history' },
-    content: [{ type: 'text', text: JSON.stringify(receipts) }],
-  });
+  return historyMessage([{ type: 'text', text: JSON.stringify(receipts) }]);
 }
 
 // A successful lookup replaces the partial view. Both depend on the
@@ -497,8 +498,7 @@ function overlapStart(rows, cuts, current, account) {
   for (let i = rows.length - 1; i >= 0; i--) {
     if (!isUser(rows[i])) continue;
     const { source, content } = rows[i].arrival;
-    if (source?.kind !== 'dsh-dot' || source.form !== 'trunk-message' || source.idle ||
-        source.self !== last.self || source.place !== last.place || source.replyTo !== last.replyTo ||
+    if (!trunkInput(source) || source.self !== last.self || source.place !== last.place || source.replyTo !== last.replyTo ||
         content.some(b => b.type === 'text' && rejectReason(b.text) === 'secret')) return current;
     if (aligned.has(i)) return i;
   }
@@ -508,6 +508,12 @@ function overlapStart(rows, cuts, current, account) {
 // A receipt can arrive just before the next utterance. Its native group
 // already has a cut, but the conversation that led to it is still live.
 // Only inputs admitted in this exchange can move that cut back.
+function sameOwner(source, self, place) {
+  return trunkInput(source) && source.self === self &&
+    (source.place === 'dsh' && source.replyTo === 'owner' ||
+     source.place === place && source.replyTo === place);
+}
+
 function liveStart(rows, cuts, current, account, inputs) {
   if (!account || !inputs?.size) return;
   const [self, owner] = JSON.parse(account);
@@ -515,10 +521,7 @@ function liveStart(rows, cuts, current, account, inputs) {
   for (let i = rows.length - 1; i >= 0; i--) {
     if (!isUser(rows[i])) continue;
     const { id, source, content } = rows[i].arrival;
-    const desktop = source?.place === 'dsh' && source.replyTo === 'owner';
-    const chat = source?.place === 'user:' + owner && source.replyTo === source.place;
-    if (!inputs.has(id) || source?.kind !== 'dsh-dot' || source.form !== 'trunk-message' ||
-        source.self !== self || source.idle || (!desktop && !chat) ||
+    if (!inputs.has(id) || !sameOwner(source, self, 'user:' + owner) ||
         content.some(b => b.type !== 'text' || rejectReason(b.text) === 'secret')) break;
     if (i < current && cuts.includes(i)) start = i;
   }
@@ -593,28 +596,22 @@ function excerptView(rows, startOfInput, limit, recovered, account, delivery, cu
   const { groups, bubbles } = index(current, recovered);
   const after = current.findLastIndex(isUser);
   for (const [id, group] of groups) {
-    if (group.start <= after || group.end === undefined) continue;
+    if (group.end === undefined) continue;
     const n = group.row.actions.findIndex(a => a.id === id);
-    if (group.row.actions[n].name === 'send') continue;
+    const call = group.row.actions[n];
     const original = current[group.end].returns[n];
     const clipped = view[group.end].returns[n];
-    if (original.isError !== false || original.content.length !== 1 || original.content[0] === clipped.content[0]) continue;
+    if (original.content.length !== 1 || original.content[0] === clipped.content[0]) continue;
+    if (call.name === 'send') {
+      const block = compactReceipt(delivery.get(id), call, bubbles.get(id) ?? []);
+      if (block && bytes(block) <= bytes(clipped.content[0])) clipped.content = [block];
+      continue;
+    }
+    if (group.start <= after || original.isError !== false) continue;
     const coded = compactBlock(original.content[0]);
     if (coded !== original.content[0] && bytes(coded) < bytes(clipped.content[0])) {
       clipped.content = [coded];
       restored++;
-    }
-  }
-  if (delivery.size) {
-    for (const [id, evidence] of delivery) {
-      const group = groups.get(id);
-      if (group?.end === undefined) continue;
-      const n = group.row.actions.findIndex(a => a.id === id);
-      const original = current[group.end].returns[n];
-      const clipped = view[group.end].returns[n];
-      if (original.content.length !== 1 || original.content[0] === clipped.content[0]) continue;
-      const block = compactReceipt(evidence, group.row.actions[n], bubbles.get(id) ?? []);
-      if (block && bytes(block) <= bytes(clipped.content[0])) clipped.content = [block];
     }
   }
   if (!restored || restored !== clippedCount) return view;
@@ -685,14 +682,11 @@ function sharedRows(rows, { self, place, input, calls }) {
       continue;
     }
     if (!self || !place || src?.kind !== 'dsh-dot' || src.self !== self || src.place !== place) continue;
-    if (isUser(row) && src.form === 'trunk-message' && src.replyTo === place && !src.idle) {
+    if (isUser(row) && trunkInput(src) && src.replyTo === place) {
       kept.push({ arrival });
     } else if (isBubble(row) && src.to === place && !src.picture) {
       if (calls.has(src.callId)) kept.push(row);
-      else kept.push({ arrival: createAssistantMessage({
-        source: { provider: 'dsh-dot', model: 'direct-history' },
-        content: arrival.content,
-      }) });
+      else kept.push({ arrival: historyMessage(arrival.content) });
     }
   }
   return kept;
@@ -770,24 +764,24 @@ export function createDirectHistory(file, { legacy, evidence, logger, sensitive,
     },
     append(record) {
       let key = state.active;
-      if (record.actions && Object.keys(state.accounts).length > 1) {
+      const pending = new Set();
+      const id = record.returns?.[0]?.toolCallId ?? (isBubble(record) ? record.arrival.source.callId : undefined);
+      if (record.actions) {
         for (const [other, rows] of Object.entries(state.accounts)) {
           if (other === key) continue;
           const { open } = index(rows);
           if (record.actions.some(c => open.has(c.id))) throw new Error('Ambiguous pending call ID across accounts');
         }
-      }
-      const id = record.returns?.[0]?.toolCallId ?? (isBubble(record) ? record.arrival.source.callId : undefined);
-      if (id) {
+      } else if (id) {
         // A device or socket can return after a rebind. Its result belongs to the original call.
-        const owners = Object.keys(state.accounts).filter(k => index(state.accounts[k]).open.has(id));
+        const owners = Object.entries(state.accounts).map(([name, rows]) => [name, index(rows).open])
+          .filter(([, open]) => open.has(id));
         if (owners.length !== 1) throw new Error('Unknown or ambiguous Dot call owner');
-        key = owners[0];
-      }
-      const pending = new Set();
-      if (record.returns) {
-        const { open } = index(state.accounts[key]);
-        for (const r of record.returns) if (open.get(r.toolCallId)?.row.sensitive?.includes(r.toolCallId)) pending.add(r.toolCallId);
+        const [name, open] = owners[0];
+        key = name;
+        for (const { toolCallId } of record.returns ?? []) {
+          if (open.get(toolCallId)?.row.sensitive?.includes(toolCallId)) pending.add(toolCallId);
+        }
       }
       const records = [...state.accounts[key], structuredClone(confidentialRecord(record, pending, sensitive))];
       const accounts = { ...state.accounts, [key]: tail(records, RETAIN, recovered, true) };
@@ -820,10 +814,7 @@ function privateInterval(records, groups, peer) {
   for (const [i, row] of records.entries()) {
     if (isUser(row)) {
       const src = row.arrival.source;
-      const desktop = src?.place === 'dsh' && src.replyTo === 'owner';
-      const chat = src?.place === peer.owner && src.replyTo === peer.owner;
-      if (src?.self !== peer.self || src.kind !== 'dsh-dot' || src.form !== 'trunk-message' ||
-          (!desktop && !chat) || src.idle) {
+      if (!sameOwner(src, peer.self, peer.owner)) {
         from = until = command = interrupted = undefined;
         continue;
       }
@@ -843,10 +834,14 @@ function privateInterval(records, groups, peer) {
 export function projectHistory(records, selection, partial = new Map(), stages = new Map(), peer) {
   records = openedHistory(records, peer);
   const { groups, bubbles } = index(records);
-  const source = { provider: selection?.provider || 'dsh-dot', model: selection?.model || 'direct-history' };
+  const source = { provider: selection?.provider || historySource.provider, model: selection?.model || historySource.model };
   const assistant = content => createAssistantMessage({ source, content });
   const text = value => ({ type: 'text', text: JSON.stringify(value) });
   const interrupted = privateInterval(records, groups, peer);
+  const pendingCall = ({ id, name }) => {
+    const phase = stages.get(id)?.phase;
+    return phase ? [id, name, phase] : [id, name];
+  };
   // In a live private exchange, speech already received is an utterance.
   // Leave the stored call and its actual receipt intact for future reads.
   const ownerChat = interrupted?.until !== undefined && !peer.opened?.size && !peer.interrupted;
@@ -907,10 +902,7 @@ export function projectHistory(records, selection, partial = new Map(), stages =
           }
         }
         if (reads && ready.length !== row.actions.length) {
-          const pending = row.actions.filter(a => !stages.get(a.id)?.result).map(({ id, name }) => {
-            const phase = stages.get(id)?.phase;
-            return phase ? [id, name, phase] : [id, name];
-          });
+          const pending = row.actions.filter(a => !stages.get(a.id)?.result).map(pendingCall);
           out.push(assistant([text({ start: i + 1, pending })]));
         }
       } else if (end === undefined || records.slice(i + 1, end).some(r => isUser(r) || r.actions)) {
@@ -927,7 +919,7 @@ export function projectHistory(records, selection, partial = new Map(), stages =
               call.arguments.length <= 512 && i > interrupted?.from && i < interrupted.until) {
             return { id, name, arguments: JSON.stringify(address), phase };
           }
-          return phase ? [id, name, phase] : [id, name];
+          return pendingCall(call);
         });
         out.push(assistant([text({ start: i + 1, pending })]));
       }
@@ -942,15 +934,14 @@ export function projectHistory(records, selection, partial = new Map(), stages =
       }
       out.push(start.original ?? assistant(start.actions));
       const crossed = records.slice(at + 1, i).some(r => isUser(r) || r.actions);
-      for (const result of row.returns) {
+      for (const [n, result] of row.returns.entries()) {
         const id = result.toolCallId;
         const seen = bubbles.get(id) ?? [];
         let content = result.content;
         if (row.units.includes(id) && seen.length && seen.every(b => b.message.content.length === 1 &&
           b.message.content[0]?.type === 'text')) {
-          const call = start.actions.find(a => a.id === id);
           const actual = seen.map(b => b.message.content[0]?.text);
-          const expected = JSON.parse(call.arguments).bubbles;
+          const expected = JSON.parse(start.actions[n].arguments).bubbles;
           const value = { confirmed: seen.map(b => b.at) };
           const { self, place, to } = seen[0].message.source;
           Object.assign(value, { self, place, to });

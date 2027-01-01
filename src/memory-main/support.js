@@ -8,19 +8,25 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // ── clock.js ──
-const p2 = (n) => String(n).padStart(2, '0');
+export const DAY = 86400000;
+export const WEEKDAY = '日一二三四五六';
+export const p2 = (n) => String(n).padStart(2, '0');
 /** MM-DD this year, YYYY-MM-DD from another. */
-export function dayMark(ms, now = Date.now()) {
+export function dayMark(ms, now = Date.now(), fullYear = false) {
   const d = new Date(ms);
   const md = `${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
-  return d.getFullYear() === new Date(now).getFullYear() ? md : `${d.getFullYear()}-${md}`;
+  return !fullYear && d.getFullYear() === new Date(now).getFullYear() ? md : `${d.getFullYear()}-${md}`;
 }
 /** "11-04 04:51", or "2025-11-04 04:51" when `ms` is in another year than `now`. */
 export function stamp(ms = Date.now(), now = Date.now()) {
-  const d = new Date(Number.isFinite(ms) ? ms : now);
-  return `${dayMark(d.getTime(), now)} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+  return localStamp(Number.isFinite(ms) ? ms : now, now);
 }
-const startOfDay = (ms) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
+// Transcript timestamps retain the original value even for legacy rows.
+export function localStamp(ms, now, fullYear = false) {
+  const d = new Date(ms);
+  return `${dayMark(d.getTime(), now, fullYear)} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
+export const startOfDay = (ms) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
 /** Midnight of the Monday of `ms`'s week (local time). */
 export function mondayMs(ms) {
   const d = new Date(startOfDay(ms));
@@ -35,6 +41,8 @@ export const lastMidnight = (date = new Date()) => startOfDay(date.getTime());
 // ── cut.js ──
 /** The first n units of s, never ending on half a character. */
 export const head = (s, n) => { const t = String(s ?? '').slice(0, n); return /[\ud800-\udbff]$/.test(t) ? t.slice(0, -1) : t; };
+export const WHO = Object.freeze({ owner: '他', her: '我', phone: '[手机]', note: '[我刚做的]', schedule: '[定时任务]' });
+export const clip = (s, n) => (s.length > n ? `${head(s, n)}…` : s);
 const BREAKS = /\s*[\r\n\v\f\u0085\u2028\u2029]+\s*/g;
 /** Words someone wrote, on one line: each line break becomes " / ". */
 export const oneLine = (s) => String(s ?? '').replace(BREAKS, ' / ').trim();

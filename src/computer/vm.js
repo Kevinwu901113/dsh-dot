@@ -7,21 +7,21 @@
 import { readJson, writeJson } from '../fsstore.js';
 import { COMPUTER_TOOLS } from '../tool-prefixes.js';
 import { registerLands } from '../lands.js';
-import { picture, registerKeeper } from '../pictures.js';
+import { registerVisualTools, registerKeeper } from '../pictures.js';
 import { createBrowserTools, toolDefs, said } from './browser.js';
 import { createCdpBrowser, cdpEndpoint } from './browser-cdp.js';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, relative, resolve, isAbsolute, sep } from 'node:path';
 import { createMicrosandboxBackend } from './backends/microsandbox.js';
 import { createDockerBackend } from './backends/docker.js';
-import { createAudit } from './audit.js';
+import { createAudit, withFileLog } from './audit.js';
 import { computerApiKey, keyHeaders, KEY_HEADER } from './key.js';
 import { mountComputerView, LIVE_VIEW_PAGE } from './live-view.js';
 import { localUrl, publicUrlOf } from '../web-auth.js';
-import { dshHome, sectionOf, settingPath, setValues, writeSections } from '../settings.js';
+import { componentFiles, dshHome, sectionOf, settingPath, setValues, writeSections } from '../settings.js';
 
 export const name = 'dot-computer';
 
@@ -108,32 +108,11 @@ export function keepPictureIn({ backend, user }, { data, mediaType, name }, { di
   });
 }
 
-/** Optional user settings file: $DSH_HOME/dsh-computer.json (handy for the desktop app, which has no shell env). */
-export function readSettingsFile() {
-  const file = join(dshHome(), 'dsh-computer.json');
-  try { return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}; } catch { return {}; }
-}
-
-/**
- * Mirror the plugin's log lines into $DSH_HOME/dsh-computer.log: the desktop app does not expose
- * the Host log, and VM lifecycle problems are otherwise invisible. Kept under ~1 MB.
- */
-function withFileLog(logger) {
-  const file = join(dshHome(), 'dsh-computer.log');
-  try { if (statSync(file).size > 1_000_000) rmSync(file, { force: true }); } catch {}
-  const write = (level, args) => {
-    try { appendFileSync(file, `${new Date().toISOString()} ${level} ${args.map((a) => (a instanceof Error ? a.message : String(a))).join(' ')}\n`); } catch {}
-  };
-  const wrapped = Object.create(logger);
-  for (const level of ['debug', 'info', 'warn', 'error']) {
-    wrapped[level] = (...args) => { write(level, args); return logger[level]?.(...args); };
-  }
-  return wrapped;
-}
+const { readSettingsFile, auditFile, logFile } = componentFiles('computer');
+export { readSettingsFile, auditFile };
 
 const stateFile = () => join(dshHome(), 'dsh-computer-state.json');
 export const lockFile = () => join(dshHome(), 'dsh-computer.remount.lock');
-export const auditFile = () => join(dshHome(), 'dsh-computer-audit.jsonl');
 
 function readState() {
   return readJson(stateFile(), {}).value; // a broken one is copied aside first (fsstore.js): its mounts are what a rebind reconciles against
@@ -194,10 +173,11 @@ function pickBackend(config, logger) {
   return kind === 'docker' ? createDockerBackend(config, logger) : createMicrosandboxBackend(config, logger);
 }
 
+const waitForGateway = computer => ms => waitFor(`${computer.baseUrl}/v1/sandbox`, ms, computer.authHeaders());
+
 /** Phase 1 (gates shell tools): VM exists, runs and accepts commands. */
 export async function ensureShell(config, computer, logger) {
-  const waitHealthy = (ms) => waitFor(`${computer.baseUrl}/v1/sandbox`, ms, computer.authHeaders());
-  return computer.backend.ensure({ mounts: computer.mounts, port: config.port, waitHealthy, onStage: (stage) => computer.setStage?.(stage) });
+  return computer.backend.ensure({ mounts: computer.mounts, port: config.port, waitHealthy: waitForGateway(computer), onStage: (stage) => computer.setStage?.(stage) });
 }
 
 /** Phase 2 (browser / live view): the image's web services answer; repairs common failures. */
@@ -260,7 +240,7 @@ export async function ensureServices(config, computer, logger) {
 }
 
 export function apply(ctx, config = {}, deps = {}) {
-  const logger = withFileLog(ctx.logger('dsh-computer'));
+  const logger = withFileLog(ctx.logger('dsh-computer'), logFile());
   // The gateway port is fixed by the patch (DSH_COMPUTER_PORT): the UI relay and the gate read the same value.
   const { port: _port, ...user } = sectionOf('computer', (m) => logger.warn(m));
   const cfg = { ...defaults, ...readSettingsFile(), ...setValues(config, { dropEmptyArrays: true }), ...user };
@@ -273,15 +253,13 @@ export function apply(ctx, config = {}, deps = {}) {
   // Explicitly configured folders are honored as given. Without autoShare nothing else is shared: a recorded folder
   // that is not configured must be unbound before the computer is usable.
   const configured = new Set(resolveMounts(cfg));
-  const explicit = cfg.mounts?.length ? configured : new Set();
-  const allowed = (m) => explicit.has(m) || (cfg.autoShare ? shareable(m) : configured.has(m));
+  const allowed = m => !cfg.autoShare ? configured.has(m) : (cfg.mounts?.length && configured.has(m)) || shareable(m);
   const desired = (bound) => [...new Set([...bound, ...configured])].filter(allowed);
-  const initialMounts = desired(recorded);
   const computer = {
     backend,
     container: cfg.name,
     user: cfg.user,
-    mounts: initialMounts,
+    mounts: desired(recorded),
     lockFile: lockFile(),
     port: cfg.port,
     baseUrl: base,
@@ -335,11 +313,16 @@ export function apply(ctx, config = {}, deps = {}) {
   /** Covered by an existing shared folder? */
   computer.isShared = (dir) => computer.mounts.some((m) => inside(m, dir));
 
+  function remount(mounts, previous) {
+    if (!backend.remount) throw new Error(`${backend.kind} 不支持修改已有虚拟机的共享目录`);
+    return backend.remount({ mounts, previous, port: cfg.port, waitHealthy: waitForGateway(computer) });
+  }
+
+  let pending = null, inFlight = 0;
   /**
    * Share `dir` with the VM (backend permitting). Creates the remount lock synchronously, so any
    * command spawned right after waits for the swap; resolves when the VM is back.
    */
-  let pending = null, inFlight = 0;
   computer.ensureShared = (dir) => {
     if (off || !computer.isReady || !cfg.autoShare || computer.isShared(dir) || !shareable(dir) || !backend.remount || computer.error) return null;
     const previous = [...computer.mounts];
@@ -350,8 +333,7 @@ export function apply(ctx, config = {}, deps = {}) {
     inFlight++;
     try { writeFileSync(computer.lockFile, String(process.pid)); } catch {}
     computer.remounting = true; changed();
-    const run = (pending || computer.ready).then(() =>
-      backend.remount({ mounts: next, previous, port: cfg.port, waitHealthy: (ms) => waitFor(`${base}/v1/sandbox`, ms, computer.authHeaders()) }));
+    const run = (pending || computer.ready).then(() => remount(next, previous));
     pending = run.then(
       () => { writeState({ mounts: computer.mounts }); logger.info(`shared with the computer: ${dir}`); computer.audit({ kind: 'mount', action: 'share', dir, mounts: computer.mounts }); },
       // Only this folder is taken back: one shared after it, in line behind, stays.
@@ -402,20 +384,8 @@ export function apply(ctx, config = {}, deps = {}) {
     if (!computer.isReady) throw new Error(`电脑还没好（${computer.stage ?? (computer.error ? 'error' : 'starting')}）`);
     return keepPictureIn(computer, pic, { warn: (m) => logger.warn(`picture cleanup: ${m}`) });
   }), 'dsh-dot/computer: where pictures are kept');
-  // The three tools. A picture goes through the attachment store, like any tool's, and is kept as a file in her computer.
-  ctx.inject?.(['tools'], (scope) => {
-    for (const def of toolDefs()) {
-      scope.effect(() => scope.tools.register({
-        ...def,
-        output: { schema: { type: 'object', properties: { text: { type: 'string' } }, additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: String(v?.text ?? '') }, ...(v?.image ? [{ type: 'image', attachment: v.image }] : [])] },
-        async execute(args, exec) {
-          const r = await tools.run(def.name, args, exec?.agent?.session, exec);
-          const p = r.image ? await picture(r.image, { store: ctx.get?.('attachments'), said, warn: (m) => logger.warn(`browser picture: ${m}`) }) : null;
-          computer.audit({ kind: 'browser-tool', tool: def.name, error: Boolean(r.error), lines: String(r.text ?? '').split('\n').length, ...(p ? { image: Boolean(p.image) } : {}) });
-          return { text: p ? `${r.text}\n${p.line}` : r.text, ...(r.error ? { error: true } : {}), ...(p?.image ? { image: p.image } : {}) };
-        },
-      }), `dsh-dot/computer: ${def.name}`);
-    }
+  registerVisualTools(ctx, {
+    toolDefs, tools, said, logger, audit: entry => computer.audit(entry), device: 'browser', plugin: 'computer',
   });
   // One boot at a time, numbered: a boot that is overtaken by the power switch must not mark the
   // computer ready (or leave it running) after it was switched off.
@@ -438,8 +408,7 @@ export function apply(ctx, config = {}, deps = {}) {
         // Hold every command (incl. the host-side readiness probe) until the VM is back.
         try { writeFileSync(computer.lockFile, String(process.pid)); } catch {}
         try {
-          if (!backend.remount) throw new Error(`${backend.kind} 不支持修改已有虚拟机的共享目录`);
-          await backend.remount({ mounts: computer.mounts, previous: bound, port: cfg.port, waitHealthy: (ms) => waitFor(`${base}/v1/sandbox`, ms, computer.authHeaders()) });
+          await remount(computer.mounts, bound);
           logger.info(`now shared: ${computer.mounts.join(', ')}`);
           computer.audit({ kind: 'mount', action: 'rebind', unshared: disallowedBound, shared: missing, mounts: computer.mounts });
         } catch (err) {

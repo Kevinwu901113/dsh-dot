@@ -11,21 +11,21 @@ import { createAgent } from './agent.js';
 import { createResident } from './resident.js';
 import { createPhoneTools, toolDefs, said as phoneSaid } from './tools.js';
 import { registerHers, registerLands } from '../lands.js';
-import { picture } from '../pictures.js';
+import { registerVisualTools } from '../pictures.js';
 import { spawn, execFile } from 'node:child_process';
-import { chmodSync, closeSync, readdirSync, createWriteStream, existsSync, openSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
+import { closeSync, readdirSync, createWriteStream, existsSync, openSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { platform, arch as osArch } from 'node:os';
 import { join, dirname } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { PassThrough, Readable, Transform } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { deflateSync, inflateSync } from 'node:zlib';
-import { createAudit } from '../computer/audit.js';
+import { createAudit, withFileLog } from '../computer/audit.js';
 import { systemProxyEnv } from '../computer/backends/proxy.js';
 import { mountLiveView, LIVE_VIEW_PATH, pictureType } from './live-view.js';
 import { localUrl, publicUrlOf } from '../web-auth.js';
-import { createShadeWatch, createPolicy, parseShade } from './notifications.js';
-import { dshHome, fileError, sectionOf, settingPath, setValues, writeSections } from '../settings.js';
+import { createShadeWatch, createPolicy } from './notifications.js';
+import { componentFiles, dshHome, fileError, sectionOf, settingPath, setValues, writeSections } from '../settings.js';
 import { doctorFor, FIXES, freeBytesAt, noRoom, phoneNeedGb, report as doctorReport } from '../doctor.js';
 import { prompt } from '../prompts.js';
 import { createAccounts, accountTool } from './accounts.js';
@@ -90,8 +90,8 @@ const REPO = 'https://dl.google.com/android/repository';
 const LICENSE_URL = 'https://developer.android.com/studio/terms';
 const CHANNELS = { stable: 'channel-0', beta: 'channel-1', dev: 'channel-2', canary: 'channel-3' };
 
-export const settingsFile = () => join(dshHome(), 'dsh-phone.json');
-export const auditFile = () => join(dshHome(), 'dsh-phone-audit.jsonl');
+const { settingsFile, readSettingsFile, auditFile, writeSettings, logFile } = componentFiles('phone');
+export { settingsFile, readSettingsFile, auditFile };
 
 export const CN_CONNECTIVITY = 'connect.rom.miui.com/generate_204';
 /** The -gpu mode: an explicit setting, else per platform. */
@@ -121,18 +121,6 @@ export function progressView({ what, done, total, startedAt }, now = Date.now())
   return { what, doneMb: mb(done), totalMb: total ? mb(total) : null, pct, etaMin, text };
 }
 export const shadeFile = () => join(dshHome(), 'dsh-phone-shade.json');
-
-/** Optional user settings file ($DSH_HOME/dsh-phone.json), for the desktop app which has no shell env. */
-export function readSettingsFile() {
-  try { return existsSync(settingsFile()) ? JSON.parse(readFileSync(settingsFile(), 'utf8')) : {}; } catch { return {}; }
-}
-function writeSettings(patch) {
-  const next = { ...readSettingsFile(), ...patch };
-  mkdirSync(dirname(settingsFile()), { recursive: true });
-  writeFileSync(settingsFile(), JSON.stringify(next, null, 2), { mode: 0o600 });
-  try { chmodSync(settingsFile(), 0o600); } catch {}
-  return next;
-}
 
 /** Host OS tag used in Google's archive names and the matching default ABI. */
 /** A press whose outcome is not known: the agent got it and did not answer (phone.unknown, shown with the screen). */
@@ -168,17 +156,21 @@ export function resolveDownloads({ repoXml, sysImgXml, osTag, abi, api, tag = 'g
   const channelOf = (blk) => /<channelRef ref="(channel-\d)"/.exec(blk)?.[1] ?? 'channel-0';
   const urls = (blk) => [...blk.matchAll(/<url>([^<]+)<\/url>/g)].map((m) => m[1]);
   const version = (blk) => { const m = /<revision>\s*<major>(\d+)<\/major>\s*<minor>(\d+)<\/minor>\s*<micro>(\d+)<\/micro>/.exec(blk); return m ? `${m[1]}.${m[2]}.${m[3]}` : '?'; };
-  const emulatorOs = osTag === 'windows' ? 'windows' : osTag;
   const emuBlocks = pkgs(repoXml, 'emulator').filter((b) => channelOf(b) === wantChannel);
-  const emuBlock = emuBlocks.find((b) => urls(b).some((u) => u.includes(`-${emulatorOs}_${abi === 'arm64-v8a' ? 'aarch64' : 'x64'}-`))) ?? emuBlocks[0];
+  const emulatorBuild = `-${osTag}_${abi === 'arm64-v8a' ? 'aarch64' : 'x64'}-`;
+  const emuBlock = emuBlocks.find((b) => urls(b).some((u) => u.includes(emulatorBuild))) ?? emuBlocks[0];
   if (!emuBlock) throw new Error(`no emulator package on the ${channel} channel`);
-  const emuUrl = urls(emuBlock).find((u) => u.includes(`-${emulatorOs}_${abi === 'arm64-v8a' ? 'aarch64' : 'x64'}-`));
-  if (!emuUrl) throw new Error(`no emulator build for ${emulatorOs}/${abi}`);
-  const ptBlock = pkgs(repoXml, 'platform-tools').find((b) => channelOf(b) === 'channel-0') ?? pkgs(repoXml, 'platform-tools')[0];
+  const emuUrl = urls(emuBlock).find((u) => u.includes(emulatorBuild));
+  if (!emuUrl) throw new Error(`no emulator build for ${osTag}/${abi}`);
+  function stablePackage(xml, name) {
+    const blocks = pkgs(xml, name);
+    return blocks.find(b => channelOf(b) === 'channel-0') ?? blocks[0];
+  }
+  const ptBlock = stablePackage(repoXml, 'platform-tools');
   const ptUrl = ptBlock && urls(ptBlock).find((u) => u.includes(osTag === 'windows' ? '-win.' : `-${osTag}.`));
   if (!ptUrl) throw new Error(`no platform-tools build for ${osTag}`);
   const path = `system-images;android-${api};${tag};${abi}`;
-  const imgBlock = pkgs(sysImgXml, path).find((b) => channelOf(b) === 'channel-0') ?? pkgs(sysImgXml, path)[0];
+  const imgBlock = stablePackage(sysImgXml, path);
   if (!imgBlock) throw new Error(`no system image ${path}`);
   const size = Number(/<size>(\d+)<\/size>/.exec(imgBlock)?.[1] ?? 0);
   return {
@@ -207,15 +199,6 @@ export function avdConfig({ avd, api, tag, abi, device, ramMb, dataGb }) {
     'hw.gps': 'yes', 'hw.battery': 'yes', 'hw.sdCard': 'no', 'fastboot.forceColdBoot': 'no', 'showDeviceFrame': 'no',
   };
   return `${Object.entries(lines).map(([k, v]) => `${k}=${v}`).join('\n')}\n`;
-}
-
-function withFileLog(logger) {
-  const file = join(dshHome(), 'dsh-phone.log');
-  try { if (statSync(file).size > 1_000_000) rmSync(file, { force: true }); } catch {}
-  const write = (level, args) => { try { appendFileSync(file, `${new Date().toISOString()} ${level} ${args.map((a) => (a instanceof Error ? a.message : String(a))).join(' ')}\n`); } catch {} };
-  const wrapped = Object.create(logger);
-  for (const level of ['debug', 'info', 'warn', 'error']) wrapped[level] = (...args) => { write(level, args); return logger[level]?.(...args); };
-  return wrapped;
 }
 
 const run = (file, args, opts = {}) => new Promise((resolve, reject) => {
@@ -406,7 +389,7 @@ export function parseNumber(s) {
 }
 
 export function apply(ctx, config = {}, deps = {}) {
-  const logger = withFileLog(ctx.logger('dsh-dot/phone'));
+  const logger = withFileLog(ctx.logger('dsh-dot/phone'), logFile());
   const settings = readSettingsFile();
   const user = sectionOf('phone', (m) => logger.warn(m));
   const cfg = { ...defaults, ...settings, ...setValues(config, { dropEmptyArrays: true }), ...user };
@@ -426,13 +409,14 @@ export function apply(ctx, config = {}, deps = {}) {
   const abi = cfg.abi || hostAbi;
   const exe = (p) => (osTag === 'windows' ? `${p}.exe` : p);
   const paths = {
-    sdk: home,
     emulator: join(home, 'emulator', exe('emulator')),
     adb: join(home, 'platform-tools', exe('adb')),
     sysdir: join(home, 'system-images', `android-${cfg.api}`, cfg.tag, abi),
     avdHome: join(home, 'avd'),
     downloads: join(home, 'downloads'),
   };
+  const avdDir = join(paths.avdHome, `${cfg.avd}.avd`);
+  const avdIni = join(avdDir, 'config.ini');
   // The console port is claimed at start (see claimPort): another emulator may already sit on cfg.port.
   let port = cfg.port;
   let serial = `emulator-${port}`;
@@ -474,14 +458,16 @@ export function apply(ctx, config = {}, deps = {}) {
   phone.ready = new Promise((r) => (markReady = r));
   // Every direct adb call talks to her own adb server (env: adbPort) and cannot hang a turn: a
   // stuck adb (offline device, another server) ends after 30 s unless the caller asks for longer.
-  phone.adbExec = (args, opts = {}) => exec(paths.adb, ['-s', serial, ...args], { env: env(), timeout: 30_000, ...opts });
+  const adbExec = (args, opts = {}) => exec(paths.adb, ['-s', serial, ...args], { env: env(), timeout: 30_000, ...opts });
+  phone.adbExec = adbExec;
   phone.shell = async (cmd) => (await phone.adbExec(['shell', cmd])).stdout;
   /** Third-party packages on her phone — the apps she installed herself (cached a minute). */
   let appsCache = { at: 0, pkgs: [] };
+  const appPackages = (output) => output.split('\n').map(l => l.replace(/^package:/, '').trim()).filter(Boolean);
   phone.apps = async () => {
     if (!phone.isReady) return [];
     if (Date.now() - appsCache.at < 60000) return appsCache.pkgs;
-    try { appsCache = { at: Date.now(), pkgs: (await phone.shell('pm list packages -3')).split('\n').map((l) => l.replace(/^package:/, '').trim()).filter(Boolean) }; } catch (error) { void error; }
+    try { appsCache = { at: Date.now(), pkgs: appPackages(await phone.shell('pm list packages -3')) }; } catch (error) { void error; }
     return appsCache.pkgs;
   };
   /** The resumed activity, "pkg/.Activity" ('' when unknown). */
@@ -508,11 +494,21 @@ export function apply(ctx, config = {}, deps = {}) {
     const scroll = d?.scroll && d.scroll[0] === app?.id ? d.scroll.slice(1) : null;
     return { items: itemsFromNodes(d), size: d?.size, pkg: app?.pkg, window: app?.id, bounds: app?.root?.bounds, busy: d?.waited < 0, scroll };
   };
-  phone.screenItems = async () => {
-    const { items } = await viaAgent(async () => fromDump(await agent.json('dump display=0')), async () => ({ items: await dumpUi((cmd) => phone.shell(cmd)) }));
-    phone.lastScreen = { items, at: Date.now() };
-    return items;
-  };
+  async function readScreen(withApp, settle = false) {
+    const screen = settle
+      ? fromDump(await agent.json('settle display=0 idle_ms=140 timeout_ms=1500', 5000))
+      : await viaAgent(
+        async () => fromDump(await agent.json('dump display=0')),
+        async () => ({
+          items: await dumpUi(cmd => phone.shell(cmd)),
+          pkg: withApp ? (await phone.foreground()).split('/')[0] : undefined,
+        }),
+      );
+    phone.lastScreen = { items: screen.items, at: Date.now() };
+    if (!withApp) return screen.items;
+    return { ...screen, app: { pkg: screen.pkg, name: (await labels())[screen.pkg] } };
+  }
+  phone.screenItems = () => readScreen(false);
   // Typing (typing.js): through the input method, installed on her phone the first time it is needed.
   const typing = createTyping({
     shell: (cmd) => phone.shell(cmd),
@@ -564,9 +560,9 @@ export function apply(ctx, config = {}, deps = {}) {
     writeFileSync(file, png);
     // The emulator ignores a poster change while an app has the camera open: go to the home screen
     // first (the scanner releases the camera when paused); the next 扫一扫 then shows the new picture.
-    try { await phone.adbExec(['shell', 'input', 'keyevent', 'KEYCODE_HOME']); await new Promise((r) => setTimeout(r, 1500)); } catch {}
+    try { await phone.adbExec(['shell', 'input', 'keyevent', 'KEYCODE_HOME']); await sleep(1500); } catch {}
     // Clear first: after the first picture an emulator process takes a new one only from a cleared poster.
-    try { await phone.adbExec(['emu', 'virtualscene-image', 'wall']); } catch {}
+    await phone.clearCamera();
     const out = String((await phone.adbExec(['emu', 'virtualscene-image', 'wall', file])).stdout ?? '');
     if (/\bKO\b/.test(out)) throw new Error(`the emulator refused the camera image: ${out.trim()}`);
     for (const n of readdirSync(f.dir)) if (/^dsh-dot-poster(-\d+)?\.png$/.test(n) && join(f.dir, n) !== file) { try { rmSync(join(f.dir, n), { force: true }); } catch {} }
@@ -583,13 +579,19 @@ export function apply(ctx, config = {}, deps = {}) {
   const noticed = new Set();
   /** Each notification posted or updated on her phone that the policy lets through: fn({ pkg, title, text, postedAt }). */
   phone.onNotification = (fn) => { noticed.add(fn); return () => noticed.delete(fn); };
+  function publishNotification(n) {
+    recent.push(n);
+    if (recent.length > 20) recent.shift();
+    for (const fn of noticed) {
+      try { fn(n); } catch (err) { logger.warn(`notification listener: ${err.message}`); }
+    }
+  }
   // Her resident apps (resident.js): what shows on their display goes to the same listeners, under the same policy.
   const resident = createResident({
     pkgs: () => (phone.isReady ? cfg.resident ?? [] : []), shell: (cmd) => phone.shell(cmd), agent, audit, logger, mergeMs: cfg.residentMergeMs,
     notice: (n) => {
       if (!policy.wanted(n)) return;
-      recent.push(n); if (recent.length > 20) recent.shift();
-      for (const fn of noticed) { try { fn(n); } catch (err) { logger.warn(`notification listener: ${err.message}`); } }
+      publishNotification(n);
       audit({ kind: 'resident-notice', pkg: n.pkg, text: n.text.slice(0, 200) });
     },
   });
@@ -601,7 +603,7 @@ export function apply(ctx, config = {}, deps = {}) {
   };
   const shade = createShadeWatch({
     // Not while she is booting or down: every poll would fail and fill the log (one line per 4 s).
-    readShade: async () => { if (!phone.isReady) throw Object.assign(new Error('phone not ready'), { quiet: true }); return (await phone.adbExec(['shell', 'dumpsys', 'notification', '--noredact'], { env: env(), timeout: 10_000 })).stdout; },
+    readShade: async () => { if (!phone.isReady) throw Object.assign(new Error('phone not ready'), { quiet: true }); return (await phone.adbExec(['shell', 'dumpsys', 'notification', '--noredact'], { timeout: 10_000 })).stdout; },
     tailEvents: (onEvent) => {
       // `-T 1`: from now, not the buffer's history. Restarted if it dies while the phone is up.
       let proc = null, stopped = false;
@@ -622,16 +624,14 @@ export function apply(ctx, config = {}, deps = {}) {
     wanted: (n) => policy.wanted(n),
     onChange: (kind, n) => {
       if (kind === 'removed') return;
-      recent.push(n); if (recent.length > 20) recent.shift();
-      for (const fn of noticed) { try { fn(n); } catch (err) { logger.warn(`notification listener: ${err.message}`); } }
+      publishNotification(n);
       audit({ kind: 'notification', change: kind, pkg: n.pkg, title: n.title, text: n.text.slice(0, 200), postedAt: n.postedAt ? new Date(n.postedAt).toISOString() : undefined, lagMs: n.lagMs });
     },
     logger,
   });
   /** The size of her storage: what the existing phone was built with, or what a new one will get. */
   phone.storage = () => {
-    const ini = join(paths.avdHome, `${cfg.avd}.avd`, 'config.ini');
-    const built = existsSync(ini) ? /^disk\.dataPartition\.size=(\d+)G$/m.exec(readFileSync(ini, 'utf8'))?.[1] : undefined;
+    const built = existsSync(avdIni) ? /^disk\.dataPartition\.size=(\d+)G$/m.exec(readFileSync(avdIni, 'utf8'))?.[1] : undefined;
     return built ? { gb: Number(built), fixed: true } : { gb: cfg.dataGb, fixed: false };
   };
   /** Choose the storage size before the phone is created (8–256 GB). Throws once it exists. */
@@ -648,11 +648,11 @@ export function apply(ctx, config = {}, deps = {}) {
   phone.accounts = deps.accounts ?? createAccounts({ number: () => cfg.number });
   phone.accept = () => { cfg.acceptLicense = true; writeSettings({ acceptLicense: true }); audit({ kind: 'license', accepted: true }); if (phone.state === 'needs-license' || phone.state === 'error') void start(); };
 
-  const installed = () => existsSync(paths.emulator) && existsSync(paths.adb) && existsSync(join(paths.sysdir, 'system.img'));
-  const avdMade = () => existsSync(join(paths.avdHome, `${cfg.avd}.avd`, 'config.ini'));
+  const systemImage = join(paths.sysdir, 'system.img');
+  const installed = () => [paths.emulator, paths.adb, systemImage].every(existsSync);
   /** Before downloading the SDK pieces or creating her storage: fail at once, saying so, when the drive clearly lacks the room (doctor.js noRoom). */
   const checkRoom = () => {
-    const sdk = !installed(), avd = !avdMade();
+    const sdk = !installed(), avd = !existsSync(avdIni);
     const needGb = phoneNeedGb({ sdk, avd, dataGb: cfg.dataGb });
     if (!needGb) return;
     const detail = [sdk ? '下载约 2 GB + 模拟器和系统约 4 GB' : '', avd ? `存储 ${cfg.dataGb} GB` : ''].filter(Boolean).join(' + ');
@@ -682,7 +682,7 @@ export function apply(ctx, config = {}, deps = {}) {
     const fetchZip = async (what, url) => { const file = join(paths.downloads, url.split('/').pop()); if (!existsSync(file)) await (deps.fetch ? download(url, file, fetchImpl, progress(what)) : curlDownload(url, file, progress(what))); return file; };
     if (!existsSync(paths.adb)) await unzip(await fetchZip('platform-tools', dl.platformTools.url), home);
     if (!existsSync(paths.emulator)) await unzip(await fetchZip('emulator', dl.emulator.url), home);
-    if (!existsSync(join(paths.sysdir, 'system.img'))) {
+    if (!existsSync(systemImage)) {
       const tmp = join(home, 'downloads', 'sysimg');
       rmSync(tmp, { recursive: true, force: true });
       await unzip(await fetchZip('system image', dl.systemImage.url), tmp);
@@ -711,26 +711,24 @@ export function apply(ctx, config = {}, deps = {}) {
     } catch (err) { logger.warn(`camera scene: ${err.message}`); }
   }
   function ensureAvd() {
-    const dir = join(paths.avdHome, `${cfg.avd}.avd`);
-    if (existsSync(join(dir, 'config.ini'))) {
+    if (existsSync(avdIni)) {
       // An AVD created before the camera existed: give it one (takes effect at the emulator's next start).
       try {
-        const ini = readFileSync(join(dir, 'config.ini'), 'utf8');
-        if (/^hw\.camera\.back=none$/m.test(ini)) { writeFileSync(join(dir, 'config.ini'), ini.replace(/^hw\.camera\.back=none$/m, 'hw.camera.back=virtualscene')); audit({ kind: 'avd-camera-enabled', avd: cfg.avd }); }
+        const ini = readFileSync(avdIni, 'utf8');
+        if (/^hw\.camera\.back=none$/m.test(ini)) { writeFileSync(avdIni, ini.replace(/^hw\.camera\.back=none$/m, 'hw.camera.back=virtualscene')); audit({ kind: 'avd-camera-enabled', avd: cfg.avd }); }
       } catch (err) { logger.warn(`could not enable the camera on ${cfg.avd}: ${err.message}`); }
       return;
     }
     checkRoom();
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'config.ini'), avdConfig({ ...cfg, abi }));
-    writeFileSync(join(paths.avdHome, `${cfg.avd}.ini`), `avd.ini.encoding=UTF-8\npath=${dir}\npath.rel=avd/${cfg.avd}.avd\ntarget=android-${cfg.api}\n`);
+    mkdirSync(avdDir, { recursive: true });
+    writeFileSync(avdIni, avdConfig({ ...cfg, abi }));
+    writeFileSync(join(paths.avdHome, `${cfg.avd}.ini`), `avd.ini.encoding=UTF-8\npath=${avdDir}\npath.rel=avd/${cfg.avd}.avd\ntarget=android-${cfg.api}\n`);
     audit({ kind: 'avd-created', avd: cfg.avd, api: cfg.api, abi });
   }
 
   // Her own adb server port: another adb on 5037 (MuMu, LDPlayer, phone assistants ship old ones)
   // kills and restarts the server on every version mismatch, and she drops offline. 0 = the default 5037.
-  const adbPortEnv = () => (cfg.adbPort ? { ANDROID_ADB_SERVER_PORT: String(cfg.adbPort) } : {});
-  const env = () => ({ ...process.env, ANDROID_HOME: home, ANDROID_SDK_ROOT: home, ANDROID_AVD_HOME: paths.avdHome, ANDROID_SERIAL: serial, ...adbPortEnv(), PATH: `${join(home, 'platform-tools')}${osTag === 'windows' ? ';' : ':'}${process.env.PATH ?? ''}` });
+  const env = () => ({ ...process.env, ANDROID_HOME: home, ANDROID_SDK_ROOT: home, ANDROID_AVD_HOME: paths.avdHome, ANDROID_SERIAL: serial, ...(cfg.adbPort && { ANDROID_ADB_SERVER_PORT: String(cfg.adbPort) }), PATH: `${join(home, 'platform-tools')}${osTag === 'windows' ? ';' : ':'}${process.env.PATH ?? ''}` });
 
   let off = cfg.power === false; // the power switch: nothing boots or relaunches her phone while it is off
   let child = null, stopping = false, quickExits = 0, lastCrash = 0, crashTimes = [];
@@ -752,7 +750,7 @@ export function apply(ctx, config = {}, deps = {}) {
       if (stopping) throw new Error('stopped');
       if (gen !== generation) throw Object.assign(new Error('superseded by a restart'), { superseded: true });
       try {
-        const { stdout } = await exec(paths.adb, ['-s', serial, 'shell', 'getprop', 'sys.boot_completed'], { env: env(), timeout: 10_000 });
+        const { stdout } = await adbExec(['shell', 'getprop', 'sys.boot_completed'], { timeout: 10_000 });
         if (String(stdout).trim() === '1') { phone.slowBoot = false; return; }
       } catch { /* adb not up yet, or the device not listed yet */ }
       if (!phone.slowBoot && Date.now() - startedAt > cfg.bootSlowMs) { phone.slowBoot = true; logger.warn(`phone still booting after ${Math.round(cfg.bootSlowMs / 60000)} min`); }
@@ -762,7 +760,7 @@ export function apply(ctx, config = {}, deps = {}) {
     const tail = logTail(5);
     throw new Error(`the phone did not finish booting in ${Math.round(cfg.bootTimeoutMs / 60000)} min — a crash dialog from the emulator left open, no hardware acceleration, or a GPU problem: /phone doctor${tail ? `\nemulator.log:\n${tail}` : ''}`);
   }
-  const sh = async (cmd) => { try { return (await exec(paths.adb, ['-s', serial, 'shell', cmd], { env: env(), timeout: 10_000 })).stdout; } catch { return ''; } };
+  const sh = async (cmd) => { try { return (await adbExec(['shell', cmd], { timeout: 10_000 })).stdout; } catch { return ''; } };
   async function settle() {
     // Keep the screen on and animations off: the model reads screenshots, not motion.
     for (const cmd of ['svc power stayon true', 'settings put system screen_off_timeout 2147483647', 'settings put global window_animation_scale 0', 'settings put global transition_animation_scale 0', 'settings put global animator_duration_scale 0', 'input keyevent KEYCODE_WAKEUP', 'wm dismiss-keyguard',
@@ -781,7 +779,7 @@ export function apply(ctx, config = {}, deps = {}) {
   }
   /** Per-app background allowances for every third-party app on the phone — the ones she installed included. */
   async function keepAppsAlive() {
-    const pkgs = (await sh('pm list packages -3')).split('\n').map((l) => l.replace(/^package:/, '').trim()).filter(Boolean);
+    const pkgs = appPackages(await sh('pm list packages -3'));
     for (const pkg of pkgs) {
       for (const cmd of [`dumpsys deviceidle whitelist +${pkg}`, `cmd appops set ${pkg} RUN_ANY_IN_BACKGROUND allow`, `cmd appops set ${pkg} RUN_IN_BACKGROUND allow`, `am set-standby-bucket ${pkg} active`]) await sh(cmd);
     }
@@ -806,9 +804,6 @@ export function apply(ctx, config = {}, deps = {}) {
     for (let p = cfg.port; p <= 5584; p += 2) if (!listed.includes(p)) return { port: p, attach: false };
     throw new Error('no free emulator port: adb lists an emulator on every console port 5554–5584');
   }
-  const setPort = (p) => { port = p; serial = `emulator-${p}`; phone.serial = serial; };
-  /** Is her emulator (on the claimed port) still listed by adb? */
-  async function alreadyRunning() { return (await listedPorts()).includes(port); }
   // One start at a time: a relaunch after an exit, /phone retry, /phone restart and the dot page can
   // all ask; a second caller joins the start in flight instead of racing it.
   let starting = null, inFlight = false, again = false, generation = 0;
@@ -820,21 +815,14 @@ export function apply(ctx, config = {}, deps = {}) {
     return starting;
   }
   async function startOnce() {
-    try { await startBody(); } finally {
-      inFlight = false;
-      // Asked again while this one ran (accepting the license as it stopped for it, a retry): go on
-      // if this one ended where a new start helps.
-      if (again) { again = false; if (phone.state === 'needs-license' ? cfg.acceptLicense : phone.state === 'error') void start(); }
-    }
-  }
-  async function startBody() {
     try {
       await ensureSdk();
       ensureAvd();
       setState('booting');
       const claim = child ? { port, attach: true } : await claimPort();
       if (claim.port !== cfg.port && !claim.attach) logger.warn(`emulator-${cfg.port} belongs to another emulator; hers takes console port ${claim.port}`);
-      setPort(claim.port);
+      port = claim.port;
+      phone.serial = serial = `emulator-${port}`;
       if (claim.attach) {
         logger.info(`${serial} is already running (AVD ${cfg.avd}); attaching`);
       } else {
@@ -873,7 +861,7 @@ export function apply(ctx, config = {}, deps = {}) {
           }
           setState('error', `the emulator exited (code ${code})`);
           logger.warn(`emulator exited with ${code}; relaunching in ${cfg.restartDelayMs / 1000}s${tail ? `\n${tail}` : ''}`);
-          setTimeout(() => { if (!stopping) void start(); }, cfg.restartDelayMs).unref?.();
+          relaunch();
         });
       }
       await waitBooted();
@@ -891,6 +879,10 @@ export function apply(ctx, config = {}, deps = {}) {
         const message = /fetch failed|curl|ENOTFOUND|ECONN|timed out/i.test(err.message) && phone.state === 'downloading' ? `download failed (${err.message}) — dl.google.com must be reachable; set HTTPS_PROXY or the system proxy and /phone retry` : err.message;
         setState('error', message); logger.error(`phone failed: ${message}`);
       }
+    } finally {
+      inFlight = false;
+      // A license acceptance or retry can arrive while the first attempt is still running.
+      if (again) { again = false; if (phone.state === 'needs-license' ? cfg.acceptLicense : phone.state === 'error') void start(); }
     }
   }
   // An attached emulator (left from an earlier run) is not our child: when QEMU hangs and crashes
@@ -898,24 +890,26 @@ export function apply(ctx, config = {}, deps = {}) {
   // phone stayed "ready" while every adb call said "device not found". So: once ready, ask adb every
   // aliveEveryMs; three misses in a row = gone → error, shade off, relaunch like an exit.
   let aliveTimer = null;
+  const stopWatching = () => { clearInterval(aliveTimer); aliveTimer = null; };
+  const relaunch = () => setTimeout(() => { if (!stopping) void start(); }, cfg.restartDelayMs).unref?.();
   function watchAlive() {
-    if (aliveTimer) clearInterval(aliveTimer);
+    stopWatching();
     let misses = 0;
     aliveTimer = setInterval(async () => {
       if (stopping || phone.state !== 'ready') return;
       let ok = false;
-      try { ok = /^device\s*$/.test(String((await exec(paths.adb, ['-s', serial, 'get-state'], { env: env(), timeout: 8_000 })).stdout)); } catch {}
+      try { ok = /^device\s*$/.test(String((await adbExec(['get-state'], { timeout: 8_000 })).stdout)); } catch {}
       if (ok) { misses = 0; return; }
       // A flaky adb (another adb server fighting over the port) is not a dead emulator: ask adb to
       // reconnect first, and give our own still-running child longer before it is killed.
       if (++misses < (child && child.exitCode == null ? 8 : 3)) { try { await exec(paths.adb, ['reconnect', 'offline'], { env: env(), timeout: 8_000 }); } catch {} return; }
-      clearInterval(aliveTimer); aliveTimer = null;
+      stopWatching();
       shade.stop?.();
       audit({ kind: 'emulator-gone', serial });
       setState('error', 'the emulator is gone (crashed or killed); relaunching');
       logger.warn(`${serial} no longer answers adb; relaunching in ${cfg.restartDelayMs / 1000}s`);
       const ours = child; child = null; ours?.removeAllListeners('exit'); try { ours?.kill('SIGKILL'); } catch {}
-      setTimeout(() => { if (!stopping) void start(); }, cfg.restartDelayMs).unref?.();
+      relaunch();
     }, cfg.aliveEveryMs);
     aliveTimer.unref?.();
   }
@@ -931,8 +925,8 @@ export function apply(ctx, config = {}, deps = {}) {
     const ours = child;
     if (ours) ours.removeAllListeners('exit'); // its own relaunch-on-exit must not race this one
     child = null;
-    try { await exec(paths.adb, ['-s', serial, 'emu', 'kill'], { env: env(), timeout: 10_000 }); } catch { ours?.kill(); }
-    for (let i = 0; i < 30 && (await alreadyRunning()); i++) await new Promise((r) => setTimeout(r, 1000));
+    try { await adbExec(['emu', 'kill'], { timeout: 10_000 }); } catch { ours?.kill(); }
+    for (let i = 0; i < 30 && (await listedPorts()).includes(port); i++) await sleep(1000);
     try { ours?.kill('SIGKILL'); } catch {}
     if (inFlight) await starting.catch(() => {}); // a boot in flight gives up (generation changed) before the new one
   }
@@ -947,7 +941,7 @@ export function apply(ctx, config = {}, deps = {}) {
     audit({ kind: 'power', on });
     if (on) { off = false; logger.info('phone switched on'); void start(); return phone.status(); }
     off = true; logger.info('phone switched off');
-    if (aliveTimer) { clearInterval(aliveTimer); aliveTimer = null; }
+    stopWatching();
     shade.stop?.();
     setState('off');
     await stopEmulator();
@@ -955,22 +949,20 @@ export function apply(ctx, config = {}, deps = {}) {
     return phone.status();
   };
   const switchOn = () => { if (off) { off = false; try { writeSections({ phone: { power: null } }); } catch (err) { logger.warn(err.message); } } };
-  phone.restart = async () => {
+  async function prepareRestart() {
     switchOn();
     setState('booting');
     await stopEmulator();
-    void start();
-  };
+  }
+  phone.restart = async () => { await prepareRestart(); void start(); };
   /**
    * Rebuild her phone: a new AVD with the current storage/RAM settings. Everything on the phone goes
    * (apps she installed, logins, photos); the downloaded SDK stays, so it boots in minutes.
    */
   phone.rebuild = async ({ gb } = {}) => {
     if (gb !== undefined && (!Number.isInteger(Number(gb)) || Number(gb) < 8 || Number(gb) > 256)) throw new Error('storage size: a whole number of GB from 8 to 256');
-    switchOn();
-    setState('booting');
-    await stopEmulator();
-    rmSync(join(paths.avdHome, `${cfg.avd}.avd`), { recursive: true, force: true });
+    await prepareRestart();
+    rmSync(avdDir, { recursive: true, force: true });
     rmSync(join(paths.avdHome, `${cfg.avd}.ini`), { force: true });
     if (gb !== undefined) phone.setStorage(gb);
     lastCrash = 0;
@@ -1001,21 +993,13 @@ export function apply(ctx, config = {}, deps = {}) {
   // adb (uiautomator, input, screencap) — slower, the same answers.
   const backend = {
     ready: () => (off ? '手机关着（他关的）。不用等，也别自己去开；要用就请他在左侧栏 dot 页面打开，或发 /phone on' : phone.isReady ? '' : `手机还没就绪（${phone.state}）`),
-    read: async () => {
-      const d = await viaAgent(async () => fromDump(await agent.json('dump display=0')), async () => ({ items: await dumpUi((cmd) => phone.shell(cmd)), pkg: (await phone.foreground()).split('/')[0] }));
-      phone.lastScreen = { items: d.items, at: Date.now() };
-      return { ...d, app: { pkg: d.pkg, name: (await labels())[d.pkg] } };
-    },
+    read: () => readScreen(true),
     // The screen once it is quiet, waited for on the phone (one round trip): the agent counts the main display's own
     // accessibility events, so an app kept on another display does not keep it from being quiet. Without the agent
     // there is no `settle`, and the tools read until two reads agree (tools.js).
     settle: async () => {
       if (!phone.isReady || !agent.up) return null;
-      try {
-        const d = fromDump(await agent.json('settle display=0 idle_ms=140 timeout_ms=1500', 5000));
-        phone.lastScreen = { items: d.items, at: Date.now() };
-        return { ...d, app: { pkg: d.pkg, name: (await labels())[d.pkg] } };
-      } catch { return null; }
+      return readScreen(true, true).catch(() => null);
     },
     size: async () => { const m = /(\d+)x(\d+)\s*$/.exec(String(await phone.shell('wm size')).trim()); return m ? { width: Number(m[1]), height: Number(m[2]) } : null; },
     apps: async () => Object.entries(await labels(true)).map(([pkg, name]) => ({ pkg, name })),
@@ -1057,8 +1041,7 @@ export function apply(ctx, config = {}, deps = {}) {
     // the input method, as before.
     type: async (text, opts = {}) => {
       // setText replaces the field. Append through the IME, never reconstruct it from display text.
-      if (!opts.clear) return typing.type(text, opts);
-      if (!phone.isReady) return typing.type(text, opts);
+      if (!opts.clear || !phone.isReady) return typing.type(text, opts);
       let bytes;
       try {
         bytes = await agent.call(`text b64=${Buffer.from(text, 'utf8').toString('base64')}`, undefined, opts.check);
@@ -1142,22 +1125,7 @@ export function apply(ctx, config = {}, deps = {}) {
     scope.effect(() => scope.tools.register(accountTool(ctx, phone.accounts, audit)), 'dsh-dot/phone: account tool');
   });
 
-  // The seven tools (tools.js). A picture goes through the attachment store, like any tool's, and is kept as a file
-  // where pictures are kept (src/pictures.js: her computer), the path said.
-  ctx.inject(['tools'], (scope) => {
-    for (const def of toolDefs()) {
-      scope.effect(() => scope.tools.register({
-        ...def,
-        output: { schema: { type: 'object', properties: { text: { type: 'string' } }, additionalProperties: true }, render: (_a, v) => [{ type: 'text', text: String(v?.text ?? '') }, ...(v?.image ? [{ type: 'image', attachment: v.image }] : [])] },
-        async execute(args, exec) {
-          const r = await tools.run(def.name, args, exec?.agent?.session, exec);
-          const p = r.image ? await picture(r.image, { store: ctx.get?.('attachments'), said: phoneSaid, warn: (m) => logger.warn(`phone picture: ${m}`) }) : null;
-          audit({ kind: 'phone-tool', tool: def.name, error: Boolean(r.error), lines: String(r.text ?? '').split('\n').length, ...(p ? { image: Boolean(p.image) } : {}) });
-          return { text: p ? `${r.text}\n${p.line}` : r.text, ...(r.receipt ? { receipt: r.receipt } : {}), ...(r.error ? { error: true } : {}), ...(p?.image ? { image: p.image } : {}) };
-        },
-      }), `dsh-dot/phone: ${def.name}`);
-    }
-  });
+  registerVisualTools(ctx, { toolDefs, tools, said: phoneSaid, logger, audit, device: 'phone', plugin: 'phone', receipts: true });
 
   ctx.inject(['commands'], (scope) => {
     scope.effect(() => scope.commands.register({
@@ -1217,7 +1185,7 @@ export function apply(ctx, config = {}, deps = {}) {
     if (off) { setState('off'); logger.info('phone is switched off (/phone on, or the dot page, to switch it on)'); } else void start();
     return () => {
       stopping = true;
-      if (aliveTimer) { clearInterval(aliveTimer); aliveTimer = null; }
+      stopWatching();
       // The phone keeps running across dsh restarts, like the computer does; the agent on it goes with us (the next
       // start pushes and starts its own).
       resident.stop();

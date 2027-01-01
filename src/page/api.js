@@ -5,7 +5,7 @@
 import { readJson as readJsonFile, writeJson } from '../fsstore.js';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join, dirname } from 'node:path';
+import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { rejectUnlessOwner } from '../web-auth.js';
 import { dshHome, fileError, readAll, writeSections } from '../settings.js';
@@ -28,7 +28,6 @@ const setupFile = () => join(dshHome(), 'dsh-dot-setup.json');
 function readSetup() { return readJsonFile(setupFile(), {}).value; }
 function writeSetup(patch) {
   const next = { ...readSetup(), ...patch, updatedAt: new Date().toISOString() };
-  mkdirSync(dirname(setupFile()), { recursive: true });
   writeJson(setupFile(), next);
   return next;
 }

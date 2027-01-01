@@ -199,11 +199,10 @@ export function createDirectHost(ctx, { scope, herDir, store, deliver, logger, a
   const active = () => {
     if (closed || (store.get('session') || store.get('directId')) !== id) throw Error('Dot host detached');
   };
-  const valid = header => header?.id === id && !header.parentSession && !header.delegationDepth &&
-    header.origin !== 'subagent' && (!header.agentPreset || header.agentPreset === 'dot-chat') &&
-    header.cwd && realpathSync(header.cwd) === realpathSync(herDir);
   const checked = header => {
-    if (!valid(header)) throw Error('Dot session identity mismatch');
+    if (header?.id !== id || header.parentSession || header.delegationDepth ||
+        header.origin === 'subagent' || (header.agentPreset && header.agentPreset !== 'dot-chat') ||
+        !header.cwd || realpathSync(header.cwd) !== realpathSync(herDir)) throw Error('Dot session identity mismatch');
   };
   const track = work => {
     pending.add(work);
@@ -228,6 +227,10 @@ export function createDirectHost(ctx, { scope, herDir, store, deliver, logger, a
     if (stored) checked(stored.header);
     if (ctx.get('agents')?.get(id)?.status === 'running') throw Error('Old Dot agent is running');
   })();
+  const address = () => {
+    const q = qq();
+    return JSON.stringify([q?.selfId, q?.owner]);
+  };
   const binding = task => {
     const speaker = store.get('reminderOwners')?.[task];
     return !speaker || speaker === placeKey('owner', qq()?.owner);
@@ -259,8 +262,7 @@ export function createDirectHost(ctx, { scope, herDir, store, deliver, logger, a
     const queue = fresh.get(agent);
     const original = queue?.get(message.id);
     if (signal?.aborted || !queue?.delete(message.id) || message.source?.kind !== 'user') return false;
-    const q = qq();
-    if (original !== JSON.stringify([q?.selfId, q?.owner])) return false;
+    if (original !== address()) return false;
     checked(agent.session.header);
     const event = typedEvent(message);
     event.images = message.content.filter(c => c.type === 'image');
@@ -271,8 +273,7 @@ export function createDirectHost(ctx, { scope, herDir, store, deliver, logger, a
   on('agent/inbox/inserted', ({ agent, message }) => {
     if (agent?.session?.id !== id || message?.source?.kind !== 'user' || ctx.get('agents')?.get(id) !== agent) return;
     if (!fresh.has(agent)) fresh.set(agent, new Map());
-    const q = qq();
-    fresh.get(agent).set(message.id, JSON.stringify([q?.selfId, q?.owner]));
+    fresh.get(agent).set(message.id, address());
     const driver = storage.driver();
     if (agent === driver?.agent && !driver.cancelled) {
       if (driver.accepted.has(message.id)) {

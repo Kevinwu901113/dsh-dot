@@ -10,17 +10,19 @@
 // A second backend, SnowLuma, instead ptrace-hooks a running Linux QQ *GUI* on the VM desktop and
 // speaks the same OneBot 11 — so everything past the WebSocket is shared.
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, statSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { createAudit } from '../computer/audit.js';
+import { createAudit, withFileLog } from '../computer/audit.js';
 import { createStickers, isSticker, STICKER_MAX_BYTES } from './stickers.js';
+import { imageSource, publicHttpUrl, urlRefusal, markerOf, sentRef, imageMarker, imageType } from './media.js';
 import { createStickerSync } from './sticker-sync.js';
-import { dshHome, sectionOf, setValues, writeSections } from '../settings.js';
+import { componentFiles, dshHome, sectionOf, setValues, writeSections } from '../settings.js';
 import { prompt } from '../prompts.js';
 import { registerHers, registerLands } from '../lands.js';
 import { QQ_SERVER, QQ_TOOL_PREFIX } from '../tool-prefixes.js';
 import { runPendingReset } from '../reset.js';
 
+export { imageSource, publicHttpUrl, urlRefusal, markerOf, sentRef, imageMarker, imageType };
 export const name = 'dot-qq';
 export const inject = [];
 
@@ -60,11 +62,8 @@ export const defaults = {
   requestTimeoutMs: 15000,
 };
 
-export const settingsFile = () => join(dshHome(), 'dsh-qq.json');
-export const auditFile = () => join(dshHome(), 'dsh-qq-audit.jsonl');
-export function readSettingsFile() { try { return existsSync(settingsFile()) ? JSON.parse(readFileSync(settingsFile(), 'utf8')) : {}; } catch { return {}; } }
-// Holds the OneBot token: owner-only like the computer's gateway key.
-function writeSettings(patch) { const next = { ...readSettingsFile(), ...patch }; mkdirSync(dirname(settingsFile()), { recursive: true }); writeFileSync(settingsFile(), JSON.stringify(next, null, 2), { mode: 0o600 }); try { chmodSync(settingsFile(), 0o600); } catch {} return next; }
+const { settingsFile, readSettingsFile, auditFile, writeSettings, logFile } = componentFiles('qq');
+export { settingsFile, readSettingsFile, auditFile };
 
 // Paths inside the VM (NapCat's rootless install under $HOME of the user it runs as; we run it as root).
 const VM_HOME = '/root';
@@ -139,61 +138,6 @@ export function segmentsToText(message, selfId = '') {
   }).join('').trim();
 }
 
-/**
- * Where an image she wants to send lives, as a OneBot image segment `file`:
- *   http(s)://…            → the URL (NapCat downloads it)
- *   sticker:<id>           → a sticker from her collection (stickers.js); face:<n> → a QQ system face
- *   phone:screen           → a screenshot of her phone right now
- *   computer:screen        → a screenshot of her computer's desktop right now
- *   phone:latest           → the newest photo/screenshot/download on her phone
- *   /sdcard/… or phone:/…  → that file on her phone
- *   any other absolute path → that file on her computer (NapCat runs there)
- * @returns {{kind: 'url'|'sticker'|'face'|'phone-screen'|'phone-latest'|'phone'|'computer', ref: string}|null}
- */
-export function imageSource(ref) {
-  const s = String(ref ?? '').trim();
-  if (/^https?:\/\//i.test(s)) return { kind: 'url', ref: s }; // imageSegment still checks publicHttpUrl
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return null; // file://, ftp://, gopher:// … never handed on
-  const own = /^(sticker|face):\s*([0-9a-z]{1,10})$/i.exec(s);
-  if (own) return { kind: own[1].toLowerCase(), ref: own[2].toLowerCase() };
-  if (/^phone:screen(shot)?$/i.test(s)) return { kind: 'phone-screen', ref: s };
-  if (/^computer:screen(shot)?$/i.test(s)) return { kind: 'computer-screen', ref: s };
-  if (/^phone:latest$/i.test(s)) return { kind: 'phone-latest', ref: s };
-  const phonePath = /^phone:(\/.+)$/i.exec(s)?.[1] ?? (/^\/(sdcard|storage)\//.test(s) ? s : '');
-  if (phonePath) return { kind: 'phone', ref: phonePath };
-  if (s.startsWith('/')) return { kind: 'computer', ref: s };
-  return null;
-}
-
-// ---- what NapCat may fetch on her behalf ----
-// NapCat runs inside the VM and downloads image URLs itself, so a URL from the model must not point
-// back into the VM (gateway on :8080, OneBot on :3001, WebUI on :6099), at the cloud metadata
-// address, or at anything private. Checked on the literal URL only: a public hostname whose DNS
-// answers with a private address (DNS rebinding) cannot be stopped here — NapCat resolves it, not us.
-const v4Private = (a, b) => a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
-function v6Private(h) {
-  if (h.startsWith('::')) return true; // ::, ::1, ::ffff:<v4> (URL writes it as ::ffff:7f00:1), v4-compatible
-  const first = parseInt(h.split(':')[0] || '0', 16);
-  return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00 || h.startsWith('64:ff9b:');
-}
-/** Why a model-given URL may not be fetched by NapCat, or null when it may. */
-export function urlRefusal(u) {
-  let url;
-  try { url = new URL(String(u ?? '').trim()); } catch { return 'not a URL'; }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return `scheme ${url.protocol} (only http/https)`;
-  if (url.username || url.password) return 'credentials in the URL';
-  // Only the default web ports: anything else is far more likely an internal service than an image host.
-  if (url.port && url.port !== '80' && url.port !== '443') return `port ${url.port} (only 80/443)`;
-  const host = url.hostname.toLowerCase().replace(/\.$/, '');
-  if (host.startsWith('[')) return v6Private(host.slice(1, -1)) ? `private address ${host}` : null;
-  const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host); // URL already normalised 0x7f.1, 2130706433 …
-  if (v4) return v4Private(Number(v4[1]), Number(v4[2])) ? `private address ${host}` : null;
-  if (!host.includes('.') || /(^|\.)(localhost|local|internal|localdomain|home\.arpa)$/.test(host)) return `internal host name ${host}`;
-  return null;
-}
-/** The normalised URL when NapCat may fetch it (public http/https, ports 80/443 only), else null. */
-export function publicHttpUrl(u) { return urlRefusal(u) ? null : new URL(String(u).trim()).href; }
-
 // ---- values that end up in root shell commands inside the VM ----
 /** A QQ number: 5–12 digits, nothing else (it is spliced into NapCat's command line and a file name). */
 export function assertSafeQQ(n, what = 'QQ number') {
@@ -219,41 +163,6 @@ export function assertSafeShellUrl(u, what = 'URL') {
   const s = String(u ?? '');
   if (!/^https?:\/\/[^\s'"`$\\;|&<>()]+$/.test(s)) throw new Error(`bad ${what} "${s.slice(0, 60)}"`);
   return s;
-}
-
-/**
- * A whole bubble that is transcript notation: `[图片]`, `[图片×3]`, `[表情包 sticker:<id>]`, `[表情 …]`,
- * or what her transcript records for an image she sent — `[图 <ref>]` (phone:screen, phone:latest, a
- * URL, face:<n>, a path) — and `[图片 <url>]`, a picture someone sent her. `image` is the ref it stands for ('' = a bare picture marker, nothing to send).
- */
-export function markerOf(line) {
-  const s = String(line ?? '').trim();
-  const sent = /^\[图片?\s+([^\s\]]+)\]$/.exec(s);
-  if (sent) return imageSource(sent[1]) ? { image: sent[1] } : null;
-  const m = /^\[(图片|表情包?|image)(?:\s*[×x]\s*\d+)?(?:\s+sticker:([a-f0-9]{6,12}))?\]$/i.exec(s);
-  return m ? { image: m[2] ? `sticker:${m[2]}` : '' } : null;
-}
-/** The ref of an image that went out, as she wrote it, normalised: `sticker:<id>`, `face:<n>`, a URL, phone:…, a path. */
-export function sentRef(ref) {
-  const src = imageSource(ref);
-  if (!src) return String(ref ?? '').trim();
-  if (src.kind === 'sticker' || src.kind === 'face') return `${src.kind}:${src.ref}`;
-  if (src.kind === 'phone-screen') return 'phone:screen';
-  if (src.kind === 'computer-screen') return 'computer:screen';
-  if (src.kind === 'phone-latest') return 'phone:latest';
-  return src.kind === 'phone' && !/^\/(sdcard|storage)\//.test(src.ref) ? `phone:${src.ref}` : src.ref;
-}
-/** An image ref as her transcript writes it — itself sendable (markerOf reads it back): `[表情包 sticker:<id>]`, else `[图 <ref>]`. */
-export const imageMarker = (ref) => (/^sticker:/.test(String(ref)) ? `[表情包 ${ref}]` : `[图 ${ref}]`);
-
-/** The media type of image bytes, from their first bytes ('' = not PNG, JPEG, GIF or WebP). */
-export function imageType(buf) {
-  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf ?? []);
-  if (b.length >= 8 && b[0] === 0x89 && b.toString('latin1', 1, 4) === 'PNG') return 'image/png';
-  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
-  if (b.length >= 6 && b.toString('latin1', 0, 4) === 'GIF8') return 'image/gif';
-  if (b.length >= 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
-  return '';
 }
 
 /** Does this group message @ her? */
@@ -339,15 +248,6 @@ export function parseTarget(to, owner) {
   return /group|群/i.test(m[1] ?? '') ? { group_id: Number(m[2]) } : { user_id: Number(m[2]) };
 }
 
-function withFileLog(logger) {
-  const file = join(dshHome(), 'dsh-qq.log');
-  try { if (statSync(file).size > 1_000_000) rmSync(file, { force: true }); } catch {}
-  const write = (level, args) => { try { appendFileSync(file, `${new Date().toISOString()} ${level} ${args.map((a) => (a instanceof Error ? a.message : String(a))).join(' ')}\n`); } catch {} };
-  const wrapped = Object.create(logger);
-  for (const level of ['debug', 'info', 'warn', 'error']) wrapped[level] = (...args) => { write(level, args); return logger[level]?.(...args); };
-  return wrapped;
-}
-
 /** The `ignore` setting as a list of QQ numbers: an array, or a string of numbers separated by , ， space or newline. */
 export function parseIgnore(v) {
   const raw = Array.isArray(v) ? v : String(v ?? '').split(/[\s,，;；]+/);
@@ -386,7 +286,7 @@ export function createLoopBreaker({ max = 4, cooldownMs = 600_000, now = Date.no
 }
 
 export function apply(ctx, config = {}, deps = {}) {
-  const logger = withFileLog(ctx.logger('dsh-dot/qq'));
+  const logger = withFileLog(ctx.logger('dsh-dot/qq'), logFile());
   runPendingReset({ logger }); // a reset scheduled on the dot page: before any state is read (src/reset.js)
   const readConfig = () => ({ ...defaults, ...readSettingsFile(), ...setValues(config), ...sectionOf('qq', (m) => logger.warn(m)) });
   const cfg = readConfig();
@@ -1106,12 +1006,12 @@ export function apply(ctx, config = {}, deps = {}) {
     const action = target.group_id ? 'send_group_msg' : 'send_private_msg';
     // What she wrote goes out as she wrote it, a line a bubble: how she sounds is her card's business, not this file's.
     // (Lines meant as one message come here joined by U+2028 — trunk/channel.js — and are one bubble.)
-    let parts = String(text ?? '').split(/<sep\s*\/>|\n/i).map((t) => t.trim()).filter(Boolean);
+    const lines = String(text ?? '').split(/<sep\s*\/>|\n/i).map(t => t.trim()).filter(Boolean);
     // Transcript notation typed as words ("[图片]", "[图片×2]", "[表情包 sticker:ab12]", "[图 phone:latest]"):
     // not chat. A marker that names an image becomes that image; a bare picture marker is dropped.
-    const markers = parts.map(markerOf).filter(Boolean);
-    if (markers.length) { parts = parts.filter((p) => !markerOf(p)); images = [...[].concat(images ?? []), ...markers.map((m) => m.image).filter(Boolean)]; }
-    const refs = [].concat(images ?? []).filter(Boolean);
+    const markers = lines.map(markerOf);
+    const parts = lines.filter((_, i) => !markers[i]);
+    const refs = [].concat(images ?? [], markers.map(m => m?.image)).filter(Boolean);
     const segments = [];
     // The trunk queues one bubble or picture per send. Check again after each possible wait, up to the
     // synchronous socket write. Beyond that point only the real reply (or lack of it) can decide the outcome.
@@ -1122,7 +1022,7 @@ export function apply(ctx, config = {}, deps = {}) {
       segments.push(await imageSegment(ref));
       if (stopped()) return held;
     }
-    if (!parts.length && !segments.length && markers.length) return { sent: 0, messageIds: [], said: [], imagesSent: 0, images: [], note: '只有 [图片] 这种记录标记，没有要发的内容；发图用 images' };
+    if (!parts.length && !segments.length && markers.some(Boolean)) return { sent: 0, messageIds: [], said: [], imagesSent: 0, images: [], note: '只有 [图片] 这种记录标记，没有要发的内容；发图用 images' };
     if (!parts.length && !segments.length) throw new Error('nothing to send (text and images both empty)');
     const ids = [], failed = [], went = [];
     const started = Date.now();

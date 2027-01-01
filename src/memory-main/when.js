@@ -17,11 +17,8 @@
 // are left as said: they need context the code does not have. So is anything in quotes, imagined
 // (如果 / 要是 …) or heard (听说 / 写着 …) in its clause, and what someone 说 when the clause says it
 // was said another day (昨天他说明天来) — a wrong exact date misleads more than the words do.
-import { dayMark, mondayMs } from './support.js';
+import { DAY, dayMark, mondayMs, startOfDay, WEEKDAY } from './support.js';
 
-const DAY = 86400000;
-const WEEKDAY = '日一二三四五六';
-const startOfDay = (ms) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
 /** `ms` moved by whole calendar days (setDate, so DST never skips a day). */
 const addDays = (ms, n) => { const d = new Date(startOfDay(ms)); d.setDate(d.getDate() + n); return d.getTime(); };
 /** Whole calendar days from `a` to `b` (b later → positive). */

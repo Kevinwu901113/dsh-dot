@@ -5,7 +5,8 @@
 // Order, weakest first: component defaults → the component's older file (dsh-phone.json …) →
 // the bundled cordis.patch.yml → this file. Values set by commands (/phone size, /qq owner …)
 // are applied by each component on top. Read once at startup: restart dsh after editing.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { writeJson } from './fsstore.js';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -13,6 +14,25 @@ export const dshHome = () => process.env.DSH_HOME || join(homedir(), '.dsh');
 /** A folder as typed in a setting: `~` is the home folder, the rest as the OS reads it (D:\x and D:/x alike on Windows; as `mounts` is read); '' stays ''. */
 export const settingPath = (p) => { const s = String(p ?? '').trim(); return s ? resolve(s.replace(/^~(?=$|[\\/])/, homedir())) : ''; };
 export const settingsPath = () => join(dshHome(), 'dsh-dot.json');
+
+// The legacy per-component files live beside the shared settings. Resolve
+// their paths on use, since a host may switch homes after importing a plugin.
+export function componentFiles(name) {
+  const file = suffix => () => join(dshHome(), `dsh-${name}${suffix}`);
+  const settingsFile = file('.json');
+  function readSettingsFile() {
+    try { return JSON.parse(readFileSync(settingsFile(), 'utf8')); } catch { return {}; }
+  }
+  function writeSettings(patch) {
+    const next = { ...readSettingsFile(), ...patch };
+    const path = settingsFile();
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify(next, null, 2), { mode: 0o600 });
+    try { chmodSync(path, 0o600); } catch {} // Includes the OneBot token.
+    return next;
+  }
+  return { settingsFile, readSettingsFile, writeSettings, auditFile: file('-audit.jsonl'), logFile: file('.log') };
+}
 
 /** The whole file, or {} when it is missing. A broken file is reported once per read through `warn`. */
 export function readAll(warn) {
@@ -65,9 +85,6 @@ export function writeSections(patch, { overwriteBroken = false } = {}) {
     for (const [k, v] of Object.entries(values)) { if (v === null) delete cur[k]; else cur[k] = v; }
     if (Object.keys(cur).length) all[section] = cur; else delete all[section];
   }
-  mkdirSync(dirname(file), { recursive: true });
-  const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync(tmp, `${JSON.stringify(all, null, 2)}\n`);
-  renameSync(tmp, file);
+  writeJson(file, all);
   return all;
 }

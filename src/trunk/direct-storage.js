@@ -90,17 +90,16 @@ export function directStorage(ctx, key, { active, anchor, checked, ready }) {
     const marker = createUserMessage({ source: {kind:'dsh-dot',form:'storage'},
       content: [{type:'text',text:'Dot 本地操作'}] });
     const driver = { agent, marker, accepted: new Set(), start: Promise.withResolvers(), finish: Promise.withResolvers() };
-    const turn = entry.turn = { number, driver, durable: false };
+    entry.turn = { number, driver, durable: false };
     agent.followup(marker);
     driver.done = agent.whenIdle().finally(() => driver.start.resolve(false));
     const cancel = () => driver.start.resolve(false);
-    signal?.addEventListener('abort',cancel,{once:true});
+    signal?.addEventListener('abort', cancel, { once: true });
     try {
       if (!(await driver.start.promise)) throw Error('Dot resident did not open a turn');
       signal?.throwIfAborted();
       if (!owns(entry)) throw Error('Dot native boundary changed');
-    } finally { signal?.removeEventListener('abort',cancel); }
-    return turn;
+    } finally { signal?.removeEventListener('abort', cancel); }
   }
 
   async function hold(payload) {
@@ -158,7 +157,7 @@ export function directStorage(ctx, key, { active, anchor, checked, ready }) {
           // The next event sequence is the identity of the start even if
           // append has no return value. Do not borrow a later projection.
           if (agent) {
-            await borrow(entry,agent,at.lastTurn + 1,signal);
+            await borrow(entry, agent, at.lastTurn + 1, signal);
           } else {
             const turn = { number: at.lastTurn + 1, start: session.seq, durable: false };
             if (!Number.isSafeInteger(turn.start) || turn.start < 0) throw Error('Missing Dot turn sequence');

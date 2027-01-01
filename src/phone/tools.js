@@ -442,7 +442,8 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
   }
 
   const ready = () => backend.ready?.() || '';
-  const hold = (h) => (h === true ? 1 : Number(h) > 0 ? Math.min(HOLD_MAX_S, Number(h)) : 0);
+  const sec = (v, max) => Math.min(Math.max(Number(v) || 0, 0), max);
+  const holdDuration = h => sec(h === true ? 1 : h, HOLD_MAX_S);
   const has = (v) => v !== undefined && v !== null && v !== '';
   /** The point a swipe goes from and to, for content to come from `dir` (down: what is below — the finger moves up). */
   function stroke(dir, distance, from) {
@@ -507,23 +508,21 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
       }
       return image ? picture(out, r, false) : out;
     },
-    async phone_tap(a, check) {
+    async phone_tap(a, act) {
       const before = shown, r = await read();
       const t = await resolveTap(a, r);
       if (t.why) return failOn(r, t);
-      const s = hold(a.hold);
-      check?.();
-      const guard = check ? [check] : [];
-      if (s) await backend.longPress(t.x, t.y, s * 1000, ...guard);
-      else if (a.twice) await backend.doubleTap(t.x, t.y, ...guard);
-      else await backend.tap(t.x, t.y, ...guard);
+      const s = holdDuration(a.hold);
+      if (s) await act('longPress', t.x, t.y, s * 1000);
+      else if (a.twice) await act('doubleTap', t.x, t.y);
+      else await act('tap', t.x, t.y);
       const action = s ? 'tapped.hold' : a.twice ? 'tapped.twice' : r.view?.list.length ? 'tapped' : 'tapped.once';
       const out = await done(await settled(), said(action, { what: label(t), s }), before, a.image);
       // Keep the actual target, never the screen, a nearby label or a field's contents.
       const what = t.item && !t.item.password && !isField(t.item) ? itemLine(t.item) : said('point', t);
       return { ...out, receipt: said(action, { what, s }) };
     },
-    async phone_type(a, check) {
+    async phone_type(a, act) {
       const before = shown;
       let into = null;
       if (has(a.into)) {
@@ -532,25 +531,23 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
         if (into.why) return failOn(r, into);
         // Replacing the focused field needs no second touch. A point can deliberately place the caret.
         if (a.append || !into.item?.control || !hasCursor(into.item)) {
-          check?.();
-          await backend.tap(into.x, into.y, ...(check ? [check] : []));
+          await act('tap', into.x, into.y);
           await sleep(250);
         }
       }
       // Android writes to the focused field. It can change independently of the field we tapped.
       const intended = into ? into.item ?? into.under : before?.view?.all.find(hasCursor);
       const checkFocus = intended?.control && isField(intended);
-      const current = (checkFocus || has(a.account)) && await read();
+      const password = has(a.account);
+      const current = (checkFocus || password) && await read();
       if (checkFocus && !sameControl(intended, current.view?.all.find(hasCursor))) return fail(current, 'focus.changed');
       // account: that app's password, typed by this tool and never shown — into a password box only.
-      const password = has(a.account);
       if (password) {
         if (!secret) return fail(await read(), 'secret.none');
         if (!current.view?.all.some((i) => hasCursor(i) && i.password)) return fail(current, 'secret.field');
       }
       const text = password ? String(await secret(String(a.account))) : String(a.text ?? '');
-      check?.();
-      const v = await backend.type(text, { clear: password || !a.append, submit: Boolean(a.enter), ...(check && { check }) });
+      const v = await act('type', text, { clear: password || !a.append, submit: Boolean(a.enter) });
       if (password) audit({ kind: 'account-typed', app: String(a.account).slice(0, 80) });
       const where = into ? said('typed.into', { what: label(into) }) : '';
       // An app can consume or reformat the text before readback. Only the key has a submission receipt.
@@ -562,9 +559,8 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
       const out = await done(await settled(), where + result, before);
       return v.submitted ? { ...out, receipt: said('key.enter') } : out;
     },
-    async phone_swipe(a, check) {
+    async phone_swipe(a, act) {
       const before = shown;
-      const guard = check ? [check] : [];
       let r = await read();
       const from = has(a.on) ? await resolve(a.on, r) : null;
       if (from?.why) return failOn(r, from);
@@ -576,19 +572,16 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
         // stay before lifting, it is one touch that stays down from the press to the release (backend.gesture).
         const via = [];
         for (const v of [].concat(a.via ?? [])) { const p = await resolve(v, r); if (p.why) return failOn(r, p); via.push(p); }
-        const sec = (v, max) => Math.min(Math.max(Number(v) || 0, 0), max);
-        const hold = sec(a.hold === true ? 1 : a.hold, HOLD_MAX_S), move = sec(a.seconds, MOVE_MAX_S), stay = sec(a.stay, HOLD_MAX_S);
+        const hold = holdDuration(a.hold), move = sec(a.seconds, MOVE_MAX_S), stay = sec(a.stay, HOLD_MAX_S);
         if (!via.length && !hold && !move && !stay) {
-          check?.();
-          await backend.drag(from.x, from.y, to.x, to.y, ...guard);
+          await act('drag', from.x, from.y, to.x, to.y);
           return done(await settled(), said('dragged', { from: label(from), to: label(to) }), before);
         }
         if (typeof backend.gesture !== 'function') return fail(r, 'gesture.none');
         // With the finger still down at the end, the screen is read once: what showed up while dragging (a place to
         // drop on, a bin, a highlight's words) is gone after the release, and she would never learn it was there.
         let held = null;
-        check?.();
-        const took = await backend.gesture({ points: [from, ...via, to].map((p) => ({ x: p.x, y: p.y })), holdMs: hold * 1000, moveMs: move * 1000, stayMs: stay * 1000, beforeUp: async () => { try { held = await read(0); } catch { /* not read: nothing is said of it */ } } }, ...guard);
+        const took = await act('gesture', { points: [from, ...via, to].map((p) => ({ x: p.x, y: p.y })), holdMs: hold * 1000, moveMs: move * 1000, stayMs: stay * 1000, beforeUp: async () => { try { held = await read(0); } catch { /* not read: nothing is said of it */ } } });
         const was = new Set((r.view?.all ?? []).map((i) => i.words)), came = [...new Set((held?.view?.all ?? []).map((i) => i.words).filter((w) => w && !was.has(w)))].slice(0, 8);
         const line = (came.length ? `${said('gesture.during', { list: came.map((w) => `「${head(w, 20)}」`).join('、') })} ` : '') + said('gestured', { from: label(from), to: label(to), hold: hold ? said('gesture.hold', { s: hold }) : '', via: via.length ? said('gesture.via', { n: via.length }) : '', stay: stay ? said('gesture.stay', { s: stay }) : '', took: (Number(took) / 1000).toFixed(1) });
         return done(await settled(), line, before);
@@ -596,9 +589,9 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
       const dir = String(a.direction ?? '');
       if (!DIRECTIONS.includes(dir)) return fail(r, 'bad.direction');
       const where = said(`dir.${dir}`);
+      const swipe = () => act('swipe', ...stroke(dir, a.distance, from));
       if (!has(a.until)) {
-        check?.();
-        await backend.swipe(...stroke(dir, a.distance, from), ...guard);
+        await swipe();
         const next = await settled();
         let line = said('swiped', { where });
         if (sameWindow(r, next) && !next.busy && next.view?.list.length) {
@@ -611,8 +604,7 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
       const until = String(a.until);
       let n = 0;
       while (!match(r, until) && n < UNTIL_MAX) {
-        check?.();
-        await backend.swipe(...stroke(dir, a.distance, from), ...guard);
+        await swipe();
         n++;
         const next = await settled();
         if (!sameWindow(r, next)) return fail(next, 'until.moved', { where, n });
@@ -631,21 +623,18 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
       if (item) return done(r, found(r, said('until.found', { where, n, text: until }), item), before);
       return fail(r, 'until.not', { where, n, text: until });
     },
-    async phone_key(a, check) {
+    async phone_key(a, act) {
       const before = shown, key = String(a.key ?? '');
       if (!KEYS[key]) return fail(await read(), 'bad.key');
-      check?.();
-      await backend.key(KEYS[key], ...(check ? [check] : []));
+      await act('key', KEYS[key]);
       const line = said(`key.${key}`), out = await done(await settled(), line, before);
       return key === 'enter' ? { ...out, receipt: line } : out;
     },
-    async phone_open(a, check, report) {
+    async phone_open(a, act, report) {
       const before = shown;
-      const guard = check ? [check] : [];
       if (has(a.link)) {
         if (!latest) await read();
-        check?.();
-        await backend.openLink(String(a.link), ...guard);
+        await act('openLink', String(a.link));
         return done(await settled({ opening: {} }), said('opened.link', { link: String(a.link) }), before, a.image);
       }
       if (!has(a.app)) return fail(await read(), 'open.what');
@@ -656,12 +645,8 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
         const names = (f.many ?? list).slice(0, 80).map((x) => (x.name !== x.pkg ? `${x.name}（${x.pkg}）` : x.pkg)).join('、');
         return fail(await read(), f.many ? 'open.many' : 'open.none', { app: String(a.app), list: names });
       }
-      if (a.fresh) {
-        check?.();
-        await backend.stop(f.app.pkg, ...guard);
-      }
-      check?.();
-      await backend.launch(f.app.pkg, ...guard);
+      if (a.fresh) await act('stop', f.app.pkg);
+      await act('launch', f.app.pkg);
       // The launch request returned. A subsequent screen will tell us
       // which app is actually in front, even if the request was redirected.
       report?.(JSON.stringify({ launchReturned: f.app.pkg }));
@@ -743,7 +728,7 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
     };
     const app = appLine(r.app);
     let what = null;
-    if (tool === 'phone_tap') { const s = hold(a.hold); what = said(s ? 'lands.hold' : a.twice ? 'lands.twice' : 'lands.tap', { what: await at(a.target), s }); }
+    if (tool === 'phone_tap') { const s = holdDuration(a.hold); what = said(s ? 'lands.hold' : a.twice ? 'lands.twice' : 'lands.tap', { what: await at(a.target), s }); }
     else if (tool === 'phone_type') {
       const focused = r.view?.all.find(hasCursor);
       what = said('lands.type', { field: has(a.into) ? await at(a.into) : focused ? itemLine(focused) : said('lands.focused'), enter: a.enter ? said('lands.enter') : '' });
@@ -763,7 +748,14 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
       const check = exec?.dotCurrent || exec?.signal ? () => {
         if (exec.dotCurrent?.() === false || exec.signal?.aborted) throw Error('判断已失效，停止后续手机动作');
       } : undefined;
-      try { return await tools[tool](a, check, exec?.dotObserve); } catch (err) {
+      const act = (method, ...args) => {
+        check?.();
+        // Typing carries the same guard in its options for every character and Enter.
+        if (check && method === 'type') args[1].check = check;
+        else if (check) args.push(check);
+        return backend[method](...args);
+      };
+      try { return await tools[tool](a, act, exec?.dotObserve); } catch (err) {
         audit({ kind: 'phone-tool-error', tool, error: String(err?.message ?? err).slice(0, 300) });
         const r = await read(), why = String(err?.message ?? err).split('\n')[0].slice(0, 200);
         if (err?.unknown) return { ...await done(r, why, shown, a.image), error: true, receipt: why };

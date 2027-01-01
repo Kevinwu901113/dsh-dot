@@ -4,15 +4,15 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
-import { createAssistantMessage, createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
+import { createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
 import { build } from '../build.js';
 import { head } from '../cut.js';
 import { writeJson } from '../fsstore.js';
 import { dshHome } from '../settings.js';
-import { isComputerTool, isPhoneTool, QQ_TOOL_PREFIX } from '../tool-prefixes.js';
-import { literalBubbles, placeKey } from './channel.js';
-import { WEB_TOOLS } from '../web/web.js';
+import { isComputerTool, isPhoneTool } from '../tool-prefixes.js';
+import { placeKey } from './channel.js';
+import { acknowledge, admissiblePrefix, afterObservation, deviceResult, recover, recoveryTools, refused, remaining } from './direct-delivery.js';
+import { addExperience, bindMaterial, observation, recallLimit } from './direct-view.js';
 import { namedFiles } from './files.js';
 import { phoneChoice, tokensOf } from './hands.js';
 import { textOf } from './probe.js';
@@ -24,13 +24,6 @@ const inactive = '判断所依据的现场已经改变，动作没有发出';
 const PIPE_SETTLE_MS = 32;
 const atLimit = (n, max) => max > 0 && n >= max;
 const textBlock = text => ({ type: 'text', text });
-
-// A transport refusal can change which part still needs delivery. It cannot
-// supply new arguments, an alternate recipient or a new device operation.
-const retryDelivery = {
-  name: 'retry_delivery', description: '重发本次明确未发出的原文。',
-  parameters: { type: 'object', properties: {}, additionalProperties: false },
-};
 
 export function createDirect(ctx, {
   cfg, home, herDir, store, channel, qq, memory, memoryCheck, memoryTools = [], tools, valve, observed, recall, box,
@@ -51,6 +44,8 @@ export function createDirect(ctx, {
     return work;
   };
   const identity = () => JSON.stringify([qq()?.selfId, qq()?.owner]);
+  const ownChat = base => base.privateAccess && !base.shared && sameChat(base.self, base.owner) &&
+    base.places.size === 1 && base.places.has(base.owner);
   const selection = () => ctx.get('agentDefaultModel')?.currentSelection?.();
   const statusFile = join(dshHome(), 'dsh-dot-direct-status.json');
   let published;
@@ -180,7 +175,7 @@ export function createDirect(ctx, {
             Math.max(c.him ?? 0, c.her ?? 0, c.uncertain ?? 0) > idle.at) return false;
         const visible = new Set(history.read().flatMap(r =>
           r.arrival ? [r.arrival.id] : r.returns?.map(m => m.toolCallId) ?? []));
-        const maxChars = Number(cfg.recall?.maxChars) > 0 ? Number(cfg.recall.maxChars) : 1200;
+        const maxChars = recallLimit(cfg);
         const found = box('recentPrivate', { ...idle, maxChars, visible });
         if (typeof found === 'string' && found.length <= maxChars) recalled = found;
       }
@@ -354,26 +349,6 @@ export function createDirect(ctx, {
     }
   }
 
-  // Narrow only an actual, immediately repeated delivery. The ordinary
-  // executor must see the exact arguments it will validate, write and record.
-  function remaining(calls, base, records, expression) {
-    const receipt = expression || base.acknowledged;
-    const prefix = receipt?.prefix;
-    if (!prefix || prefix.revision !== history.version || flight.size ||
-        calls.length !== 1 || calls[0].name !== 'send' || base !== turn ||
-        !base.material || !base.privateAccess || base.shared ||
-        base.vault.size || base.reader?.size || !sameChat(base.self, base.owner) ||
-        base.places.size !== 1 || !base.places.has(base.owner) || receipt.to !== base.owner ||
-        (!expression && (records.at(-1)?.units?.length !== 1 || records.at(-1).units[0] !== prefix.id))) return;
-    const args = JSON.parse(calls[0].arguments);
-    const text = literalBubbles(args);
-    if (!text || placeKey(args.to ?? base.to, qq()?.owner) !== receipt.to ||
-        text.length <= prefix.words.length || !prefix.words.every((word, i) => text[i] === word)) return;
-    const bubbles = text.slice(prefix.words.length);
-    if (bubbles.some(word => receipt.parts.has(word))) return;
-    return { ...calls[0], arguments: JSON.stringify({ ...args, bubbles }) };
-  }
-
   // Once accepted, every possible side effect has a durable call ID. The host
   // checks the same binding again inside tools/execute, after permission waits.
   async function act(calls, base, exchanges, openDelay, observedInput, recovery, expressing) {
@@ -387,12 +362,16 @@ export function createDirect(ctx, {
       retry: !!recovery,
       scope: { ...base, speakers: new Set(base.speakers), places: new Set(base.places), invalid },
     };
+    const positions = new Map(calls.map((c, i) => [c.id, i]));
+    const sends = calls.filter(c => c.name === 'send');
+    const currentInput = () => !invalid() && !channel.hasUnread() && !accepting;
     let withheld;
+    const currentHost = () => !invalid() && host.current() && !channel.hasUnread() && !accepting;
     const before = ({ callId }) => {
-      if (invalid() || !host.current() || channel.hasUnread() || accepting) return inactive;
-      const at = calls.findIndex(c => c.id === callId);
-      if (at < 0) return inactive;
-      if (calls.slice(0, at).some(c => c.name === 'send' && !batch.confirmed.has(c.id))) {
+      if (!currentHost()) return inactive;
+      const at = positions.get(callId);
+      if (at === undefined) return inactive;
+      if (sends.some(c => positions.get(c.id) < at && !batch.confirmed.has(c.id))) {
         // Keep the first blocked choice, never a queue of executable calls.
         withheld ??= calls[at];
         return '前一条发送尚未完整确认，后续动作未发出';
@@ -430,51 +409,50 @@ export function createDirect(ctx, {
             // A later tool in this batch may outlive another send. Update
             // the last receipt when the channel is released, in wire order.
             if (phase === 'settled' && result?.value && base.identity === identity() &&
-                calls.some(c => c.id === id && c.name === 'send')) {
+                calls[positions.get(id)]?.name === 'send') {
               const v = result.value;
               if (batch.confirmed.has(id)) stats.delivery = 'confirmed';
               else if (v.unknown?.length) stats.delivery = 'unknown';
               else if (v.sent) stats.delivery = 'partial';
               else if (v.status === 'refused') stats.delivery = 'refused';
             }
-            const vault = sensitive.has(id) || (calls.some(c => c.id === id && c.name === 'read') &&
-              (invalid() || channel.hasUnread() || accepting));
+            const vault = sensitive.has(id) || (calls[positions.get(id)]?.name === 'read' && !currentInput());
             batch.stages.set(id, { phase, result: vault ? undefined : result, pending });
             if (phase === 'settled' && batch.input && id !== calls.at(-1).id) {
               batch.input.seen = false;
               inputChanged(batch, id, PIPE_SETTLE_MS);
             }
           },
-          current: () => !invalid() && host.current() && !channel.hasUnread() && !accepting,
+          current: currentHost,
         }));
+        const succeeded = new Set();
         const returns = results.map(({ callId, result }, i) => {
           const call = calls[i];
           if (call?.id !== callId) throw Error('Unexpected tool result');
           recordReminder(call.name, result, batch.scope);
-          if (isPhoneTool(call.name) && !result.isError && !result.value?.error) {
+          const isError = !!(result.isError || result.value?.error);
+          if (!isError) succeeded.add(callId);
+          if (!isError && isPhoneTool(call.name)) {
             base.phone = true;
             if (!['phone_look', 'phone_wait'].includes(call.name)) {
               base.homePressed = call.name === 'phone_key' && JSON.parse(call.arguments).key === 'home';
             }
           }
-          return createToolResultMessage({ callId, content: result.content, isError: !!(result.isError || result.value?.error) });
+          return createToolResultMessage({ callId, content: result.content, isError });
         });
-        const units = [...batch.confirmed].filter(id => returns.some(m => m.toolCallId === id && !m.isError));
+        const units = [...batch.confirmed].filter(id => succeeded.has(id));
         const previous = history.version;
         const delivery = results.map(({ result }, i) => deliveryEvidence(calls[i], result));
-        for (const [i, call] of calls.entries()) {
-          if (sensitive.has(call.id) && !invalid() && !returns[i].isError && !results[i].result.value?.error) {
-            const receipt = access.get(call.id);
-            if (receipt) base.vault.set(call.id, {
-              args: visible.get(call.id),
-              result: { ...returns[i], content: [textBlock(JSON.stringify(receipt)), ...returns[i].content] },
-            });
-          }
-        }
-        // Keep a late read only for this uninterrupted recipient. Persist
-        // its completion, not the bytes. It is not a fresh file grant.
         const durable = returns.map((receipt, i) => {
-          if (calls[i].name !== 'read' || receipt.isError || (!invalid() && !channel.hasUnread() && !accepting)) return receipt;
+          const { id, name } = calls[i];
+          const grant = sensitive.has(id) && !receipt.isError && !invalid() && access.get(id);
+          if (grant) base.vault.set(id, {
+            args: visible.get(id),
+            result: { ...receipt, content: [textBlock(JSON.stringify(grant)), ...receipt.content] },
+          });
+          // Keep late reads only for this uninterrupted recipient. Persist
+          // completion without the bytes or any fresh file grant.
+          if (name !== 'read' || receipt.isError || currentInput()) return receipt;
           if (batch.scope.reader && batch.scope.reader === turn?.reader && base.identity === identity()) {
             batch.scope.reader.set(receipt.toolCallId, receipt);
           }
@@ -493,69 +471,32 @@ export function createDirect(ctx, {
           devices.set(call.name, observation);
         }
         const hidden = turn?.shared && turn.returnTo?.calls.has(calls[0].id);
-        if (hidden && current?.validThrough === previous && revision === previous + 1) current.validThrough = revision;
-        // A standalone quiet closes an earlier decision. Its acknowledgement
-        // adds a history row, but no external fact. Carry a live decision
-        // across this one append only. Never bridge a gap or a changed input.
-        if (done && calls.length === 1 && calls[0].name === 'quiet' &&
-            !returns[0]?.isError && results[0]?.result.value?.status === 'quiet' &&
-            !invalid() && current?.validThrough === previous && revision === previous + 1) {
-          current.validThrough = revision;
-        }
+        // A hidden reply or standalone quiet changes no fact in this view.
+        // Bridge exactly this append, never a gap or a changed input.
+        const quiet = i => calls[i].name === 'quiet' && !returns[i].isError && results[i].result.value?.status === 'quiet';
+        if (current?.validThrough === previous && revision === previous + 1 &&
+            (hidden || (done && calls.length === 1 && quiet(0) && !invalid()))) current.validThrough = revision;
         stats.returned += results.length;
-        stats.failures += results.filter(({ result }) => result.isError || result.value?.error).length;
+        stats.failures += results.length - succeeded.size;
         audit('direct-returned', { count: returns.length, confirmed: units.length, version: history.version });
         // The utterance has already been saved. It can share the next
         // observation only while the input it saw is still running. An
         // error or partial acknowledgement must be seen immediately.
-        const delivered = units.length && calls.every((c, i) => units.includes(c.id) ||
-          (c.name === 'quiet' && !returns[i].isError && results[i].result.value?.status === 'quiet'));
-        // A distinct observation landed during this single send. Its reply
-        // has to be chosen from the receipt and the new observation together.
-        if (calls.length === 1 && calls[0].name === 'send' && base.acknowledged &&
-            !invalid() && results[0].result.value?.to === base.acknowledged.to) {
-          const v = results[0].result.value;
-          const parts = base.acknowledged.parts;
-          for (const part of [...(v.said ?? []), ...(v.unknown ?? [])]) parts.add(part);
-          if ((v.rejected || v.failed) && v.unsent?.length) parts.add(v.unsent[0]);
-        }
-        if (batch.freshResult && !invalid() && !channel.hasUnread() && !accepting) {
-          const v = results[0].result.value;
-          if (v?.to === base.owner) {
-            const parts = base.acknowledged?.parts ?? new Set();
-            for (const part of [...(v.said ?? []), ...(v.unknown ?? [])]) parts.add(part);
-            for (const image of v.pictures ?? []) parts.add('[图 ' + image + ']');
-            if ((v.rejected || v.failed) && v.unsent?.length) parts.add(v.unsent[0]);
-            const words = literalBubbles(JSON.parse(calls[0].arguments));
-            const prefix = !base.acknowledged && units.length === 1 && !returns[0].isError &&
-              v.status === 'sent' && !v.rejected && !v.failed && !v.paused && !v.cancelled &&
-              !v.pictures?.length && !v.unknown?.length && !v.lost?.length && !v.unsent?.length &&
-              words && v.sent === words.length && isDeepStrictEqual(v.said, words)
-              ? { id: calls[0].id, revision, words } : undefined;
-            base.acknowledged = { to: v.to, parts, prefix };
+        const delivered = units.length && calls.every((c, i) =>
+          (batch.confirmed.has(c.id) && succeeded.has(c.id)) || quiet(i));
+        if (!invalid()) {
+          const fresh = batch.freshResult && !channel.hasUnread() && !accepting;
+          if (calls.length === 1 && calls[0].name === 'send') {
+            acknowledge(base, calls[0], results[0].result.value, fresh, units.length === 1 && !returns[0].isError, revision);
           }
-          return false;
-        }
-        // A refused transmission grants a choice about its exact suffix only.
-        // Unknown delivery cannot safely be replayed. Neither outcome closes
-        // independent work or replaces the wake for a newer observation.
-        for (const [i, { result }] of results.entries()) {
-          if (calls[i].name !== 'send' || !result.value || base.identity !== identity()) continue;
-          const v = result.value;
-          if (invalid() || (!v.rejected && !v.unknown?.length)) continue;
-          const evidence = delivery[i];
-          const first = evidence?.bubbles.indexOf('failed') ?? -1;
-          const args = first >= 0 && (!recovery || first > 0)
-            ? { to: evidence.to, bubbles: v.unsent } : undefined;
-          // A missing receipt says nothing about the work that the sender
-          // blocked. Let a fresh decision reconsider that exact action.
-          const next = recovery?.pending ?? withheld;
-          // A second route into QQ has no proof of non-delivery either.
-          const pending = next && next.name !== 'send' && next.name !== 'quiet' &&
-            !next.name.startsWith(QQ_TOOL_PREFIX) && !kit.sensitive(next.name) ? next : undefined;
-          if (!args && !pending) return true;
-          base.delivery = { revision, args, pending };
-          return false;
+          if (fresh) return false;
+          for (const [i, { result: { value } }] of results.entries()) {
+            if (calls[i].name !== 'send' || !(value?.rejected || value?.unknown?.length)) continue;
+            const retry = refused(value, delivery[i], recovery, withheld, name => kit.sensitive(name), revision);
+            if (!retry) return true;
+            base.delivery = retry;
+            return false;
+          }
         }
         return done || !!expressing || (delivered && !invalid() && flight.has(observedInput));
       }, batch.controller.signal, { retain: true });
@@ -566,10 +507,8 @@ export function createDirect(ctx, {
         // A tool return during a write cannot yet support another send.
         // Wait for the actual receipt only in the same verified chat. The
         // already recorded result, never an executable proposal, survives.
-        const own = base === turn && base.privateAccess && !base.shared &&
-          sameChat(base.self, base.owner) && base.places.size === 1 && base.places.has(base.owner);
-        const observation = calls.every(deviceResult);
-        const sender = own && observation && !current && !dirty && !channel.hasUnread() && !accepting &&
+        const sender = base === turn && ownChat(base) && calls.every(deviceResult) &&
+          !current && !dirty && !channel.hasUnread() && !accepting &&
           [...flight].find(b => {
             const call = b.calls[0];
             if (b.scope.invalid() || b.calls.length !== 1 || call.name !== 'send' || b.retry ||
@@ -604,9 +543,6 @@ export function createDirect(ctx, {
 
   // A live device operation does not block speaking. Two proposed operations
   // on a busy device must not race, nor execute later as a stored plan.
-  const deviceResult = ({ name }) =>
-    name === 'read' || name === 'bash' || isPhoneTool(name) || isComputerTool(name);
-
   function resource({ name }) {
     if (name === 'quiet' || name === 'job_list' || name === 'job_kill') return;
     if (name === 'send') return 'channel';
@@ -644,51 +580,6 @@ export function createDirect(ctx, {
       if (read) read.seen = seen;
     }
   }
-  // Only a completed outside observation can leave its communication open.
-  // Derive this from the same visible exchange, never from a remembered plan,
-  // another speaker, private text or the success of internal bookkeeping.
-  function afterObservation(base, since, messages) {
-    if (base.vault.size || !since.at(-1)?.returns || since.some(r => r.sensitive?.length)) return;
-    // A send can only reflect observations available when it was chosen.
-    // An acknowledgement can arrive on either side of a new result.
-    const spoke = since.findLastIndex(r => r.actions?.some(c => c.name === 'send'));
-    const at = since.findLastIndex(r => r.returns?.some(m => !r.units?.includes(m.toolCallId)));
-    if (at < 0 || at <= spoke) return;
-    const prefix = base.acknowledged?.prefix;
-    if (base.acknowledged && prefix?.revision !== history.version) return;
-    const observed = new Set(since[at].returns.map(m => m.toolCallId));
-    const calls = since.flatMap(r => r.actions ?? []);
-    const batch = calls.filter(c => observed.has(c.id));
-    const outside = c => deviceResult(c) || WEB_TOOLS.includes(c.name) || c.name === 'job_output';
-    if (batch.length !== observed.size || !batch.some(outside) ||
-        batch.some(c => c.name !== 'send' && !outside(c))) return;
-    const visible = new Set(messages.filter(m => m.role === 'tool').map(m => m.toolCallId));
-    if (batch.some(c => outside(c) && !visible.has(c.id))) return;
-    const settled = new Set(since.flatMap(r => r.returns?.map(m => m.toolCallId) ?? []));
-    if (calls.some(c => !settled.has(c.id) || c.name === 'quiet' || c.name.startsWith(QQ_TOOL_PREFIX))) return;
-    const sent = calls.filter(c => c.name === 'send');
-    const parts = new Set();
-    const receipt = { to: base.owner, parts };
-    if (!sent.length) return receipt;
-
-    // The last result can follow a progress message. Only proven deliveries
-    // count, and only an exact literal prefix is safe to subtract.
-    const confirmed = new Set(since.flatMap(r => r.units ?? []));
-    if (sent.some(c => !confirmed.has(c.id) ||
-        placeKey(JSON.parse(c.arguments).to ?? base.to, qq()?.owner) !== base.owner)) return;
-    for (const { arrival } of since) {
-      if (arrival?.source?.form !== 'sent') continue;
-      if (arrival.source.to !== base.owner || !confirmed.has(arrival.source.callId)) return;
-      parts.add(textOf(arrival.content));
-    }
-    if (!parts.size) return;
-    const words = sent.length === 1 && literalBubbles(JSON.parse(sent[0].arguments));
-    if (words && isDeepStrictEqual(words, [...parts])) {
-      receipt.prefix = { id: sent[0].id, revision: history.version, words };
-    }
-    return receipt;
-  }
-
   async function think(controller, base) {
     const { signal } = controller;
     try {
@@ -713,8 +604,7 @@ export function createDirect(ctx, {
         !privateMemory(base, tool.name) && !held.has(resource(tool)) && (tool.name !== 'history' || exchanges)));
       const recovery = base.delivery?.revision === history.version ? base.delivery : undefined;
       base.delivery = undefined;
-      const schemas = recovery ? ordinary.filter(t => t.name === 'quiet' || t.name === recovery.pending?.name) : ordinary;
-      if (recovery?.args) schemas.push(retryDelivery);
+      const schemas = recoveryTools(ordinary, recovery);
       if (exchanges) {
         exchanges.version = history.version;
         base.interrupted = exchanges.interrupted && schemas.some(t => t.name === 'history') &&
@@ -732,82 +622,25 @@ export function createDirect(ctx, {
       }
       // A new message revokes old authority. The device's eventual receipt
       // will wake the same chat. A live process still offers a stop decision.
-      const interruptedDevice = !observedInput && !held.has('channel') && base.privateAccess && !base.shared &&
-        base.places.size === 1 && base.places.has(base.owner) && sameChat(base.self, base.owner) &&
+      const interruptedDevice = !observedInput && !held.has('channel') && ownChat(base) &&
         [...flight].find(b => b.scope.invalid() && b.scope.privateAccess && b.scope.identity === base.identity &&
           b.calls.some(c => stages.get(c.id)?.phase === 'executing' &&
             (isComputerTool(c.name) || isPhoneTool(c.name))));
       const messages = [createSystemMessage(systemNow(!!base.shared))];
-      if (jobs.length && !base.shared) {
-        // This request-local observation is independent of chat history.
-        messages.push(createUserMessage({
-          source: { kind: 'dsh-dot', form: 'jobs' }, content: [textBlock(JSON.stringify({ jobs }))],
-        }));
-      }
+      if (jobs.length && !base.shared) messages.push(observation('jobs', { jobs }));
       messages.push(...projectHistory(records, selection(), snapshot, stages, base));
-      // A memory is an observation for this input only. It never becomes a
-      // user's words, a file handle, a delivery, or a persisted history row.
       const view = base.experience;
       if (view && sameChat(base.self, base.owner) && !base.shared) {
-        const maxChars = Number(cfg.recall?.maxChars) > 0 ? Number(cfg.recall.maxChars) : 1200;
-        if (!view.checked && messages.some(m => m.id === view.input)) {
-          view.checked = true;
-          const visible = new Set(records.flatMap(r => r.arrival ?
-            [r.arrival.id, r.arrival.source?.callId, r.legacyReceipt] : r.returns?.map(m => m.toolCallId) ?? []));
-          const found = box('experience', {
-            self: base.self, place: base.owner, words: base.material.words, visible, maxChars, event: view.event,
-          });
-          const text = Array.isArray(found?.past) && found.past.length && JSON.stringify({ past: found.past });
-          if (text && text.length <= maxChars) {
-            // Keep the first association when the same finding is retrieved again.
-            if (!view.prior.has(text)) view.prior.set(text, view.input);
-            audit('direct-experience', { version: history.version, rows: found.past.length, chars: text.length });
-          }
-        }
-        let remaining = maxChars;
-        for (const [text, id] of [...view.prior].reverse()) {
-          const at = messages.findIndex(m => m.id === id && m.role === 'user');
-          if (at < 0) {
-            view.prior.delete(text);
-            continue;
-          }
-          if (text.length > remaining) continue;
-          remaining -= text.length;
-          messages.splice(at, 0, createAssistantMessage({
-            source: { provider: 'dsh-dot', model: 'direct-history' }, content: [textBlock(text)],
-          }));
-        }
+        addExperience(messages, base, records, { maxChars: recallLimit(cfg), box, audit, version: history.version });
       }
-      // Report a failed generation like a failed operation. No generated text,
-      // arguments or speculative calls survive the cut, even in the transcript.
+      // A failed generation exposes no speculative text or arguments.
       if (base.truncated === history.version) {
-        messages.push(createUserMessage({
-          source: { kind: 'dsh-dot', form: 'generation' },
-          content: [textBlock(JSON.stringify({ generation: { finish: 'max-tokens', dispatched: 0 } }))],
-        }));
+        messages.push(observation('generation', { generation: { finish: 'max-tokens', dispatched: 0 } }));
       }
-      // Bind both ends of an observation to the current private input.
-      // Neither the address nor the material can originate in a recall.
       const readable = files.length && schemas.some(s => s.name === 'read');
-      let exchange;
-      if (base.material) {
-        const at = messages.findIndex(m => m.id === base.material.id && m.role === 'user');
-        const origin = records.findLastIndex(r => r.arrival?.id === base.material.id);
-        const canReply = base.privateAccess && !base.shared && sameChat(base.self, base.owner) &&
-          base.places.size === 1 && base.places.has(base.owner) && placeKey(base.to, qq()?.owner) === base.owner &&
-          qq()?.connected && schemas.some(s => s.name === 'send');
-        const since = records.slice(origin + 1);
-        const fresh = canReply && origin >= 0 && !since.some(r =>
-          r.arrival?.source?.form === 'sent' || r.actions?.some(c => c.name === 'send' || c.name.startsWith(QQ_TOOL_PREFIX)));
-        if (canReply && origin >= 0 && at >= 0 && view) exchange = since;
-        if (at >= 0 && (readable || base.vault.size || fresh)) {
-          const replyTo = canReply ? { tool: 'send', to: 'owner' } : undefined;
-          messages.splice(at, 0, createUserMessage({
-            source: { kind: 'dsh-dot', form: readable ? 'files' : 'address' },
-            content: [textBlock(JSON.stringify({ files: readable ? files : undefined, replyTo }))],
-          }));
-        }
-      }
+      const canReply = base.material && ownChat(base) && placeKey(base.to, qq()?.owner) === base.owner &&
+        qq()?.connected && schemas.some(s => s.name === 'send');
+      const exchange = base.material && bindMaterial(messages, base, records, readable ? files : undefined, canReply);
       if (snapshot.size) {
         controller.seen = new Map();
         for (const { role, toolCallId } of messages) {
@@ -860,7 +693,7 @@ export function createDirect(ctx, {
         answer.blocks.some(b => b.type === 'text' && b.text.trim()) && !(base.phone && phoneChoice(textOf(answer.blocks))) &&
         !dirty && !flight.size && !jobs.length && !snapshot.size && !base.truncated && !view.expressed &&
         qq()?.connected && !spend.over() && !atLimit(base.spent, cfg.handTaskTokens) &&
-        afterObservation(base, exchange, messages);
+        afterObservation(base, exchange, messages, history.version, qq()?.owner);
       const channelTools = receipt && schemas.filter(t => t.name === 'send' || t.name === 'quiet');
       const expressing = channelTools?.length === 2 && receipt;
       if (expressing) {
@@ -896,36 +729,18 @@ export function createDirect(ctx, {
         return;
       }
       if (recovery) {
-        const [choice] = answer.calls;
-        if (answer.calls.length !== 1 || !schemas.some(t => t.name === choice.name)) return;
-        const args = JSON.parse(choice.arguments);
-        if (choice.name === recovery.pending?.name) {
-          if (!isDeepStrictEqual(args, JSON.parse(recovery.pending.arguments))) return;
-        } else if (Object.keys(args).length) return;
-        if (choice.name === 'retry_delivery') {
-          answer.calls = [{ ...choice, name: 'send', arguments: JSON.stringify(recovery.args) }];
-        }
+        const recovered = recover(answer.calls, schemas, recovery);
+        if (!recovered) return;
+        answer.calls = recovered;
       }
-      // A history lookup is bound to this view. A reply written after an
-      // operation in the same generation has not seen its result either.
-      // Keep the opening words and stop at that reply, before any later
-      // effects. Listing the live jobs only repeats the current snapshot.
-      const suffix = !recovery && schemas.some(t => t.name === 'send') &&
-        remaining(answer.calls, base, records, expressing);
+      const suffix = !recovery && !flight.size && base === turn && ownChat(base) && schemas.some(t => t.name === 'send') &&
+        remaining(answer.calls, base, records, expressing, history.version, qq()?.owner);
       if (base.acknowledged) base.acknowledged.prefix = undefined;
       if (suffix) {
         answer.calls = [suffix];
         audit('direct-send-suffix', { generation });
       }
-      const lookup = answer.calls.findIndex(c => c.name === 'history');
-      const prefix = lookup < 0 ? answer.calls : answer.calls.slice(0, lookup || 1);
-      const action = c => c.name !== 'quiet' && c.name !== 'send';
-      const first = prefix.findIndex(c => action(c) && c.name !== 'job_list');
-      const end = prefix.findLastIndex(action);
-      const stop = prefix.findIndex((c, i) => c.name === 'send' && first >= 0 && i > first && i < end);
-      const calls = stop >= 0 ? prefix.slice(0, stop)
-        : end < 0 ? prefix : prefix.filter((c, i) => i <= end || c.name !== 'send');
-      const last = calls.findLastIndex(action);
+      const { calls, last, lookup } = admissiblePrefix(answer.calls);
       if (calls.length < answer.calls.length) audit('direct-prefix', { omitted: answer.calls.length - calls.length });
       if (calls.length) {
         if (available(calls, held)) {

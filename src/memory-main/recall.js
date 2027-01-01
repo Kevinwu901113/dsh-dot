@@ -36,7 +36,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { estimateTokens, rejectReason, search } from './store.js';
 import { annotate, dayHeading } from './when.js';
-import { dayMark, dshHome, head, prompt } from './support.js';
+import { clip, dayMark, dshHome, head, localStamp, prompt, WEEKDAY, WHO } from './support.js';
 
 export const BACKENDS = ['local', 'siliconflow', 'dashscope', 'off'];
 const MODELS = {
@@ -135,10 +135,8 @@ export function createBm25({ k1 = 1.2, b = 0.75, tokenize = lexTokens } = {}) {
 // read as main read it, winning over the box's settings. The box has no commands: it never writes the file.
 export const settingsFile = () => join(dshHome(), 'dsh-memory.json');
 const readSettings = () => { try { return existsSync(settingsFile()) ? JSON.parse(readFileSync(settingsFile(), 'utf8')) : {}; } catch { return {}; } };
-const WHO = { owner: '他', her: '我', phone: '[手机]', note: '[我刚做的]', schedule: '[定时任务]' };
-const p2 = (n) => String(n).padStart(2, '0');
-const dateStamp = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`; };
-const clip = (s, n) => (s.length > n ? `${head(s, n)}…` : s);
+// The index stores an absolute date even across New Year.
+const dateStamp = (ms) => localStamp(ms, undefined, true);
 const slug = (s) => String(s).replace(/[^A-Za-z0-9._-]+/g, '_');
 const mask = (k) => (k ? `${head(k, 3)}…${k.slice(-4)}` : '');
 
@@ -166,13 +164,18 @@ export function chunkTurns(lines, maxChars = 1200) {
   return out.filter((c) => c.lines.length).map((c) => ({ at: c.at, end: c.end, session: c.session, text: clip(`[${dateStamp(c.at)}] ${c.lines.join('\n')}`, maxChars) }));
 }
 
-const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
+export const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
 const norm = (v) => { const n = Math.sqrt(dot(v, v)) || 1; const o = new Float32Array(v.length); for (let i = 0; i < v.length; i++) o[i] = v[i] / n; return o; };
 
 /** One index on disk: vectors.f32 (n × dim, normalized) + meta.jsonl (one line per chunk). */
 export function openIndex(dir) {
   const f = { vec: join(dir, 'vectors.f32'), meta: join(dir, 'meta.jsonl') };
   let meta = [], vecs = [], dim = 0;
+  const bytes = (vectors) => {
+    const all = new Float32Array(vectors.length * dim);
+    vectors.forEach((v, i) => all.set(v, i * dim));
+    return Buffer.from(all.buffer);
+  };
   try {
     meta = readFileSync(f.meta, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     dim = meta[0]?.dim ?? 0;
@@ -186,8 +189,7 @@ export function openIndex(dir) {
   function rewrite() {
     mkdirSync(dir, { recursive: true });
     writeFileSync(f.meta, meta.map((m) => JSON.stringify(m)).join('\n') + (meta.length ? '\n' : ''));
-    const all = new Float32Array(vecs.length * dim); vecs.forEach((v, i) => all.set(v, i * dim));
-    writeFileSync(f.vec, Buffer.from(all.buffer));
+    writeFileSync(f.vec, bytes(vecs));
   }
   return {
     dir,
@@ -200,10 +202,10 @@ export function openIndex(dir) {
       mkdirSync(dir, { recursive: true });
       const vs = vectors.map(norm);
       dim ||= vs[0].length;
-      if (vs.some((v) => v.length !== dim)) throw new Error(`embedding size changed (${dim} → ${vs.find((v) => v.length !== dim).length}): move ${dir} aside and it is built again`);
+      const changed = vs.find(v => v.length !== dim);
+      if (changed) throw new Error(`embedding size changed (${dim} → ${changed.length}): move ${dir} aside and it is built again`);
       const rows = chunks.map((c) => ({ at: c.at, end: c.end, session: c.session, text: c.text, dim }));
-      const all = new Float32Array(vs.length * dim); vs.forEach((v, i) => all.set(v, i * dim));
-      appendFileSync(f.vec, Buffer.from(all.buffer));
+      appendFileSync(f.vec, bytes(vs));
       appendFileSync(f.meta, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
       meta.push(...rows); vecs.push(...vs);
     },
@@ -361,7 +363,7 @@ async function localEmbedder({ model, rerank, mirror, install, version, log, onP
 // ── the recall ──
 
 /** Recalled turns as she reads them: grouped by day under "06-22 周一 · 15 天前", 明天 / 下周三 dated. */
-const todayText = (now = Date.now()) => { const d = new Date(now); return `${dayMark(now, now)} 周${'日一二三四五六'[d.getDay()]}`; };
+const todayText = (now = Date.now()) => { const d = new Date(now); return `${dayMark(now, now)} 周${WEEKDAY[d.getDay()]}`; };
 const STAMPED = /^\[(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})\] /;
 /** A turn without what she said back: what came in (his words, a notification). A turn that is only hers stays whole. */
 export function incomingWords(text) {
@@ -397,7 +399,8 @@ export function createRecall({ cfg, dir, lines, transcriptFile, logger, audit = 
   const mirror = () => saved().mirror || cfg.recallMirror || process.env.HF_ENDPOINT || 'https://hf-mirror.com';
 
   const indexes = new Map(); // `${backend}-${model}` → index
-  const index = (b = backend()) => { const id = `${b}-${slug(model(b))}`; if (!indexes.has(id)) indexes.set(id, openIndex(join(dir, 'recall', id))); return indexes.get(id); };
+  const indexId = (b = backend()) => `${b}-${slug(model(b))}`;
+  const index = (b = backend()) => { const id = indexId(b); if (!indexes.has(id)) indexes.set(id, openIndex(join(dir, 'recall', id))); return indexes.get(id); };
 
   // Embedder per backend + model (+ mirror / key), loaded lazily. The local one can take minutes the
   // first time (install, download): nothing waits for that — queries go lexical meanwhile, and
@@ -461,6 +464,8 @@ export function createRecall({ cfg, dir, lines, transcriptFile, logger, audit = 
     }).catch((err) => { logger.warn(`recall indexing failed: ${err.message}`); audit('recall-index-failed', { error: clip(err.message, 200) }); });
     return chain;
   }
+
+  function finished() { completeThrough = Date.now(); void sync(); }
 
   // BM25 over an index's chunks, caught up incrementally (rebuilt when the index was cleared or switched).
   let lexCache = null;
@@ -538,8 +543,11 @@ export function createRecall({ cfg, dir, lines, transcriptFile, logger, audit = 
               return { at, end, session };
             }));
           }
-          const cos = pool.map((c) => scores ? scores[c.i] : dot(qv, vecs[c.i]));
-          const bm = lexical ? bm25For(ix).score(q, pool.map((c) => c.i)) : [];
+          const ids = pool.map(c => c.i);
+          const cosine = v => ids.map(i => dot(v, vecs[i]));
+          const words = text => lexical ? bm25For(ix).score(text, ids) : [];
+          const cos = scores ? ids.map(i => scores[i]) : cosine(qv);
+          const bm = words(q);
           const byScore = (sc) => sc.map((s, j) => ({ j, s })).filter((x) => x.s > 0 || sc === cos).sort((x, y) => y.s - x.s);
           const keys = [...new Set([...byScore(cos).slice(0, K), ...byScore(bm).slice(0, K)].map((x) => x.j))];
           res.candidates = keys.map((j) => pool[j].at);
@@ -558,10 +566,11 @@ export function createRecall({ cfg, dir, lines, transcriptFile, logger, audit = 
             // No reranker (the default; or not ready yet): each channel keeps what stands out, and
             // the last turns before her window are a list of their own (newest first), fused by rank.
             const floor = Number(cfg.recallMinScore) || -Infinity;
-            const vec = standOut(cos).filter((x) => x.s >= floor).slice(0, 60);
+            const rank = values => standOut(values).filter(x => x.s >= floor).slice(0, 60);
+            const terms = values => standOut(values).slice(0, 60);
             const recent = Array.from({ length: Math.min(Number(cfg.recallRecentTurns) || 0, pool.length) }, (_, r) => ({ j: pool.length - 1 - r, s: 0 }));
-            const extra = also.flatMap((x, n) => [standOut(pool.map((c) => dot(mv[n], vecs[c.i]))).filter((y) => y.s >= floor).slice(0, 60), lexical ? standOut(bm25For(ix).score(x, pool.map((c) => c.i))).slice(0, 60) : []]);
-            picked = fuse(vec, lexical ? standOut(bm).slice(0, 60) : [], ...extra, recent).slice(0, topK);
+            const extra = also.flatMap((x, n) => [rank(cosine(mv[n])), terms(words(x))]);
+            picked = fuse(rank(cos), terms(bm), ...extra, recent).slice(0, topK);
           }
         }
       } catch (err) { logger.warn(`recall query failed (${err.message}); lexical this time`); picked = null; }
@@ -574,7 +583,7 @@ export function createRecall({ cfg, dir, lines, transcriptFile, logger, audit = 
       const bm = createBm25(); for (const c of all) bm.add(c.text);
       const words = standOut(bm.score(q));
       from = all;
-      picked = words.length ? words.slice(0, topK).map((x) => ({ j: x.j, s: x.s })) : search(all, q, topK).map((c, i) => ({ j: all.indexOf(c), s: 1 - i / 100 }));
+      picked = words.length ? words.slice(0, topK) : search(all, q, topK).map((c, i) => ({ j: all.indexOf(c), s: 1 - i / 100 }));
     }
     // Fit the budget by dropping the weakest (by the fused order without a reranker); what is left
     // of it goes to the turns next to the hits, best hit first. Then show by day.
@@ -603,7 +612,7 @@ export function createRecall({ cfg, dir, lines, transcriptFile, logger, audit = 
   }
 
   // ── per-session result for the prompt: computed when the waking message arrives ──
-  const results = new Map(); // session → { promise, text }
+  const results = new Map();
   function prepare(session, text, more = []) {
     const r = { text: '', done: false };
     r.promise = query(text, { session, more }).then((x) => { r.text = x.text; return x; }, (err) => { logger.warn(`recall query failed: ${err.message}`); return { text: '' }; }).finally(() => { r.done = true; });
@@ -627,20 +636,16 @@ export function createRecall({ cfg, dir, lines, transcriptFile, logger, audit = 
     /** Vectors (normalised) for `texts` from the current embedder, or null while there is none (facts.js). */
     async embed(texts, role = 'passage', use = '') { if (!texts.length) return []; const impl = await ready(backend(), 50); return impl ? (await impl.embed(texts, role, use)).map(norm) : null; },
     /** `<backend>-<model>`: what an index built with the current embedder is filed under. */
-    indexId: () => `${backend()}-${slug(model())}`,
+    indexId: () => indexId(),
     /** Wait until the backend is usable (install / download / key check) and the index caught up. */
     async warm() { const impl = await ready(); if (impl?.rerankReady) await impl.rerankReady; await sync(); return Boolean(impl); },
-    /** A turn of hers ended: every transcript line so far belongs to a finished turn. */
-    turnEnded() { completeThrough = Date.now(); void sync(); },
-    /** She said something outside a running turn (the answer of a turn that has ended, going out): it is complete too. */
-    said() { completeThrough = Date.now(); void sync(); },
-    /** What her prompt shows now for `session` ('' when nothing or not ready yet). */
+    /** A turn ended or its answer reached the transcript. Index the complete turn. */
+    turnEnded: finished,
+    said: finished,
     textFor: (session) => results.get(session)?.text ?? '',
-    /** The in-flight query for `session`, if any (prompt assembly waits for it, bounded). */
     pending: (session) => { const r = results.get(session); return r && !r.done ? r.promise : null; },
     clear: (session) => results.delete(session),
     /** Her own lookup (the `recall` tool): the same search over everything, her current session included. */
     find: (q) => query(q, { session: '\u0000tool', record: false, whole: true }),
-    backend,
   };
 }

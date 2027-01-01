@@ -43,6 +43,7 @@ export function createAccounts({ file = accountsFile(), number = () => '' } = {}
     if (!a || a.startsWith('_') || Object.hasOwn(Object.prototype, a)) throw new Error('app: the app\'s name, e.g. "小红书"');
     return Object.keys(all).find((k) => !k.startsWith('_') && k.toLowerCase() === a.toLowerCase()) ?? a;
   };
+  const visible = (app, a) => ({ app, login: a?.login ?? '', note: a?.note ?? '', at: a?.at ?? '' });
   const defaultPassword = () => {
     const all = read();
     if (typeof all._default?.password === 'string' && all._default.password) return all._default.password;
@@ -56,7 +57,7 @@ export function createAccounts({ file = accountsFile(), number = () => '' } = {}
     /** The app's account without its password, or (none recorded) her number to register with. */
     get(app) {
       const all = read(), key = keyOf(all, app), a = Object.hasOwn(all, key) ? all[key] : undefined;
-      if (a) return { app: key, found: true, login: a.login ?? '', note: a.note ?? '', at: a.at ?? '' };
+      if (a) return { ...visible(key, a), found: true };
       return { app: key, found: false, number: String(number() ?? '') };
     },
     /** The app's password — the default one while none is recorded for it. For the typing tools alone, never a model. */
@@ -78,7 +79,7 @@ export function createAccounts({ file = accountsFile(), number = () => '' } = {}
       return { app: key, changed: Object.keys(patch) };
     },
     /** Apps and logins, no passwords. */
-    list() { return Object.entries(read()).filter(([k]) => !k.startsWith('_')).map(([app, a]) => ({ app, login: a?.login ?? '', note: a?.note ?? '', at: a?.at ?? '' })); },
+    list() { return Object.entries(read()).filter(([k]) => !k.startsWith('_')).map(([app, a]) => visible(app, a)); },
     count() { return Object.keys(read()).filter((k) => !k.startsWith('_')).length; },
   };
 }
@@ -194,10 +195,9 @@ export function accountTool(ctx, accounts, audit = () => {}) {
         }
         if (!account.found && !patch.login?.trim() && !password) throw Error('新账号需要登录名或密码');
         const r = accounts.set(app, patch);
-        const known = { ...prior, app: r.app };
-        if (patch.login !== undefined) known.login = patch.login;
-        if (patch.note !== undefined) known.note = patch.note;
-        seen?.set(key, known);
+        seen?.set(key, { ...prior, app: r.app,
+          ...(patch.login !== undefined && { login: patch.login }),
+          ...(patch.note !== undefined && { note: patch.note }) });
         audit({ kind: 'account-set', app: r.app, changed: r.changed });
         return { action, ...r };
       },

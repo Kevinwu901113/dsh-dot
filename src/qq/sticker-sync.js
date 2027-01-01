@@ -2,22 +2,14 @@
 // /sdcard/Pictures/dot-stickers/<id>.<ext>, so any app there can pick it from the gallery. The host
 // store is the truth: what is missing (or a different size) is pushed, what aged out is deleted, and
 // the media scanner is told about both (the same broadcast /qq qr relies on for the album).
+import { stickerExt } from './media.js';
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
 
+export { stickerExt };
 export const PHONE_STICKER_DIR = '/sdcard/Pictures/dot-stickers';
 const UNREADABLE = '__dot_stickers_unreadable__';
 const STORAGE_ERROR = /Input\/output error|Transport endpoint is not connected|Permission denied/i;
 const OURS = /^[0-9a-f]{10}\.(png|jpg|gif|webp)$/;
-
-/** Image type from the first bytes: png | jpg | gif | webp, or '' (not shown in an album → not synced). */
-export function stickerExt(head) {
-  const b = Buffer.from(head ?? []);
-  if (b.length >= 8 && b.readUInt32BE(0) === 0x89504e47) return 'png';
-  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpg';
-  if (b.length >= 4 && b.toString('latin1', 0, 4) === 'GIF8') return 'gif';
-  if (b.length >= 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return 'webp';
-  return '';
-}
 
 /**
  * What to do so the phone holds exactly `want`: push what is missing or has another size, remove

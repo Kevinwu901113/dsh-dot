@@ -13,15 +13,11 @@
 //             bear on what he said; up to `factsPicked` of them are put in her prompt as lines.
 //
 // Measured on chat-memory-benchmark 2.2 (docs/MEMORY-ROOT-CAUSES.md, 2026-11-16 / 17).
-import { dayMark, head, prompt, readJsonl, stamp } from './support.js';
+import { clip, DAY, dayMark, prompt, readJsonl, stamp } from './support.js';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { createBm25, openIndex } from './recall.js';
+import { createBm25, dot, openIndex } from './recall.js';
 import { annotate } from './when.js';
-
-const DAY = 86400000;
-const clip = (s, n) => (s.length > n ? `${head(s, n)}…` : s);
-const dotp = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
 
 /** The days (local midnight, ms) a sentence said at `at` speaks of, by when.js's own reading. */
 export function daysOf(text, at) {
@@ -80,8 +76,8 @@ export function parsePick(raw, n) {
  */
 export function createFacts({ cfg, dir, recall, complete, lines, logger, audit = () => {} }) {
   const file = join(dir, 'facts.jsonl');
-  let facts = [];
-  { const got = readJsonl(file); facts = got.rows; if (got.bad) logger?.warn?.(`facts: ${got.bad} unreadable line(s) skipped`); }
+  const { rows: facts, bad } = readJsonl(file);
+  if (bad) logger?.warn?.(`facts: ${bad} unreadable line(s) skipped`);
   const on = () => cfg.facts !== false;
 
   // ── the index: rows { at: fact index, end: 0 for the sentence / 1… for a situation, text } ──
@@ -137,7 +133,9 @@ export function createFacts({ cfg, dir, recall, complete, lines, logger, audit =
     lexUp();
     const N = facts.length;
     if (!N) return [];
-    const byScore = (sc) => sc.map((s, i) => [s, i]).filter(([s]) => s > 0).sort((a, b) => b[0] - a[0]).slice(0, 100).map(([, i]) => i);
+    // Lexical matches must be positive. Vector scores use -1 for missing facts.
+    const byScore = (scores, min = 0) => Array.from(scores, (s, i) => [s, i])
+      .filter(([s]) => s > min).sort((a, b) => b[0] - a[0]).slice(0, 100).map(([, i]) => i);
     const topic = [byScore(lex.text.score(text))], trig = [byScore(lex.when.score(text))];
     await chain;
     const ix = index();
@@ -147,16 +145,15 @@ export function createFacts({ cfg, dir, recall, complete, lines, logger, audit =
       const t = new Float32Array(N).fill(-1), w = new Float32Array(N).fill(-1);
       for (let r = 0; r < meta.length; r++) {
         const f = meta[r].at; if (f >= N) continue;
-        const s = dotp(q[0], vecs[r]);
+        const s = dot(q[0], vecs[r]);
         if (meta[r].end === 0) t[f] = s; else if (s > w[f]) w[f] = s;
       }
-      const top = (a) => Array.from(a, (s, i) => [s, i]).filter(([s]) => s > -1).sort((x, y) => y[0] - x[0]).slice(0, 100).map(([, i]) => i);
-      topic.push(top(t)); trig.push(top(w));
+      topic.push(byScore(t, -1)); trig.push(byScore(w, -1));
     }
     return fuse([nearInTime(facts, now), fuse(topic), fuse(trig)]).slice(0, n).map((i) => facts[i]);
   }
 
-  const results = new Map(); // session → { promise, text, done }
+  const results = new Map();
   let held = false;
   /** Work out what to show for `session` on his `text`; the prompt assembly waits for `pending`. */
   function prepare(session, text, { force = false, now = Date.now() } = {}) {

@@ -7,7 +7,7 @@ import { prompt } from '../prompts.js';
 import { oneLine } from '../cut.js';
 import { bubbleLines, gapMs, linesOf, placeOf, sendProblem, sentText, whereOf, markOf } from './text.js';
 import { textOf } from './probe.js';
-import { markerOf } from '../qq/qq.js';
+import { markerOf } from '../qq/media.js';
 import { rejectReason } from '../memory-main/store.js';
 
 // Only literal text survives projection. Any transformation, attachment,

@@ -161,6 +161,12 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
     await connecting;
   }
 
+  async function history(method, check) {
+    const p = await page(check);
+    check?.();
+    await p[method]({ waitUntil: 'domcontentloaded', timeout: NAV_MS });
+  }
+
   const pages = () => (context?.pages() ?? []).filter((p) => !p.isClosed());
   async function page(check, opening = false) {
     await connect(opening);
@@ -171,7 +177,13 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
     active = (!unavailableTabs && pages().at(-1)) || await context.newPage();
     return active;
   }
-  const loc = async (ref, check) => (await page(check)).locator(`aria-ref=${ref}`);
+  // A locator can outlive the caller's authority during page acquisition.
+  // Keep the last check and the first action in the same synchronous step.
+  async function onControl(ref, check, action) {
+    const control = (await page(check)).locator(`aria-ref=${ref}`);
+    check?.();
+    return action(control);
+  }
   async function pictureOf(p, url = p.url()) {
     if (p.url() !== url) throw new Error('page changed');
     const data = await p.screenshot({ type: 'jpeg', quality: 70, timeout: 10_000 });
@@ -264,21 +276,9 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
       check?.();
       await navigate(p, url, report);
     },
-    async back(check) {
-      const p = await page(check);
-      check?.();
-      await p.goBack({ waitUntil: 'domcontentloaded', timeout: NAV_MS });
-    },
-    async forward(check) {
-      const p = await page(check);
-      check?.();
-      await p.goForward({ waitUntil: 'domcontentloaded', timeout: NAV_MS });
-    },
-    async reload(check) {
-      const p = await page(check);
-      check?.();
-      await p.reload({ waitUntil: 'domcontentloaded', timeout: NAV_MS });
-    },
+    back: check => history('goBack', check),
+    forward: check => history('goForward', check),
+    reload: check => history('reload', check),
     async newTab(url, check, report) {
       await connect(true);
       check?.();
@@ -297,33 +297,21 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
       await p.bringToFront().catch(() => {});
     },
     async click(ref, check) { await act((p) => p.locator(`aria-ref=${ref}`).click({ timeout: ACTION_MS }), check); },
-    async fill(ref, text, check) {
-      const l = await loc(ref, check);
-      check?.();
+    fill: (ref, text, check) => onControl(ref, check, async l => {
       await l.fill(text, { timeout: ACTION_MS });
       return l.inputValue({ timeout: 1000 }).catch(() => l.evaluate((el) => el.innerText ?? el.textContent ?? '', null, { timeout: 1000 }).catch(() => null));
-    },
-    async select(ref, text, check) {
-      const l = await loc(ref, check);
-      check?.();
+    }),
+    select: (ref, text, check) => onControl(ref, check, async l => {
       try { await l.selectOption({ label: text }, { timeout: ACTION_MS }); } catch (err) {
         if (/not a <select>/i.test(err.message)) throw err;
         check?.();
         await l.selectOption(text, { timeout: ACTION_MS });
       }
       return l.evaluate((el) => [...(el.selectedOptions ?? [])].map((o) => o.label), null, { timeout: 1000 }).catch(() => [text]);
-    },
+    }),
     async press(key, ref, check) { await act((p) => (ref ? p.locator(`aria-ref=${ref}`).press(key, { timeout: ACTION_MS }) : p.keyboard.press(key)), check); },
-    async hover(ref, check) {
-      const l = await loc(ref, check);
-      check?.();
-      await l.hover({ timeout: ACTION_MS });
-    },
-    async scrollTo(ref, check) {
-      const l = await loc(ref, check);
-      check?.();
-      await l.scrollIntoViewIfNeeded({ timeout: ACTION_MS });
-    },
+    hover: (ref, check) => onControl(ref, check, l => l.hover({ timeout: ACTION_MS })),
+    scrollTo: (ref, check) => onControl(ref, check, l => l.scrollIntoViewIfNeeded({ timeout: ACTION_MS })),
     async scroll(dir, check) {
       const p = await page(check);
       const h = (await p.evaluate(() => window.innerHeight).catch(() => 800)) || 800;

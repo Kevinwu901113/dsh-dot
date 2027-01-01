@@ -1,17 +1,12 @@
 // Docker backend (fallback): the computer is a long-lived container. Used on Intel Macs or when
 // DSH_COMPUTER_BACKEND=docker. Docker runs the image ENTRYPOINT itself.
+import { envFlags, serviceFlags, waitPrefix } from './guest.js';
 import { docker, dockerOk, resolveDockerBin } from '../docker.js';
-
-function envFlags(env) {
-  const flags = [];
-  for (const [k, v] of Object.entries(env || {})) if (typeof v === 'string') flags.push('-e', `${k}=${v}`);
-  return flags;
-}
 
 export function createDockerBackend(config, logger) {
   const bin = resolveDockerBin();
   const name = config.name;
-  const serviceEnv = { ...(config.apiKey ? { SANDBOX_API_KEY: config.apiKey } : {}), ...(config.slim ? { DISABLE_JUPYTER: 'true', DISABLE_CODE_SERVER: 'true', DISABLE_NODEJS_REPL: 'true' } : {}) };
+  const services = serviceFlags(config);
   async function create(mounts, port) {
     const args = [
       'run', '-d', '--name', name, '--hostname', name, '--restart', 'unless-stopped',
@@ -19,7 +14,7 @@ export function createDockerBackend(config, logger) {
       '-p', `127.0.0.1:${port}:8080`,
       '-v', `${config.homeVolume}:/home/gem`,
       '--label', 'dsh-computer=1', '--label', `dsh-computer.mounts=${JSON.stringify(mounts)}`,
-      ...envFlags(serviceEnv),
+      ...services,
     ];
     for (const m of mounts) args.push('-v', `${m}:${m}`);
     args.push(config.image);
@@ -31,6 +26,14 @@ export function createDockerBackend(config, logger) {
     if (!config.apiKey) return true;
     const env = await docker(bin, ['inspect', '-f', '{{json .Config.Env}}', name]).catch(() => '[]');
     try { return JSON.parse(env).includes(`SANDBOX_API_KEY=${config.apiKey}`); } catch { return false; }
+  }
+  async function boundMounts(fallback = []) {
+    const label = await docker(bin, ['inspect', '-f', '{{index .Config.Labels "dsh-computer.mounts"}}', name]).catch(() => '');
+    try {
+      const mounts = JSON.parse(label);
+      if (Array.isArray(mounts)) return mounts;
+    } catch { return []; }
+    return fallback;
   }
   return {
     kind: 'docker',
@@ -44,7 +47,7 @@ export function createDockerBackend(config, logger) {
 
     /** Host-shell prefix that blocks until the VM accepts commands as `user`, then execs the rest of argv. */
     waitPrefix(user, lockFile) {
-      return ['/bin/sh', '-c', 'i=0; until [ ! -e "$4" ] && "$1" exec -u "$2" "$3" true </dev/null >/dev/null 2>&1; do i=$((i+1)); [ $i -gt 900 ] && { echo "dsh-computer: VM not ready" >&2; exit 125; }; sleep 1; done; shift 4; exec "$@"', 'dsh-computer-wait', bin, user, name, lockFile];
+      return waitPrefix(bin, user, name, lockFile);
     },
 
     // Docker cannot add a bind mount to an existing container without recreating it; not supported yet.
@@ -75,23 +78,18 @@ export function createDockerBackend(config, logger) {
       // A container created without the key (older dsh-dot) answers to anyone: re-create it with the
       // key. Its home is a named volume and its folders are recorded in a label, so nothing is lost.
       if (!(await hasKey())) {
-        const label = await docker(bin, ['inspect', '-f', '{{index .Config.Labels "dsh-computer.mounts"}}', name]).catch(() => '');
-        let bound = [];
-        try { bound = JSON.parse(label); } catch {}
+        const bound = await boundMounts(mounts);
         logger.warn(`computer "${name}" runs without a gateway key; re-creating it with one (home volume kept)`);
         await docker(bin, ['rm', '-f', name]);
-        await create(Array.isArray(bound) ? bound : mounts, port);
-        return { fresh: false, mounts: Array.isArray(bound) ? bound : mounts };
+        await create(bound, port);
+        return { fresh: false, mounts: bound };
       }
       if (state !== 'running') {
         logger.info(`waking computer "${name}" (was ${state})`);
         await docker(bin, ['start', name]);
       }
       // Docker cannot add mounts later: report what this container was created with.
-      const label = await docker(bin, ['inspect', '-f', '{{index .Config.Labels "dsh-computer.mounts"}}', name]).catch(() => '');
-      let bound = [];
-      try { bound = JSON.parse(label); } catch {}
-      return { fresh: false, mounts: Array.isArray(bound) ? bound : [] };
+      return { fresh: false, mounts: await boundMounts() };
     },
   };
 }

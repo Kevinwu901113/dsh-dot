@@ -192,33 +192,26 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
     seen.set(el.ref, { pageId: r.pageId, url: r.url, tab: r.tab, role: n.role, href: n.url, words: wordsOf(n), label: elName(el) });
     return elLine(el);
   }
-  /** The elements to act on, the first `max`, and one line for the rest. */
-  function elements(r, max) {
-    const { view } = r;
-    // A short page fits in the action reply without pushing any controls out.
-    if (view.lines.length <= max && view.lines.some((l) => !l.el)) {
+  // A short page can include prose without pushing controls out of an action reply.
+  function pageLines(r, max, onlyControls = false) {
+    const { lines, els } = r.view;
+    if (onlyControls && lines.length <= max && lines.some(line => !line.el)) {
       const page = pageLines(r, max);
       if (page.join('\n').length <= max * WORDS_MAX) return page;
     }
-    if (!view.els.length) return [said('els.none')];
-    const list = view.els.slice(0, max).map((el) => offer(r, el));
-    const rest = view.els.length - list.length;
-    return [said('els', { n: view.els.length }), ...list, ...(rest > 0 ? [said('els.more', { n: rest })] : [])];
-  }
-  /** The page in document order (elements and words), the first `max` lines. */
-  function pageLines(r, max) {
-    const { view } = r;
-    if (!view.lines.length) return [said('empty')];
-    const list = view.lines.slice(0, max).map((l) => (l.el ? offer(r, l.el) : l.text));
-    const rest = view.lines.length - list.length;
-    return [...list, ...(rest > 0 ? [said('lines.more', { n: rest })] : [])];
+    const items = onlyControls ? els : lines;
+    if (!items.length) return [said(onlyControls ? 'els.none' : 'empty')];
+    const list = items.slice(0, max).map(item => onlyControls ? offer(r, item) : item.el ? offer(r, item.el) : item.text);
+    if (onlyControls) list.unshift(said('els', { n: items.length }));
+    if (items.length > max) list.push(said(onlyControls ? 'els.more' : 'lines.more', { n: items.length - max }));
+    return list;
   }
   /** A page given to her hand: what was done, the page, "nothing changed" when it is the one given last, the elements. */
   function give(r, first, { before = shown, body = 'els' } = {}) {
     if (r.connectionError) return `${first}\n浏览器连接失败，无法确认当前页面状态。`;
     const same = before && before.pageId === r.pageId && sigOf(r) !== null && before.sig === sigOf(r);
     remember(r);
-    const rest = !r.view ? [r.dialog ? said('dialog.held') : said('unread')] : body === 'page' ? pageLines(r, LOOK_MAX) : elements(r, ACT_MAX);
+    const rest = !r.view ? [r.dialog ? said('dialog.held') : said('unread')] : body === 'page' ? pageLines(r, LOOK_MAX) : pageLines(r, ACT_MAX, true);
     return [...(first ? [first] : []), ...top(r), ...(same ? [said('same')] : []), ...rest].join('\n');
   }
   const done = (r, first, before) => ({ ...(r.connectionError ? { error: true } : {}), text: give(r, first, { before }) });
@@ -260,93 +253,86 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
   const shows = (r, text) => Boolean(r.view?.lines.some((l) => squash(searchable(l)).includes(squash(text))));
   const pathsOf = (files) => [].concat(files ?? []).map((f) => String(f).trim()).filter(Boolean).map((f) => (f.startsWith('/') ? f : `${HOME}/${f.replace(/^~\//, '').replace(/^\.\//, '')}`));
 
-  const acts = {
-    async click(a, r, before, check) {
-      const t = resolve(a.target, r);
-      if (t.why) return failOn(r, t);
-      await backend.click(t.el.ref, check);
-      return done(await settled(), said('clicked', { what: label(t) }), before);
-    },
-    async type(a, r, before, check) {
-      const t = resolve(a.target, r);
-      if (t.why) return failOn(r, t);
-      // account: that app's password, typed here and never shown — into a password field only.
-      if (has(a.account)) {
-        if (!secret) return { error: true, text: give(r, said('secret.none'), { before: null }) };
-        if (!t.el.secret) return { error: true, text: give(r, said('secret.field', { what: label(t) }), { before: null }) };
-        const password = String(await secret(String(a.account)));
+  // Resolve only against the current page. A bare key, scrolling by a
+  // viewport and an open file chooser can work without a target.
+  async function act(a, r, before, check) {
+    const action = String(a.do ?? '');
+    if (!DOS.includes(action)) return fail(r, 'bad.do');
+    if (action === 'wait') return wait(a, r, before);
+    if (r.dialog && action !== 'press') return fail(r, 'dialog.first');
+    check();
+
+    const key = action === 'press' ? String(a.text ?? '').trim() : '';
+    if (action === 'press' && !key) return fail(r, 'press.what');
+    if (r.dialog) {
+      if (!/^(enter|escape|esc)$/i.test(key)) return fail(r, 'dialog.keys');
+      const accept = /^enter$/i.test(key);
+      await backend.dialog(accept, check);
+      return done(await settled(), said(accept ? 'dialog.accepted' : 'dialog.dismissed'), before);
+    }
+    const files = action === 'upload' ? pathsOf(a.files) : null;
+    if (files && !files.length) return fail(r, 'upload.what');
+    if (files && !has(a.target) && !r.chooser) return fail(r, 'no.target');
+    const optional = action === 'press' || action === 'scroll' || (files && r.chooser);
+    const t = !optional || has(a.target) ? resolve(a.target, r) : null;
+    if (t?.why) return failOn(r, t);
+    const ref = t?.el.ref;
+    const what = t ? label(t) : '';
+    let receipt;
+    if (action === 'type') {
+      const account = has(a.account);
+      if (account && !secret) return fail(r, 'secret.none');
+      if (account && !t.el.secret) return fail(r, 'secret.field', { what });
+      const text = account ? String(await secret(String(a.account))) : String(a.text ?? '');
+      if (account) check();
+      const value = await backend.fill(ref, text, check);
+      if (a.enter) {
         check();
-        await backend.fill(t.el.ref, password, check);
-        if (a.enter) { check(); await backend.press('Enter', t.el.ref, check); }
-        audit({ kind: 'account-typed', app: String(a.account).slice(0, 80) });
-        return done(await settled(), said('typed.secret', { what: label(t), enter: a.enter ? said('typed.enter') : '' }), before);
+        await backend.press('Enter', ref, check);
       }
-      const text = String(a.text ?? '');
-      const value = await backend.fill(t.el.ref, text, check);
-      if (a.enter) { check(); await backend.press('Enter', t.el.ref, check); }
-      const after = await settled(), line = said(t.el.secret ? 'typed.secret' : 'typed', { what: label(t), text, enter: a.enter ? said('typed.enter') : '' });
-      // Read back: what is in the field is what was meant (a field that cannot be read, or one the page took away on enter, is not held against it).
-      if (typeof value === 'string' && value !== text && !t.el.secret) return { error: true, text: give(after, said('typed.not', { what: label(t), value }), { before: null }) };
+      if (account) audit({ kind: 'account-typed', app: String(a.account).slice(0, 80) });
+      const after = await settled();
+      // Read back only a visible, readable field. Secrets never enter output.
+      if (!t.el.secret && typeof value === 'string' && value !== text) return fail(after, 'typed.not', { what, value });
+      const enter = a.enter ? said('typed.enter') : '';
+      const line = t.el.secret ? said('typed.secret', { what, enter }) : said('typed', { what, enter, text });
       return done(after, line, before);
-    },
-    async select(a, r, before, check) {
-      const t = resolve(a.target, r);
-      if (t.why) return failOn(r, t);
+    }
+    if (action === 'press') {
+      await backend.press(key, ref, check);
+      receipt = said(t ? 'pressed.on' : 'pressed', { key, what });
+    } else if (action === 'select') {
       if (!has(a.text)) return fail(r, 'select.what');
-      const chosen = await backend.select(t.el.ref, String(a.text), check);
-      return done(await settled(), said('selected', { what: label(t), text: [].concat(chosen ?? a.text).join('、') }), before);
-    },
-    async press(a, r, before, check) {
-      const key = String(a.text ?? '').trim();
-      if (!key) return fail(r, 'press.what');
-      if (r.dialog) {
-        if (!/^(enter|escape|esc)$/i.test(key)) return fail(r, 'dialog.keys');
-        const accept = /^enter$/i.test(key);
-        await backend.dialog(accept, check);
-        return done(await settled(), said(accept ? 'dialog.accepted' : 'dialog.dismissed'), before);
-      }
-      let t = null;
-      if (has(a.target)) { t = resolve(a.target, r); if (t.why) return failOn(r, t); }
-      await backend.press(key, t?.el.ref, check);
-      return done(await settled(), said(t ? 'pressed.on' : 'pressed', { key, what: t ? label(t) : '' }), before);
-    },
-    async hover(a, r, before, check) {
-      const t = resolve(a.target, r);
-      if (t.why) return failOn(r, t);
-      await backend.hover(t.el.ref, check);
-      return done(await settled(), said('hovered', { what: label(t) }), before);
-    },
-    async scroll(a, r, before, check) {
-      if (has(a.target)) {
-        const t = resolve(a.target, r);
-        if (t.why) return failOn(r, t);
-        await backend.scrollTo(t.el.ref, check);
-        return done(await settled(), said('scrolled.to', { what: label(t) }), before);
-      }
+      const chosen = await backend.select(ref, String(a.text), check);
+      receipt = said('selected', { what, text: [].concat(chosen ?? a.text).join('、') });
+    } else if (action === 'upload') {
+      const sent = await backend.upload(ref ?? null, files, check);
+      receipt = said('uploaded', { files: [].concat(sent ?? files).join('、'), what: what || said('chooser.it') });
+    } else if (action === 'scroll' && !t) {
       const dir = /^up$|上/i.test(String(a.text ?? '')) ? 'up' : 'down';
       await backend.scroll(dir, check);
-      return done(await settled(), said(`scrolled.${dir}`), before);
-    },
-    async upload(a, r, before, check) {
-      const files = pathsOf(a.files);
-      if (!files.length) return fail(r, 'upload.what');
-      let t = null;
-      if (has(a.target)) { t = resolve(a.target, r); if (t.why) return failOn(r, t); } else if (!r.chooser) return fail(r, 'no.target');
-      const sent = await backend.upload(t?.el.ref ?? null, files, check);
-      return done(await settled(), said('uploaded', { files: [].concat(sent ?? files).join('、'), what: t ? label(t) : said('chooser.it') }), before);
-    },
-    async wait(a, r, before) {
-      const want = String(a.text ?? '').trim(), gone = String(a.gone ?? '').trim();
-      const limit = Math.min(WAIT_MAX_S, Math.max(1, Number(a.seconds) > 0 ? Number(a.seconds) : want || gone ? 10 : 2));
-      const start = now();
-      if (!want && !gone) { await sleep(limit * 1000); return done(await read(), said('waited', { s: limit }), before); }
-      const met = (x) => (want ? shows(x, want) : true) && (gone ? Boolean(x.view) && !shows(x, gone) : true);
-      let x = met(r) ? r : await read();
-      while (!met(x) && now() - start < limit * 1000) { await sleep(1000); x = await read(); }
-      const what = want && gone ? said('wait.both', { text: want, gone }) : want ? said('wait.appear', { text: want }) : said('wait.gone', { text: gone });
-      return met(x) ? done(x, said('wait.met', { what, s: Math.round((now() - start) / 1000) }), before) : fail(x, 'wait.timeout', { what, s: limit });
-    },
-  };
+      receipt = said(`scrolled.${dir}`);
+    } else if (action === 'scroll') {
+      await backend.scrollTo(ref, check);
+      receipt = said('scrolled.to', { what });
+    } else if (action === 'hover' || action === 'click') {
+      await backend[action](ref, check);
+      receipt = said(action === 'hover' ? 'hovered' : 'clicked', { what });
+    } else return fail(r, 'bad.do');
+    return done(await settled(), receipt, before);
+  }
+
+  async function wait(a, r, before) {
+    const want = String(a.text ?? '').trim(), gone = String(a.gone ?? '').trim();
+    const limit = Math.min(WAIT_MAX_S, Math.max(1, Number(a.seconds) > 0 ? Number(a.seconds) : want || gone ? 10 : 2));
+    const start = now();
+    if (!want && !gone) { await sleep(limit * 1000); return done(await read(), said('waited', { s: limit }), before); }
+    const met = (x) => (want ? shows(x, want) : true) && (gone ? Boolean(x.view) && !shows(x, gone) : true);
+    let x = met(r) ? r : await read();
+    while (!met(x) && now() - start < limit * 1000) { await sleep(1000); x = await read(); }
+    const what = want && gone ? said('wait.both', { text: want, gone }) : want ? said('wait.appear', { text: want }) : said('wait.gone', { text: gone });
+    return met(x) ? done(x, said('wait.met', { what, s: Math.round((now() - start) / 1000) }), before) : fail(x, 'wait.timeout', { what, s: limit });
+  }
 
   // A number belongs to the last list shown to this session. Preflight reads
   // must not silently reassign it after a tab disappears or reconnects.
@@ -403,13 +389,8 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
       return finish(give(r, '', { body: 'page' }));
     },
     async browser_act(a, check) {
-      const what = String(a.do ?? '');
       const r = await read(check);
-      if (!acts[what]) return fail(r, 'bad.do');
-      // A dialog holds the page: nothing else can be done until it is answered (or waited out).
-      if (r.dialog && what !== 'press' && what !== 'wait') return fail(r, 'dialog.first');
-      if (what !== 'wait') check();
-      return acts[what](a, r, shown, check);
+      return act(a, r, shown, check);
     },
   };
 

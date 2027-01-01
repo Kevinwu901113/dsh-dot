@@ -40,3 +40,27 @@ export async function picture(pic, { store, said, warn = () => {} }) {
   const kept = k.path ? said('kept', { path: k.path }) : k.why ? said('kept.not', { why: k.why }) : said('kept.nowhere');
   return { image, line: [...(image ? [] : ['（图传不过去：没有附件仓库）']), kept].join('\n') };
 }
+
+/** Both device plugins render the same attachment and keep a copy in her computer. */
+export function registerVisualTools(ctx, { toolDefs, tools, said, logger, audit, device, plugin, receipts = false }) {
+  ctx.inject?.(['tools'], scope => {
+    for (const def of toolDefs()) {
+      scope.effect(() => scope.tools.register({
+        ...def,
+        output: {
+          schema: { type: 'object', properties: { text: { type: 'string' } }, additionalProperties: true },
+          render: (_a, v) => [{ type: 'text', text: String(v?.text ?? '') }, ...(v?.image ? [{ type: 'image', attachment: v.image }] : [])],
+        },
+        async execute(args, exec) {
+          const r = await tools.run(def.name, args, exec?.agent?.session, exec);
+          const p = r.image ? await picture(r.image, {
+            store: ctx.get?.('attachments'), said, warn: m => logger.warn(`${device} picture: ${m}`),
+          }) : null;
+          audit({ kind: device + '-tool', tool: def.name, error: Boolean(r.error), lines: String(r.text ?? '').split('\n').length, ...(p && { image: Boolean(p.image) }) });
+          return { text: p ? `${r.text}\n${p.line}` : r.text, ...(receipts && r.receipt && { receipt: r.receipt }),
+            ...(r.error && { error: true }), ...(p?.image && { image: p.image }) };
+        },
+      }), `dsh-dot/${plugin}: ${def.name}`);
+    }
+  });
+}

@@ -88,14 +88,29 @@ function stateText(name, s) {
   }
   return ({ off: '已关机', ready: '就绪', on: '开着', 'needs-license': '等待安装', downloading: '下载中', booting: '开机中', starting: '准备中', error: '出错', 'shell-only': '部分就绪', stopped: '没在运行', idle: '没在运行', installing: '安装中', 'not-installed': '没装', connecting: '连接中', 'needs-account': '没填她的 QQ 号', connected: '已连接', installed: '已安装', reconnecting: '重连中', blocked: '被拦下', cooling: '被限流，后台在等' })[s.state] || s.state || '';
 }
+// A slow poll must not replace a newer response. Apply completed polls in
+// order even if the server takes longer than the interval to answer.
+let statusRequest = 0, shownStatus = 0;
 async function loadStatus() {
-  try {
-    const j = await api('GET', '/status');
-    $('ver').textContent = 'dsh-dot ' + j.version;
-    $('badges').innerHTML = Object.entries(j.status).map(([k, s]) => '<span class="badge ' + level(s) + '" title="' + esc(s && s.error || '') + '"><span class="dotc"></span>' + NAMES[k] + '：' + esc(stateText(k, s)) + '</span>').join('');
-    renderPower(j.status);
-    showFileErr(j.fileError);
-  } catch (e) { $('badges').innerHTML = '<span class="badge bad"><span class="dotc"></span>' + esc(e.message) + '</span>'; }
+  const request = ++statusRequest;
+  const j = await api('GET', '/status').catch(error => ({ error }));
+  if (request < shownStatus) return;
+  shownStatus = request;
+  if (!j?.status) {
+    const message = j?.error?.message || '无法读取状态';
+    $('badges').innerHTML = '<span class="badge bad"><span class="dotc"></span>' + esc(message) + '</span>';
+    if (tab === 'status') {
+      $('statusCards').className = 'msg err';
+      $('statusCards').textContent = message;
+    }
+    return;
+  }
+  $('ver').textContent = 'dsh-dot ' + j.version;
+  $('badges').innerHTML = Object.entries(j.status).map(([k, s]) => '<span class="badge ' + level(s) + '" title="' + esc(s && s.error || '') + '"><span class="dotc"></span>' + NAMES[k] + '：' + esc(stateText(k, s)) + '</span>').join('');
+  renderPower(j.status);
+  showFileErr(j.fileError);
+  if (tab === 'status') renderStatus(j.status);
+  return j;
 }
 // The power switches: her phone and her computer, on or off at once; the choice survives dsh restarts.
 // Both are watched here in dsh (the live views), not in windows of their own.
@@ -377,25 +392,34 @@ async function loadSetup(force) {
 }
 
 // ---- tabs
-let tab = 'settings';
-function openTab(name) {
+let tab;
+function openTab(name, initialStatus) {
   tab = name;
   for (const x of document.querySelectorAll('.tabs button')) x.classList.toggle('on', x.dataset.tab === name);
   for (const t of ['setup', 'status', 'settings', 'doctor', 'diag']) $('tab-' + t).hidden = t !== name;
   if (name === 'doctor' && !$('doctor').dataset.ran) { $('doctor').dataset.ran = '1'; runDoctor(); }
   if (name === 'setup') loadSetup(true);
-  if (name === 'status') refreshStatus();
+  if (name === 'status') {
+    if (initialStatus) renderStatus(initialStatus);
+    else loadStatus();
+  }
 }
 for (const b of document.querySelectorAll('.tabs button')) b.onclick = () => openTab(b.dataset.tab);
-let lastStatus = null;
-async function refreshStatus() { try { const j = await api('GET', '/status'); lastStatus = j; renderStatus(j.status); } catch (e) { $('statusCards').className = 'msg err'; $('statusCards').textContent = e.message; } }
 (async () => {
-  await loadStatus();
+  const first = await loadStatus();
   loadSettings().catch((e) => { $('groups').className = 'msg err'; $('groups').textContent = e.message; });
-  // First run: open on 开始 until every step is done (or he said "later"); ?tab= wins.
+  // Retry once on initial failure. A click during either request wins.
+  if (tab) return;
+  const j = first || await loadStatus();
+  if (tab) return;
   const want = new URLSearchParams(location.search).get('tab');
-  try { const j = await api('GET', '/status'); openTab(want || (j.setup.done || j.setup.dismissed ? 'settings' : 'setup')); } catch { openTab(want || 'settings'); }
+  const needsSetup = j?.setup && !j.setup.done && !j.setup.dismissed;
+  openTab(want || (needsSetup ? 'setup' : 'settings'), j?.status);
 })();
-setInterval(() => { if (document.hidden) return; loadStatus(); if (tab === 'setup') loadSetup(false); if (tab === 'status') refreshStatus(); }, 3000);
+setInterval(() => {
+  if (document.hidden) return;
+  loadStatus();
+  if (tab === 'setup') loadSetup(false);
+}, 3000);
 </script></body></html>`;
 }
