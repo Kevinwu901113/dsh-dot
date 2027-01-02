@@ -29,7 +29,7 @@ She remembers you, and has her own QQ, phone and computer.
 
 ---
 
-> **Dot 1.4.0 offers optional Direct mode.** Enable `dot.direct` in Dot settings, then fully quit and restart DSH. Dot can operate her phone, computer and QQ herself. You can interrupt her while she works. She can use output from a running command as it arrives or wait for the full result. The rest of this page describes the default compatibility mode. [How Direct works and how to switch back](docs/DIRECT.md)
+> **Dot 1.5.0 offers optional Direct mode.** Enable `dot.direct` in Dot settings, then fully quit and restart DSH. Dot can operate her phone, computer and QQ herself. You can interrupt her while she works. She can use output from a running command as it arrives or wait for the full result. The rest of this page describes the default compatibility mode. [How Direct works and how to switch back](docs/DIRECT.md)
 
 ## ✨ What makes her different
 
@@ -61,7 +61,7 @@ The phone and the computer each have a power switch (`/phone off`, `/computer of
 
 ### Install
 
-**To upgrade to 1.4.0**, use your usual installation method, then fully quit and restart DSH. Check the installed version with `/dot status`. Keep your existing settings, devices and memory. We recommend DSH 0.4.0-rc.1 for Direct mode.
+**To upgrade to 1.5.0**, use your usual installation method, then fully quit and restart DSH. Check the installed version with `/dot status`. Keep your existing settings, devices and memory. We recommend DSH 0.4.0-rc.1 for Direct mode.
 
 On DSH 0.4 Alpha 1 or Alpha 2, the compatibility mode can retain recent messages verbatim during routine automatic compaction. After chatting, run `/dot doctor` to check the active policy. Custom presets can override it. Long conversations may use more tokens. This setting disables DSH’s recent quotes. Emergency, manual or nightly compaction may leave fewer original messages visible.
 

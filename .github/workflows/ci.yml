@@ -15,6 +15,7 @@ jobs:
           - { node: 22, dsh: 0.2.0-rc.2 }
           - { node: 24, dsh: 0.3.0-rc.4 }
           - { node: 24, dsh: 0.4.0-alpha.2 }
+          - { node: 24, dsh: 0.4.0-rc.1 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -29,5 +30,24 @@ jobs:
           @deepseek-ai/dsh-subprocess@$DSH @deepseek-ai/dsh-subprocess-local@$DSH
           @deepseek-ai/dsh-llm@$DSH @deepseek-ai/dsh-mcp-client@$DSH
           @deepseek-ai/dsh-tools@$DSH @deepseek-ai/dsh-scope@$DSH
-      - run: npm test
+      - if: matrix.runtime.dsh != '0.2.0-rc.2'
+        run: npm test
+      # 0.2 has no ToolsService or native Direct model adapter. Keep all
+      # compatibility tests and the Direct tests independent of those APIs.
+      - if: matrix.runtime.dsh == '0.2.0-rc.2'
+        shell: bash
+        run: |
+          native=(
+            test/direct-{account,audience,browse,causal,device-history,device-progress}.test.mjs
+            test/direct-{feedback,host,model,samples,tools}.test.mjs
+            test/direct-web-fetch.test.js test/direct.test.mjs test/experience-direct.test.js
+          )
+          compatible=()
+          for file in test/*.test.js test/*.test.mjs; do
+            for required in "${native[@]}"; do
+              if [[ "$file" == "$required" ]]; then continue 2; fi
+            done
+            compatible+=("$file")
+          done
+          node --test --test-concurrency=1 "${compatible[@]}"
       - run: npm pack --dry-run
