@@ -403,7 +403,6 @@ export function createDirect(ctx, {
     const batch = {
       controller: new AbortController(), calls, exchanges, openDelay, confirmed: new Set(), timers: [], stages: new Map(),
       retry: !!recovery, during,
-      attachment: calls.length === 1 && calls[0].name === 'job_output' ? JSON.parse(calls[0].arguments).callId : undefined,
       scope: { ...base, speakers: new Set(base.speakers), places: new Set(base.places), invalid,
         sendCurrent: during?.open },
     };
@@ -520,13 +519,11 @@ export function createDirect(ctx, {
           devices.set(call.name, observation);
         }
         const hidden = turn?.shared && turn.returnTo?.calls.has(calls[0].id);
-        // A hidden reply or a standalone acknowledgement changes no fact in this view.
+        // A hidden reply or standalone quiet changes no fact in this view.
         // Bridge exactly this append, never a gap or a changed input.
         const quiet = i => calls[i].name === 'quiet' && !returns[i].isError && results[i].result.value?.status === 'quiet';
-        const attached = batch.attachment && !returns[0].isError &&
-          results[0].result.value?.attachment === batch.attachment;
         if (current?.validThrough === previous && revision === previous + 1 &&
-            (hidden || (done && calls.length === 1 && (quiet(0) || attached) && !invalid()))) current.validThrough = revision;
+            (hidden || (done && calls.length === 1 && quiet(0) && !invalid()))) current.validThrough = revision;
         stats.returned += results.length;
         stats.failures += results.length - succeeded.size;
         audit('direct-returned', { count: returns.length, confirmed: units.length, version: history.version });
@@ -908,10 +905,7 @@ export function createDirect(ctx, {
       // A new file result need not interrupt an independent thought or
       // start a request that cannot yet speak. Recheck after either ends.
       const ready = !dirty && !current && [...flight].find(b => b.input?.ready && observable(b, b.foregroundId));
-      // Hold only the matching preview until its observation is recorded.
-      // A new instruction or a completed operation still wakes immediately.
-      const attaching = ready?.foregroundId && [...flight].some(b => b.attachment === ready.foregroundId && !b.scope.invalid());
-      if (ready && !attaching && !occupied().has('channel')) {
+      if (ready && !occupied().has('channel')) {
         // Consume this wake even if preparing schemas or history fails.
         // A failed request must not immediately retry the same observation.
         ready.input.ready = false;
@@ -973,7 +967,7 @@ export function createDirect(ctx, {
     if (closed) return;
     if (!ctx.get('tools') || !ctx.get('llm') || !selection()?.model) throw Error('Missing Dot host services');
     kit = io.createDirectTools(ctx, { home, herDir, id, tools, audit, memoryCheck, channel, valve, logger,
-      provider: () => selection()?.provider, identity, onJob, onForeground, alone,
+      provider: () => selection()?.provider, identity, onJob, onForeground,
       observation: observationOwner });
     host = bridge.createDirectHost(ctx, { scope: kit.scope, herDir, store, deliver, logger, audit, qq });
     await host.ready;

@@ -58,7 +58,7 @@ export function historyTool(lookup) {
 
 // Only processes launched by this scope are addressable. The host job registry
 // requires a live Agent and its inbox, so retain just the VM handles and output.
-function computerTools(ctx, { progress, identity, onJob, onForeground, logger, observation, alone }) {
+function computerTools(ctx, { progress, identity, onJob, onForeground, logger, observation }) {
   const jobs = new Map();
   // A short display is a view of this particular invocation. Never index
   // by shell text and never replay a command to retrieve its own output.
@@ -130,8 +130,6 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
     ];
   }
 
-  const attachable = job => job?.source && job.source === visibleTo && job.live();
-
   // A request observes the existing handles. The registry and native checks
   // remain authoritative for dispatch, including after a binding changes.
   function controlView(schemas) {
@@ -149,22 +147,18 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
     for (const original of schemas) {
       const schema = jobNames.includes(original.name) ? structuredClone(original) : original;
       if (schema.name === 'job_list') continue;
-      if (schema.name === 'job_output' || schema.name === 'job_kill') {
-        const handles = schema.name === 'job_kill' ? stoppable : {
-          callId: [...foreground.values()].filter(attachable).map(job => job.callId),
-          job_id: readable,
-        };
-        const fields = Object.keys(handles).filter(key => handles[key].length);
+      if (schema.name === 'job_output') {
+        if (!readable.length) continue;
+        schema.parameters.properties.job_id.enum = readable;
+      }
+      if (schema.name === 'job_kill') {
+        const fields = Object.keys(stoppable).filter(key => stoppable[key].length);
         if (!fields.length) continue;
-        for (const [key, ids] of Object.entries(handles)) {
+        for (const [key, ids] of Object.entries(stoppable)) {
           if (ids.length) schema.parameters.properties[key].enum = ids;
           else delete schema.parameters.properties[key];
         }
         if (fields.length === 1) schema.parameters.required = fields;
-        if (schema.name === 'job_output' && !readable.length) {
-          schema.parameters.properties.wait.enum = [true];
-          delete schema.parameters.properties.timeout_ms;
-        }
       }
       visible.push(schema);
     }
@@ -201,18 +195,9 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
     }),
     fixedTool({
       name: 'job_output', host: 'independent', description: '读取后台进程的新输出，或按 job_id 查看本次 bash 保留的原输出。wait 可等待后台结束。', output: shellOutput,
-      parameters: { callId: { type: 'string' }, job_id: { type: 'string' }, wait: { type: 'boolean' }, timeout_ms: { type: 'integer' } },
-      async execute({ callId, job_id, wait, timeout_ms = 30000 }, exec) {
+      parameters: { job_id: { type: 'string', required: true }, wait: { type: 'boolean' }, timeout_ms: { type: 'integer' } },
+      async execute({ job_id, wait, timeout_ms = 30000 }, exec) {
         checkOwner();
-        if ((callId === undefined) === (job_id === undefined)) throw Error('请只填 callId 或 job_id');
-        if (callId !== undefined) {
-          if (!exec.dotCurrent() || !exec.dotPrivate?.() || !attachable(foreground.get(callId)) ||
-              (wait !== undefined && wait !== true) || exec.arguments.timeout_ms !== undefined) throw Error('找不到自己的运行中进程');
-          // The original pipe owns the only output and terminal receipt.
-          // A foreground observation ends this thought, without blocking the channel.
-          if (alone?.(exec, 'job_output')) exec.concludeTurn?.();
-          return { attachment: callId, text: JSON.stringify({ callId, state: 'pending' }) };
-        }
         const view = views.get(job_id);
         if (view) {
           if (!exec.dotCurrent()) throw Error('判断已失效');
@@ -339,9 +324,7 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
       });
       if (!background) {
         foreground.set(exec.callId, job);
-        job.live = () => !job.result && !job.stopping && !signal.aborted;
-        moreOutput = onForeground?.(job.live, () => !job.output);
-        if (exec.dotPrivate?.()) job.source = source;
+        moreOutput = onForeground?.(() => !job.result && !job.stopping && !signal.aborted, () => !job.output);
         return job.done.then(result => {
           if (outputLimit === undefined || job.output.length <= outputLimit || !result.text.startsWith(job.output)) return result;
           const excerpt = outputFrom === 'end' ? tail(job.output, outputLimit) : head(job.output, outputLimit);
@@ -505,7 +488,7 @@ function workspaceView() {
 export function createDirectTools(ctx, {
   herDir, id = 'session-' + randomUUID(), tools = [], audit = () => {},
   memoryCheck = () => '', channel, valve = createValve({ audit }), logger,
-  provider = () => undefined, identity = () => id, observation = () => id, onJob, onForeground, alone,
+  provider = () => undefined, identity = () => id, observation = () => id, onJob, onForeground,
 } = {}) {
   const request = () => ({ provider: provider() });
   let mounted = { id, header: { cwd: herDir }, requestContext: request, requestHeader: request };
@@ -548,7 +531,7 @@ export function createDirectTools(ctx, {
       catch (err) { logger?.warn?.('direct tools progress: ' + err.name); }
     };
   };
-  const computer = computerTools(ctx, { progress, identity, onJob, onForeground, logger, observation, alone });
+  const computer = computerTools(ctx, { progress, identity, onJob, onForeground, logger, observation });
   scope.ctx.effect(() => () => {
     lifetime.abort();
     return computer.stopJobs();
