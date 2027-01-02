@@ -298,7 +298,7 @@ export function createDirect(ctx, {
       flush();
     }, delay);
   }
-  function observe({ callId, name, text }, preview) {
+  function observe({ callId, name, text }, preview, verify) {
     const batch = [...flight].find(b => b.calls.some(c => c.id === callId && c.name === name));
     if (!batch || !observable(batch, callId) || closed) return false;
     const prior = partial.get(callId);
@@ -322,6 +322,7 @@ export function createDirect(ctx, {
     };
     const initial = bounded(String(text));
     const read = prior ?? { device };
+    read.verify = device && typeof verify === 'function' ? verify : undefined;
     read.previous = undefined;
     read.latest = () => {
       if (!preview) return initial;
@@ -403,7 +404,7 @@ export function createDirect(ctx, {
 
   // Once accepted, every possible side effect has a durable call ID. The host
   // checks the same binding again inside tools/execute, after permission waits.
-  async function act(calls, base, exchanges, openDelay, observedInput, recovery, expressing, during, validPreview) {
+  async function act(calls, base, exchanges, openDelay, observedInput, recovery, expressing, during, { visible: validPreview, verify }) {
     const admitted = epoch;
     const invalid = () => closed || admitted !== epoch || base.identity !== identity();
     if (expressing && expressing.parts.size) {
@@ -420,6 +421,8 @@ export function createDirect(ctx, {
     const currentInput = () => !invalid() && !channel.hasUnread() && !accepting;
     let withheld;
     const currentHost = () => currentInput() && host.current() && (!validPreview || validPreview());
+    // QQ may wait in a transport lane or between bubbles after admission.
+    if (verify && sends.length) batch.scope.verifySend = () => currentHost() && verify(batch.controller.signal);
     const before = ({ callId }) => {
       if (!currentHost()) return inactive;
       const at = positions.get(callId);
@@ -677,16 +680,27 @@ export function createDirect(ctx, {
       // Take one snapshot. A later preview stays with its own invocation.
       const snapshot = new Map(kit.passive());
       const stages = stagesFor(base);
+      const operations = new Map();
       for (const [id, read] of partial) {
         if (!read.device) snapshot.set(id, read.latest());
         else if (ownChat(base) && stages.get(id)?.phase === 'executing') {
-          const source = [...flight].find(b => b.stages.has(id))?.scope;
+          const batch = [...flight].find(b => b.stages.has(id));
+          const source = batch?.scope;
           if (source && !source.invalid()) snapshot.set(id, read.latest());
           // Keep earlier evidence in the same private conversation. Never
           // sample a revoked device or treat an older view as a live one.
           else if (read.previous && base.inputs && base.inputs === source?.inputs) {
             snapshot.set(id, { beforeInput: read.previous });
           }
+          // The observation and its lifecycle belong to one verified private exchange.
+          if (!source || !snapshot.has(id) || observationOwner() !== base || !base.inputs || source.inputs !== base.inputs ||
+              source.identity !== base.identity || !ownChat(source) ||
+              (source.speakers.size && (source.speakers.size !== 1 || !source.speakers.has(source.owner)))) continue;
+          const call = batch.calls.find(c => c.id === id);
+          if (!call || kit.sensitive(call.name)) continue;
+          const device = resource(call);
+          const busy = registered.filter(t => resource(t) === device && held.has(device)).map(t => t.name);
+          operations.set(id, { device, onSettle: 'tool_result', busy });
         }
       }
       const observedInput = !held.has('channel') && [...flight].find(b => b.input &&
@@ -708,7 +722,7 @@ export function createDirect(ctx, {
       const foreground = during && canReply && during.open() && during.batch.scope.material === base.material &&
         !kit.sensitive('bash') && jobs.some(j => j.callId === during.batch.calls[0].id && j.state === 'running')
         ? during.batch.calls[0] : undefined;
-      messages.push(...projectHistory(records, selection(), snapshot, stages, base, foreground));
+      messages.push(...projectHistory(records, selection(), snapshot, stages, base, foreground, operations));
       if (base.timings && ownChat(base)) for (const message of messages) {
         if (message.role !== 'tool') continue;
         const timing = base.timings.get(message.toolCallId);
@@ -731,7 +745,9 @@ export function createDirect(ctx, {
           if (role === 'tool' && typeof text === 'string') {
             controller.seen.set(toolCallId, { text, stage: stages.get(toolCallId) });
             const read = partial.get(toolCallId);
-            if (read?.device) read.previous = text;
+            // Evidence requiring a live check cannot outlive its read grant.
+            // Its operation and the eventual receipt keep their identities.
+            if (read?.device) read.previous = read.verify ? { invalidated: true } : text;
           }
         }
       }
@@ -848,7 +864,6 @@ export function createDirect(ctx, {
         if (multiple) during.waitForResult = true;
       }
       const generation = controller.generation;
-      current = undefined;
       if (answer.finish === 'max-tokens') {
         // One new observation per private input. Never retry a transmission,
         // extend a grant, or compete with a pending result. Pass through the
@@ -892,10 +907,33 @@ export function createDirect(ctx, {
           const devices = [...controller.seen ?? []].filter(([id]) => partial.get(id)?.device);
           const visible = devices.length ? () => (!during || during.open()) &&
             devices.every(([id, seen]) => partial.get(id)?.latest() === seen.text) : during?.open;
+          const checks = devices.map(([id]) => {
+            const read = partial.get(id);
+            return { read, latest: read?.latest, check: read?.verify };
+          }).filter(c => c.check);
+          const verify = checks.length ? async signal => {
+            const results = await Promise.all(checks.map(async ({ check }) => {
+              try { return await check(signal) === true; } catch { return false; }
+            }));
+            return results.every(Boolean) && visible();
+          } : undefined;
+          if (verify && calls.some(c => c.name !== 'quiet') && visible()) {
+            const confirmed = await verify(signal);
+            if (closed || signal.aborted || current !== controller || channel.hasUnread() ||
+                base.identity !== identity() || accepting || history.version !== controller.validThrough) return;
+            if (!confirmed) {
+              // Only a new sample merits another decision. Returning the tool
+              // also invalidates a preview, but brings its own receipt.
+              if (!visible() && checks.some(c => c.read.latest !== c.latest)) dirty = true;
+              audit('direct-observation-changed', { generation });
+              return;
+            }
+          }
           if (visible && !visible()) {
             audit('direct-observation-changed', { generation });
             return;
           }
+          current = undefined;
           rememberProgress(controller);
           // Only a conversation the model actually saw before acting can
           // stay in view across that operation. Never store the words here.
@@ -910,11 +948,12 @@ export function createDirect(ctx, {
             };
           }
           const run = track(act(calls, base, lookup === 0 ? exchanges : undefined, openDelay,
-            observedInput || interruptedDevice || during?.batch, recovery, expressing, during, visible));
+            observedInput || interruptedDevice || during?.batch, recovery, expressing, during, { visible, verify }));
           run.catch(err => fault('admission', err));
         } else audit('direct-busy', { count: calls.length });
         return;
       }
+      current = undefined;
       rememberProgress(controller);
       // Classify the terminal event without logging the private answer.
       const text = answer.blocks.some(b => b.type === 'text' && b.text.trim());

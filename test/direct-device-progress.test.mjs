@@ -338,3 +338,136 @@ test('a private screen invalidates an earlier phone answer before it can reach t
   assert.deepEqual(h.peer.map(m => m.value), ['加载结束']);
   assert.equal(d.calls(), 1);
 });
+
+const action = call('visit', 'browser_open', { url: article });
+const quiet = id => call(id, 'quiet');
+const receipt = req => req.messages.find(m => m.toolCallId === 'visit');
+const sample = req => JSON.parse(JSON.parse(text(receipt(req))).partial);
+
+function fixture(t) {
+  let body = '东门', reads = 0, visits = 0;
+  const release = Promise.withResolvers(), gate = Promise.withResolvers();
+  const page = Object.assign(new EventEmitter(), {
+    isClosed: () => false, url: () => article, title: async () => '公告',
+    mainFrame: () => page, ariaSnapshotJSON: async () => ['正式结果'],
+    waitForLoadState: async () => {},
+    locator(name) {
+      assert.equal(name, 'body');
+      return { async evaluate(fn) {
+        reads++;
+        if (reads > 1 && page.stalled) await gate.promise;
+        if (reads > 1 && page.broken) throw Error('unavailable');
+        const elt = { ownerDocument: { visibilityState: 'visible' },
+          isConnected: true, checkVisibility: () => !page.hidden, innerText: body };
+        elt.ownerDocument.body = elt;
+        return fn(elt);
+      } };
+    },
+    async goto() {
+      visits++;
+      const request = { isNavigationRequest: () => true, frame: () => page,
+        redirectedFrom: () => null, url: () => article };
+      page.emit('request', request);
+      page.emit('response', { request: () => request, status: () => 200, url: () => article });
+      page.emit('framenavigated', page);
+      await release.promise;
+    },
+  });
+  t.after(() => { release.resolve(); gate.resolve(); });
+  const backend = createCdpBrowser({
+    endpoint: async () => ({ url: 'fixture' }),
+    load: async () => ({ chromium: { connectOverCDP: async () => ({
+      isConnected: () => true, contexts: () => [{ pages: () => [page], on() {} }], on() {},
+      newBrowserCDPSession: async () => ({ on() {}, send: async () => {} }),
+    }) } }),
+  });
+  backend.settle = async () => {};
+  const tools = createBrowserTools({ backend });
+  const def = browserDefs().find(d => d.name === action.name);
+  const install = ctx => {
+    t.after(registerLands(action.name, (input, session) => tools.lands(action.name, input, session)));
+    ctx.tools.register({
+      ...def,
+      output: { schema: { type: 'object', additionalProperties: true },
+        render: (_args, value) => [{ type: 'text', text: value.text }] },
+      async execute(args, exec) { return tools.run(action.name, args, exec.agent.session, exec); },
+    });
+  };
+  return { page, install, release, gate, set: value => { body = value; }, stats: () => ({ reads, visits }) };
+}
+
+function propose(fn) {
+  return async function* (req) {
+    const block = fn(req);
+    yield { type: 'block-end', index: 0, block };
+    yield { type: 'finish', reason: { kind: 'tool-calls' } };
+  };
+}
+
+for (const condition of ['stable', 'changed', 'moving', 'hidden', 'broken', 'stalled', 'quiet']) {
+  test('current document before admission / ' + condition, async t => {
+    const d = fixture(t);
+    const expected = { stable: ['东门'], changed: ['北门'] }[condition] ?? [];
+    const steps = [
+      [action], propose(req => {
+        assert.equal(sample(req).text, '东门');
+        if (['changed', 'moving'].includes(condition)) d.set('北门');
+        if (['hidden', 'broken', 'stalled'].includes(condition)) d.page[condition] = true;
+        return condition === 'quiet' ? quiet('silent') : send('old', '东门');
+      }),
+      ...(['changed', 'moving'].includes(condition) ? [propose(req => {
+        assert.equal(sample(req).text, '北门');
+        if (condition === 'moving') d.set('南门');
+        return send('new', '北门');
+      })] : []),
+      ...(expected.length || condition === 'quiet' ? [] : [propose(req => {
+        assert.equal(sample(req).invalidated, true);
+        return quiet('retired');
+      })]),
+      [quiet('done')],
+    ];
+    const h = await setup(t, steps, d.install);
+    h.hear('帮我查公告，先告诉我入口。');
+    await until(() => h.requests.length === steps.length - 1 && !h.runtime.snapshot().thinking &&
+      h.runtime.snapshot().inFlight === 1, 'preview not settled');
+    assert.deepEqual(h.peer.map(m => m.value), expected);
+    assert.deepEqual(d.stats(), { visits: 1, reads: condition === 'quiet' ? 1 :
+      ['changed','moving'].includes(condition) ? 3 : 2 });
+    const history = h.history();
+    const rows = history.accounts[history.active];
+    if (condition !== 'stable') assert(!rows.some(r => r.actions?.some(c => c.id === 'old')));
+    if (condition === 'moving') assert(!rows.some(r => r.actions?.some(c => c.id === 'new')));
+    d.release.resolve();
+    await h.idle(steps.length);
+    assert.match(text(receipt(h.requests.at(-1))), /正式结果/);
+    assert.deepEqual(h.peer.map(m => m.value), expected);
+  });
+}
+
+for (const mode of ['withdraw', 'return']) {
+  test('in-flight verification cannot delay a ' + mode, async t => {
+    const d = fixture(t);
+    const h = await setup(t, [[action], propose(req => {
+      assert.equal(sample(req).text, '东门');
+      d.page.stalled = true;
+      return send('old', '东门');
+    }), [quiet('done')], [quiet('again')]], d.install);
+    h.hear('查一下公告，先告诉我入口。');
+    await until(() => d.stats().reads === 2, 'verification not started');
+    if (mode === 'withdraw') {
+      h.hear('不用了，也不用说。');
+      await until(() => h.requests.length >= 3, 'withdrawal not admitted');
+    }
+    d.release.resolve();
+    await until(() => {
+      const state = h.history();
+      return state.accounts[state.active].some(r => r.returns?.some(m => m.toolCallId === 'visit'));
+    }, 'navigation delayed by verification');
+    d.set('北门');
+    d.gate.resolve();
+    await h.idle(mode === 'withdraw' ? 4 : 3);
+    assert.deepEqual(h.peer, []);
+    assert.doesNotMatch(JSON.stringify(h.history()), /东门|北门/);
+    assert.equal(d.stats().visits, 1);
+  });
+}

@@ -23,6 +23,7 @@ const text = m => m.content.map(b => b.text ?? '').join('');
 const receipt = (request, id) => request.messages.find(m => m.toolCallId === id);
 const result = (request, id) => text(receipt(request, id)).replace(/^\{"start":\d+,"returned":\d+\}/, '');
 const pending = (request, id) => JSON.parse(text(receipt(request, id))).partial;
+const operation = (request, id) => JSON.parse(text(receipt(request, id))).operation;
 const values = h => h.peer.map(m => m.value);
 
 // The real Direct, channel, model adapter, tool gate, writer and history all
@@ -147,6 +148,31 @@ async function setup(t, steps) {
     history: () => JSON.parse(readFileSync(join(home, 'dsh-dot-direct.json'), 'utf8')) };
 }
 
+test('an interruption keeps the running operation without reviving a live-only preview', async t => {
+  const stale = send('stale', '旧入口');
+  const h = await setup(t, [web, stale, quiet('heard'), send('fresh', '已确认新入口'), quiet('done')]);
+  h.pause.block = stale;
+  h.hear('查一下入口。');
+  await h.until(() => h.devices.length === 1, 'no device');
+  const [device] = h.devices;
+  let checks = 0;
+  device.report('旧入口', () => '旧入口', async () => { checks++; return true; });
+  await h.until(() => h.pause.entered, 'no preview');
+  assert.equal(pending(h.requests[1], 'open'), '旧入口');
+  h.hear('先说现在从哪里进。');
+  await h.until(() => h.requests.length === 3, 'no interruption');
+  assert.deepEqual(pending(h.requests[2], 'open'), { beforeInput: { invalidated: true } });
+  assert.equal(operation(h.requests[2], 'open').device, 'computer');
+  assert.doesNotMatch(JSON.stringify(h.requests[2].messages), /旧入口/);
+  h.pause.gate.resolve();
+  await h.until(() => !h.runtime.snapshot().thinking, 'not quiet');
+  device.finish('新入口');
+  await h.idle(5);
+  assert.equal(checks, 0);
+  assert.equal(h.devices.length, 1);
+  assert.deepEqual(values(h), ['已确认新入口']);
+});
+
 for (const change of ['same chat', 'group', 'changed owner']) {
   test('a pending device keeps an earlier observation only for the same private input span: ' + change, async t => {
     const stale = send('stale', '先去东侧');
@@ -166,7 +192,8 @@ for (const change of ['same chat', 'group', 'changed owner']) {
     assert.equal(reads, before);
     if (change === 'same chat') {
       assert.deepEqual(pending(h.requests[2], 'open'), { beforeInput: '临时展讯' });
-    } else assert.doesNotMatch(JSON.stringify(h.requests[2].messages), /临时展讯/);
+      assert.deepEqual(operation(h.requests[2], 'open'), operation(h.requests[1], 'open'));
+    } else assert.doesNotMatch(JSON.stringify(h.requests[2].messages), /临时展讯|onSettle/);
     h.pause.gate.resolve();
     device.finish('今晚七点');
     await h.until(() => !h.runtime.busy, 'did not settle');
@@ -247,6 +274,30 @@ test('a stale VM proposal expires without interrupting its decoder when later st
   assert.equal(h.jobs.length, 1);
   assert.equal(h.runtime.snapshot().stale, 0);
 });
+
+for (const [action, device, independent] of [[phone, 'phone', web], [web, 'computer', phone]]) {
+  test(device + ' exposes only the in-flight resource and keeps independent choices', async t => {
+    const h = await setup(t, [action, quiet('later'), quiet('done')]);
+    h.hear('帮我查一下通知。');
+    await h.until(() => h.devices.length === 1, 'no device');
+    h.devices[0].report('暂时可见的材料');
+    await h.until(() => h.requests.length === 2, 'no interim view');
+    const req = h.requests[1];
+    const offered = req.tools.map(tool => tool.name);
+    const before = h.requests[0].tools.map(tool => tool.name);
+    const busy = before.filter(tool => !offered.includes(tool) &&
+      (device === 'phone' ? tool.startsWith('phone_') : tool.startsWith('browser_') || tool === 'bash'));
+    assert.deepEqual(operation(req, 'open'), { device, onSettle: 'tool_result', busy });
+    assert(busy.includes(action.name));
+    assert(offered.includes(independent.name));
+    assert(offered.includes('send') && offered.includes('quiet'));
+    assert.doesNotMatch(JSON.stringify(h.history()), /onSettle|暂时可见的材料/);
+    h.devices[0].finish('已核实');
+    await h.idle(3);
+    assert.doesNotMatch(JSON.stringify(h.requests[2].messages), /onSettle/);
+    assert.deepEqual(values(h), []);
+  });
+}
 
 test('a user can add an independent phone lookup while the original VM command keeps running', async t => {
   const stale = send('stale', '旧答复');

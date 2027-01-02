@@ -849,7 +849,7 @@ function foregroundCall(records, peer, stages, foreground) {
 
 /** Native DSH messages only. Tool calls and their native results are adjacent, even if the user
  * spoke while a call was running. A pending call is an observation, never a replayable proposal. */
-export function projectHistory(records, selection, partial = new Map(), stages = new Map(), peer, foreground) {
+export function projectHistory(records, selection, partial = new Map(), stages = new Map(), peer, foreground, operations) {
   records = openedHistory(records, peer);
   const { groups, bubbles } = index(records);
   const source = { provider: selection?.provider || historySource.provider, model: selection?.model || historySource.model };
@@ -909,6 +909,7 @@ export function projectHistory(records, selection, partial = new Map(), stages =
         if (calls.length) out.push(assistant(calls));
         for (const { id } of ready) {
           const { phase, result } = stages.get(id) ?? {};
+          const operation = operations?.get(id);
           if (result) {
             // Only a bounded text snapshot is exposed here. The real receipt,
             // including any images, will be committed once by the original batch.
@@ -918,6 +919,7 @@ export function projectHistory(records, selection, partial = new Map(), stages =
             out.push(createToolResultMessage({ callId: id, content, isError: !!(result.isError || result.value?.error) }));
           } else {
             const observation = { state: 'pending', ...(phase && phase !== 'executing' && { phase }),
+              ...(operation && { operation }),
               ...(partial.has(id) && { partial: partial.get(id) }) };
             out.push(createToolResultMessage({ callId: id, content: [text(observation)] }));
           }

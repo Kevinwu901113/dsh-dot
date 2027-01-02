@@ -977,14 +977,14 @@ export function apply(ctx, config = {}, deps = {}) {
    */
   // Sends to one conversation go out one after another: the bubbles of two sends never interleave.
   const lanes = new Map(); // "user:<n>" / "group:<n>" → the last send to it
-  qq.send = (to, text = '', images = [], maySend) => {
+  qq.send = (to, text = '', images = [], maySend, verify) => {
     const target = parseTarget(to, qq.owner);
     if (!target) return Promise.reject(new Error(`bad target "${to}" (user:<number> | group:<number> | owner)`));
     const key = target.group_id ? `group:${target.group_id}` : `user:${target.user_id}`;
     sendingTo.set(`${key}`, (sendingTo.get(key) ?? 0) + 1);
     const done = () => { const t = setTimeout(() => { const n = (sendingTo.get(key) ?? 1) - 1; if (n > 0) sendingTo.set(key, n); else sendingTo.delete(key); }, 3000); t.unref?.(); };
     // A send that delivered nothing is on record too, with why: the audit never has only the sends that went.
-    const mine = (lanes.get(key) ?? Promise.resolve()).then(() => sendNow(target, to, text, images, maySend)).catch((err) => {
+    const mine = (lanes.get(key) ?? Promise.resolve()).then(() => sendNow(target, to, text, images, maySend, verify)).catch((err) => {
       audit({ kind: err?.sent ? 'send-unknown' : 'send-failed', to: target, text: String(text ?? '').slice(0, 200), images: [].concat(images ?? []).map((r) => String(r).slice(0, 80)), error: String(err.message).slice(0, 300) });
       throw err;
     }).then((r) => {
@@ -1002,7 +1002,7 @@ export function apply(ctx, config = {}, deps = {}) {
     }
     return own(id);
   }
-  const sendNow = async (target, to, text, images, maySend) => {
+  const sendNow = async (target, to, text, images, maySend, verify) => {
     const action = target.group_id ? 'send_group_msg' : 'send_private_msg';
     // What she wrote goes out as she wrote it, a line a bubble: how she sounds is her card's business, not this file's.
     // (Lines meant as one message come here joined by U+2028 — trunk/channel.js — and are one bubble.)
@@ -1024,6 +1024,16 @@ export function apply(ctx, config = {}, deps = {}) {
     }
     if (!parts.length && !segments.length && markers.some(Boolean)) return { sent: 0, messageIds: [], said: [], imagesSent: 0, images: [], note: '只有 [图片] 这种记录标记，没有要发的内容；发图用 images' };
     if (!parts.length && !segments.length) throw new Error('nothing to send (text and images both empty)');
+    // Direct sends one bubble or picture per call. Verify once inside its
+    // lane, after preparing images. A withdrawal can still arrive during it.
+    if (verify !== undefined) {
+      try {
+        if (await verify() !== true) return held;
+      } catch {
+        return held;
+      }
+      if (stopped()) return held;
+    }
     const ids = [], failed = [], went = [];
     const started = Date.now();
     const toOwner = Boolean(qq.owner) && target.user_id === Number(qq.owner);

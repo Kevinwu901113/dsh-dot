@@ -262,7 +262,7 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
     const preview = () => live() ? latest : JSON.stringify({ ...info, invalidated: true });
     const publish = fields => {
       latest = JSON.stringify(fields);
-      report(latest, preview);
+      report(latest, preview, fields.text ? verify : undefined);
     };
     const release = () => {
       if (navigation === owner) navigation = undefined;
@@ -296,18 +296,46 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
     };
     // Read only the visible main document, without collecting form values,
     // iframe contents or granting any of the regular snapshot's control refs.
+    const readBody = signal => p.locator('body').evaluate(body => {
+      const doc = body.ownerDocument;
+      if (doc.visibilityState !== 'visible' || !body.isConnected || doc.body !== body) return '';
+      if (!body.checkVisibility?.({ visibilityProperty: true, opacityProperty: true })) return '';
+      return body.innerText.slice(0, 1200).trim();
+    }, undefined, { timeout: 250, signal });
+
+    // A changing page may invalidate one provisional answer. If it changes
+    // again, retire the preview and leave the original navigation in charge.
+    let corrected = false;
+    async function verify(signal) {
+      if (signal.aborted || !matchingPage()) return false;
+      const before = latest;
+      const stop = AbortSignal.any([lifetime.signal, signal, AbortSignal.timeout(250)]);
+      let text;
+      try {
+        const timeout = new Promise(resolve => stop.addEventListener('abort', () => resolve(''), { once: true }));
+        text = await Promise.race([readBody(stop), timeout]);
+      } catch { /* No fresh observation. */ }
+      if (signal.aborted || !live() || latest !== before) return false;
+      if (stop.aborted || !matchingPage() || typeof text !== 'string' || !text.trim()) {
+        retire();
+        return false;
+      }
+      const fresh = { ...info, text: head(text, 1200) };
+      if (JSON.stringify(fresh) === before) return true;
+      if (corrected) retire();
+      else {
+        corrected = true;
+        publish(fresh);
+      }
+      return false;
+    }
     async function observe() {
       if (reading || !firstRequest || !info || !sameOrigin ||
           typeof p.locator !== 'function' || !matchingPage()) return;
       reading = true;
       const beforeLoad = !loaded;
       try {
-        const text = await p.locator('body').evaluate(body => {
-          const doc = body.ownerDocument;
-          if (doc.visibilityState !== 'visible' || !body.isConnected || doc.body !== body) return '';
-          if (!body.checkVisibility?.({ visibilityProperty: true, opacityProperty: true })) return '';
-          return body.innerText.slice(0, 1200).trim();
-        }, undefined, { timeout: 250, signal: lifetime.signal });
+        const text = await readBody(lifetime.signal);
         if (!matchingPage()) return;
         if (typeof text === 'string' && text.trim()) {
           publish({ ...info, text: head(text, 1200) });

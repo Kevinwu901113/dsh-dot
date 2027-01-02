@@ -935,6 +935,84 @@ test('qq: a queued bubble and a prepared image can still be withheld before the 
   assert.equal(sock.sent.length, 1);
 });
 
+test('qq: verify runs once inside the recipient queue immediately before the first write', async t => {
+  const h = harness({}, { owner: '20002' });
+  t.after(h.stop);
+  h.ready(); await tick(30);
+  const sock = FakeSocket.last, q = h.ctx.dshQq;
+  const first = q.send('owner', '前一条');
+  let fresh = true, checks = 0;
+  const queued = q.send('owner', '旧内容', [], () => true, async () => { checks++; return fresh; });
+  await tick(5);
+  assert.equal(sock.sent.length, 1);
+  assert.equal(checks, 0);
+  fresh = false;
+  sock.emit('message', JSON.stringify({ status: 'ok', data: { message_id: 1 }, echo: sock.sent[0].echo }));
+  assert.equal((await first).sent, 1);
+  assert.deepEqual(await queued, { interrupted: true, sent: 0, imagesSent: 0 });
+  assert.equal(checks, 1);
+  assert.equal(sock.sent.length, 1);
+  fresh = true;
+  const verified = q.send('owner', '新内容', [], () => true, async () => { checks++; return fresh; });
+  await tick(5);
+  assert.equal(checks, 2);
+  assert.equal(sock.sent.length, 2);
+  assert.equal(sock.sent[1].params.message[0].data.text, '新内容');
+  sock.emit('message', JSON.stringify({ status: 'ok', data: { message_id: 2 }, echo: sock.sent[1].echo }));
+  assert.deepEqual((await verified).messageIds, [2]);
+});
+
+test('qq: a verifier failure or withdrawal during verification leaves the socket untouched', async t => {
+  const h = harness({}, { owner: '20002' });
+  t.after(h.stop);
+  h.ready(); await tick(30);
+  const sock = FakeSocket.last, q = h.ctx.dshQq;
+  const held = { interrupted: true, sent: 0, imagesSent: 0 };
+  for (const verify of [async () => false, async () => { throw Error('verification failed'); }]) {
+    assert.deepEqual(await q.send('owner', '旧内容', [], () => true, verify), held);
+  }
+  const waiting = Promise.withResolvers(), release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  let current = true;
+  const send = q.send('owner', '旧内容', [], () => current, async () => {
+    waiting.resolve();
+    await release.promise;
+    return true;
+  });
+  await waiting.promise;
+  current = false;
+  release.resolve();
+  assert.deepEqual(await send, held);
+  assert.equal(sock.sent.length, 0);
+});
+
+test('qq: a picture is prepared before verification and sent only when it remains current', async t => {
+  const h = harness({}, { owner: '20002' });
+  t.after(h.stop);
+  h.ready(); await tick(30);
+  const sock = FakeSocket.last, q = h.ctx.dshQq;
+  const get = h.ctx.get;
+  let prepared = 0;
+  const phone = { isReady: true, async screenshot() {
+    await Promise.resolve();
+    prepared++;
+    return Buffer.from('picture');
+  } };
+  h.ctx.get = name => name === 'dshPhone' ? phone : get(name);
+  const seen = [];
+  const verify = async () => { seen.push(prepared); return prepared === 2; };
+  const send = () => q.send('owner', '', ['phone:screen'], () => true, verify);
+  assert.deepEqual(await send(), { interrupted: true, sent: 0, imagesSent: 0 });
+  assert.equal(sock.sent.length, 0);
+  const next = send();
+  await tick(5);
+  assert.deepEqual(seen, [1, 2]);
+  assert.equal(sock.sent.length, 1);
+  assert.equal(sock.sent[0].params.message[0].data.file, 'base64://' + Buffer.from('picture').toString('base64'));
+  sock.emit('message', JSON.stringify({ status: 'ok', data: { message_id: 3 }, echo: sock.sent[0].echo }));
+  assert.equal((await next).imagesSent, 1);
+});
+
 test('qq: only accepted arrivals warn the trunk before attachment work, in original order', async (t) => {
   const h = harness({}, { owner: '20002' });
   t.after(h.stop);

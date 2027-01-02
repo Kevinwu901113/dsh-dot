@@ -270,6 +270,7 @@ export function createChannel({ qq, deliver, replyTo, onBubble, onArrival, onDro
     // Resolve an alias once. A change of binding during the gap or inside QQ must not redirect the remainder.
     const target = duplex ? key : to;
     const sendCurrent = scope()?.sendCurrent;
+    const verify = duplex ? scope()?.verifySend : undefined;
     const maySend = duplex ? () => !blocked() && (!sendCurrent || sendCurrent()) : undefined;
     // QQ took it and did not answer (`sent`): not known whether it went — said so, never as "not sent".
     const notKnown = (part, err) => { unknown.push(shown(part)); unknownWhy ||= err.message; };
@@ -278,9 +279,14 @@ export function createChannel({ qq, deliver, replyTo, onBubble, onArrival, onDro
       if (duplex ? blocked() : i && (heardAt.get(key) ?? 0) >= began) { paused = duplex; unsent = parts.slice(i); break; }
       try {
         // U+2028 keeps the lines of one bubble in one socket write.
-        const r = await q.send(target, part.text?.replaceAll('\n', '\u2028') ?? '', part.picture ? [part.picture] : [], maySend);
+        const r = await q.send(target, part.text?.replaceAll('\n', '\u2028') ?? '', part.picture ? [part.picture] : [], maySend, verify);
         if (duplex && r?.interrupted && !r.sent && !r.imagesSent) {
-          if (sendCurrent && !blocked() && !sendCurrent()) return refused('进程状态已变化，未发送');
+          if (!blocked() && (verify || (sendCurrent && !sendCurrent()))) {
+            // The pending suffix has no write. Earlier receipts remain real.
+            if (!said.length && !went.length) return refused('进程状态已变化，未发送', lost.length ? lost : undefined);
+            unsent = parts.slice(i);
+            break;
+          }
           paused = true; unsent = parts.slice(i); break;
         }
         if (part.text) {

@@ -526,8 +526,8 @@ export function createDirectTools(ctx, {
     // outside the async context that invoked this specific tool.
     const onProgress = active.getStore()?.onProgress;
     if (!onProgress) return;
-    return (text, preview) => {
-      try { onProgress({ callId: exec.callId, name: exec.name, text }, preview); }
+    return (text, preview, verify) => {
+      try { onProgress({ callId: exec.callId, name: exec.name, text }, preview, verify); }
       catch (err) { logger?.warn?.('direct tools progress: ' + err.name); }
     };
   };
