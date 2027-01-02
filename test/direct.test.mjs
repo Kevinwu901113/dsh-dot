@@ -18,6 +18,15 @@ const kill = (id, target) => call(id, 'job_kill', { callId: target });
 const text = message => message.content.map(b => b.text ?? '').join('');
 const visible = request => request.messages.map(text).join('\n');
 
+function runningJob(request, callId, timeoutMs = 30000) {
+  const jobs = JSON.parse(text(request.messages.find(m => m.source?.form === 'jobs'))).jobs;
+  assert.equal(jobs.length, 1);
+  const { elapsedMs } = jobs[0];
+  assert(Number.isSafeInteger(elapsedMs) && elapsedMs >= 0);
+  assert.deepEqual(jobs, [{ callId, state: 'running', elapsedMs, timeoutMs }]);
+  return elapsedMs;
+}
+
 async function until(check, label) {
   const deadline = Date.now() + 2500;
   while (!check()) {
@@ -232,8 +241,7 @@ for (const [label, choice, expected] of [
     assert.deepEqual(opening.messages[receipt - 1].content, [read('work')]);
     assert.deepEqual(JSON.parse(text(opening.messages[receipt])), { state: 'pending' });
     assert(!opening.messages[receipt].isError);
-    assert.deepEqual(JSON.parse(text(opening.messages.find(m => m.source?.form === 'jobs'))).jobs,
-      [{ callId: 'work', state: 'running' }]);
+    runningJob(opening, 'work');
     const [proc] = h.device;
     assert.equal(proc.exited, false);
     assert.equal(proc.stops, 0);
@@ -418,6 +426,10 @@ for (const trigger of ['correction', 'first output']) {
     assert.equal(receipts.length, 1);
     assert.match(text(receipts[0]), /\[SIGTERM\]/);
     assert.match(text(receipts[0]), /虚拟机内的停止结果未核实/);
+    const timing = JSON.parse(receipts[0].content.at(-1).text);
+    assert(Number.isSafeInteger(timing.elapsedMs) && timing.elapsedMs >= 0);
+    assert.deepEqual(timing, { elapsedMs: timing.elapsedMs, timeoutMs: 30000, timedOut: false, stopRequested: true });
+    assert(!JSON.stringify(h.history()).includes('elapsedMs'));
     if (trigger === 'first output') assert.match(text(receipts[0]), /通知首段/);
     assert.equal(h.requests[7].messages.at(-1).toolCallId, 'retired');
     assert.equal(h.requests[7].messages.at(-1).isError, true);
@@ -682,8 +694,7 @@ test('a live process offers its latest stdout and independent speech, then the c
   assert(['job_kill', 'send'].every(name => names.includes(name)));
   assert(!names.includes('job_list'));
   assert(!names.includes('job_output'));
-  assert.deepEqual(JSON.parse(text(interim.messages.find(m => m.source?.form === 'jobs'))).jobs,
-    [{ callId: 'a', state: 'running' }]);
+  assert(runningJob(interim, 'a') >= runningJob(h.requests[1], 'a'));
   const current = interim.messages.find(m => m.toolCallId === 'a');
   assert.deepEqual(JSON.parse(text(current)), { state: 'pending', partial: '3 items\ntotal 107' });
   assert.deepEqual(h.peer.map(m => m.value), ['总和是 107。']);
@@ -781,6 +792,8 @@ test('background output and stop controls follow the live handle, not its launch
   const [job] = observation(active);
   assert.equal(job.state, 'running');
   assert.notEqual(job.job_id, 'launch');
+  assert(Number.isSafeInteger(job.elapsedMs) && job.elapsedMs >= 0);
+  assert(!Object.hasOwn(job, 'timeoutMs'));
   const control = (request, name) => request.tools.find(tool => tool.name === name);
   assert(!control(active, 'job_list'));
   for (const name of ['job_kill', 'job_output']) {
@@ -2425,3 +2438,164 @@ for (const [mode, outputs, expected] of [
     }
   });
 }
+
+for (const change of ['new output during decoding', 'new output while queued', 'terminal while queued']) {
+  test('a live prefix expires before submission: ' + change, async t => {
+    const decoding = change === 'new output during decoding';
+    const ended = change === 'terminal while queued';
+    let gate;
+    const proposal = decoding ? async function* () {
+      yield { type: 'block-end', index: 0, block: send('old', '先前报告是东门。') };
+      await gate.promise;
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+    } : [send('old', '先前报告是东门。')];
+    const h = await setup(t, [
+      [read('work')], proposal, ...(ended ? [] : [[send('new', '改为西门。')]]),
+      [send('result', '最终为西门 817。')], [quiet('done')],
+    ]);
+    gate = h.hold();
+    let queued = false;
+    if (!decoding) {
+      const dispatch = h.qq.send;
+      h.qq.send = async (...args) => {
+        if (args[1] === '先前报告是东门。') {
+          queued = true;
+          await gate.promise;
+        }
+        return dispatch(...args);
+      };
+    }
+    h.hear('核对地点和编号，先告诉我地点。');
+    await until(() => h.device.length === 1, 'missing process');
+    const job = h.device[0];
+    job.stdout.write('东门');
+    await until(() => h.requests.length === 2 && (decoding || queued), 'missing decision');
+    assert.deepEqual(h.requests[1].tools.map(t => t.name).sort(), ['job_kill', 'quiet', 'send']);
+    job.stdout.write('，改为西门');
+    if (ended) {
+      job.stdout.write(' 817');
+      job.finish();
+      await until(() => saved(h, 'work'), 'terminal return missing');
+    }
+    gate.resolve();
+    if (!ended) {
+      await until(() => h.peer.length === 1, 'updated prefix missing');
+      assert.deepEqual(h.peer.map(m => m.value), ['改为西门。']);
+      assert.deepEqual(JSON.parse(text(h.requests[2].messages.find(m => m.toolCallId === 'work'))),
+        { state: 'pending', partial: '东门，改为西门' });
+      job.stdout.write(' 817');
+      job.finish();
+    }
+    await h.idle(ended ? 4 : 5);
+    assert.deepEqual(h.peer.map(m => m.value), [...(ended ? [] : ['改为西门。']), '最终为西门 817。']);
+    assert.deepEqual(h.attempts, h.peer);
+    assert.equal(job.stops, 0);
+    assert.equal(h.device.length, 1);
+    assert.equal(h.requests.at(-2).messages.filter(m => m.toolCallId === 'work').length, 1);
+  });
+}
+
+test('the stop control must name the process actually observed', async t => {
+  const h = await setup(t, [[read('work')], [kill('other', 'other-process')], [send('result', '东门。')], [quiet('done')]]);
+  h.hear('把地点告诉我。');
+  await until(() => h.device.length === 1, 'missing command');
+  const [job] = h.device;
+  job.stdout.write('东门');
+  await until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking, 'missing preview');
+  assert.equal(job.stops, 0);
+  assert(!JSON.stringify(h.history()).includes('other-process'));
+  job.finish();
+  await h.idle(4);
+  assert.deepEqual(h.peer.map(m => m.value), ['东门。']);
+});
+
+test('a partial result may inform speech, but a new instruction can still stop its process', async t => {
+  const h = await setup(t, [
+    [read('work')], [send('early', '东门。')], [kill('stop', 'work')], [quiet('hold')], [send('confirm', '知道了。')], [quiet('done')],
+  ]);
+  h.hear('把门和编号发给我，先说门。');
+  await until(() => h.device.length === 1, 'missing command');
+  const [job] = h.device;
+  job.stdout.write('东门');
+  await until(() => h.peer.length === 1 && h.runtime.snapshot().inFlight === 1, 'missing early delivery');
+  assert.equal(h.requests.length, 2);
+  assert.equal(job.stops, 0);
+  h.hear('我已经取到了，别查了。');
+  await until(() => h.requests.length === 4 && !h.runtime.snapshot().thinking, 'stop not requested');
+  assert.equal(job.stops, 1);
+  assert.match(visible(h.requests[2]), /我已经取到了/);
+  assert(h.requests[2].tools.some(t => t.name === 'job_kill'));
+  job.finish({ exitCode: null, signal: 'SIGTERM' });
+  await h.idle(6);
+  assert.deepEqual(h.peer.map(m => m.value), ['东门。', '知道了。']);
+  assert.equal(job.stops, 1);
+});
+
+test('silence during a changing foreground preview settles once until the actual result', async t => {
+  let gate;
+  const h = await setup(t, [[read('work')], async function* () {
+    await gate.promise;
+    yield { type: 'block-end', index: 0, block: quiet('waiting') };
+    yield { type: 'finish', reason: { kind: 'tool-calls' } };
+  }, [send('result', '最终编号 817。')], [quiet('done')]]);
+  gate = h.hold();
+  h.hear('等最后的编号查清楚再给我。');
+  await until(() => h.device.length === 1, 'missing process');
+  const job = h.device[0];
+  job.stdout.write('已读第一行\n');
+  await until(() => h.requests.length === 2, 'missing initial observation');
+  job.stdout.write('又读一行\n');
+  gate.resolve();
+  await until(() => !h.runtime.snapshot().thinking, 'the initial decision did not finish');
+  job.stdout.write('仍在核对\n');
+  await wait(250);
+  assert.equal(h.requests.length, 2);
+  assert.deepEqual(h.attempts, []);
+  assert.equal(job.stops, 0);
+  job.stdout.write('最终编号 817');
+  job.finish();
+  await h.idle(4);
+  assert.equal(h.device.length, 1);
+  assert.match(visible(h.requests[2]), /已读第一行\n又读一行\n仍在核对\n最终编号 817/);
+  assert.deepEqual(h.peer.map(m => m.value), ['最终编号 817。']);
+});
+
+test('a foreground deadline is measured from the live handle and kept out of stored history', async t => {
+  const h = await setup(t, [[call('active', 'bash', { command: 'fixture', timeoutMs: 90 })],
+    [quiet('preview')], [quiet('finished')], [quiet('after')]], { quietMs: 1 });
+  h.hear('查门牌号。');
+  await until(() => h.device.length === 1, 'missing process');
+  const [job] = h.device;
+  job.stdout.write('等结果');
+  await until(() => job.options.signal.aborted, 'no real timeout');
+  assert.equal(job.options.signal.reason.name, 'TimeoutError');
+  assert.equal(job.stops, 0);
+  job.finish({ exitCode: null, signal: 'SIGTERM' });
+  await h.idle(3);
+  const during = runningJob(h.requests[1], 'active', 90);
+  const receipt = h.requests[2].messages.find(m => m.toolCallId === 'active');
+  assert(receipt.isError);
+  assert.match(text(receipt), /执行超时/);
+  assert.match(text(receipt), /虚拟机内的停止结果未核实/);
+  const timing = JSON.parse(receipt.content.at(-1).text);
+  assert(Number.isSafeInteger(timing.elapsedMs) && timing.elapsedMs >= during);
+  assert.deepEqual(timing, { elapsedMs: timing.elapsedMs, timeoutMs: 90, timedOut: true, stopRequested: false });
+  assert(!JSON.stringify(h.history()).includes('elapsedMs'));
+  h.hear('我回来了。');
+  await h.idle(4);
+  assert(!visible(h.requests[3]).includes('elapsedMs'));
+});
+
+test('the foreground view uses the actual cap while preserving the original timeout argument', async t => {
+  const h = await setup(t, [[call('active', 'bash', { command: 'fixture', timeoutMs: 300000 })],
+    [quiet('preview')], [quiet('finished')]]);
+  h.hear('请运行检查。');
+  await until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking, 'missing job view');
+  runningJob(h.requests[1], 'active', 120000);
+  const args = h.requests[1].messages.flatMap(m => m.content).find(c => c.id === 'active').arguments;
+  assert.equal(JSON.parse(args).timeoutMs, 300000);
+  h.device[0].finish();
+  await h.idle(3);
+  assert(!visible(h.requests[2]).includes('elapsedMs'));
+  assert(!JSON.stringify(h.history()).includes('elapsedMs'));
+});

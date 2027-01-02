@@ -644,7 +644,7 @@ for (const [mode, bubbles] of [
     const earlier = mode !== 'answer after terminal';
     const answer = [send('answer', ...bubbles)];
     const steps = earlier
-      ? [[read('query')], [send('progress', '我在查')], '', 'PRIVATE-DRAFT', answer]
+      ? [[read('query')], [send('progress', '我在查')], 'PRIVATE-DRAFT', answer]
       : [[read('query')], answer, 'PRIVATE-DRAFT'];
     const h = await setup(t, steps);
     h.hear('查一下签到地点');
@@ -654,7 +654,12 @@ for (const [mode, bubbles] of [
     if (earlier) {
       job.stdout.write('正在读取');
       await until(() => rows().some(r => r.units?.includes('progress')), 'progress unconfirmed');
-      await until(() => h.requests.length === 3 && !h.runtime.snapshot().thinking, 'progress view missing');
+      await until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking, 'progress view missing');
+      assert.deepEqual(h.requests[1].tools.map(t => t.name).sort(), ['job_kill','quiet','send']);
+      assert.deepEqual(JSON.parse(text(h.requests[1].messages.find(m => m.toolCallId === 'query'))),
+        { state: 'pending', partial: '正在读取' });
+      assert.equal(h.runtime.snapshot().inFlight, 1);
+      assert.equal(job.stops, 0);
       assert.equal(job.exited, false);
       assert.deepEqual(h.peer, [{to:'user:2', value:'我在查'}]);
     }
@@ -672,9 +677,9 @@ for (const [mode, bubbles] of [
     assert.equal(h.events.filter(e => e.type === 'direct-expression').length, Number(earlier));
     assert.doesNotMatch(JSON.stringify([h.events, h.requests, h.history()]), /PRIVATE-DRAFT/);
     if (earlier) {
-      assert.deepEqual(h.requests[4].messages, h.requests[3].messages);
-      assert.deepEqual(h.requests[4].tools.map(t => t.name).sort(), ['quiet','send']);
-      assert.match(visible(h.requests[4]), /南门 817/);
+      assert.deepEqual(h.requests[3].messages, h.requests[2].messages);
+      assert.deepEqual(h.requests[3].tools.map(t => t.name).sort(), ['quiet','send']);
+      assert.match(visible(h.requests[3]), /南门 817/);
     }
     const action = rows().find(r => r.actions?.[0].id === 'answer').actions[0];
     assert.deepEqual(JSON.parse(action.arguments).bubbles, ['南门 817']);

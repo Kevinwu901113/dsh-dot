@@ -201,6 +201,7 @@ export function createDirect(ctx, {
       turn.opened.clear();
       turn.vault.clear();
       turn.observations = new Map();
+      turn.timings = undefined;
       turn.privateAccess = privateAccess;
       // Same recipient, not the same instruction. A stable result of a read
       // already started can survive here, never authority to start one.
@@ -282,10 +283,11 @@ export function createDirect(ctx, {
     const input = batch.input;
     clearTimeout(input.timer);
     input.timer = setTimeout(() => {
+      input.timer = undefined;
       if (batch.scope.invalid() || !flight.has(batch) || input.seen) return;
       input.ready = true;
       stats.progress++;
-      audit('direct-progress', { callId, name: 'read' });
+      audit('direct-progress', { callId, name: batch.calls[0].name });
       flush();
     }, delay);
   }
@@ -319,7 +321,7 @@ export function createDirect(ctx, {
     partial.set(callId, read);
     // A confirmed progress message consumes this observation in the same
     // way that a reply to a live read does. Wait for the actual next fact.
-    if (device && !batch.input) batch.input = {};
+    if ((device || batch.foreground) && !batch.input) batch.input = {};
     const timer = setTimeout(() => {
       if (!flight.has(batch) || partial.get(callId) !== read || batch.scope.invalid()) return;
       if (device && (current || batch.stages.get(callId)?.phase !== 'executing')) return;
@@ -333,19 +335,27 @@ export function createDirect(ctx, {
       const speaking = [...flight].find(b => b.during?.batch === batch && !b.scope.invalid());
       if (speaking) speaking.freshResult = true;
       else changed();
-    }, batch.openDelay ?? PIPE_SETTLE_MS);
+    }, batch.foreground ? Math.min(batch.openDelay ?? PIPE_SETTLE_MS, FOREGROUND_SETTLE_MS)
+      : batch.openDelay ?? PIPE_SETTLE_MS);
     batch.timers.push(timer);
     return true;
   }
-  // An open handle is an opportunity to speak, never evidence of success.
-  // The first output or exit supersedes this opportunity, even mid-decode.
-  function onForeground(silent) {
+  // The committed command owns its process until it returns or is stopped.
+  // A preview may change what she says without reopening unrelated actions.
+  function onForeground(running, silent) {
     const batch = local.getStore();
     if (!batch || batch.calls.length !== 1 || !ownChat(batch.scope)) return;
-    const open = () => flight.has(batch) && !batch.scope.invalid() && silent();
+    const live = () => flight.has(batch) && !batch.scope.invalid() && running();
+    batch.foreground = live;
+    const open = () => live() && silent();
     batch.timers.push(setTimeout(() => {
       if (open() && flight.size === 1 && !current && !dirty) flush({ batch, open });
     }, FOREGROUND_SETTLE_MS));
+    // Only the expiry of an actual proposal can start another input window.
+    // Additional writes can extend that window but cannot open one.
+    return () => {
+      if (batch.input?.timer && live()) inputChanged(batch, batch.calls[0].id, FOREGROUND_SETTLE_MS);
+    };
   }
   function onJob({ id, name, text, isError }) {
     if (closed) return;
@@ -448,6 +458,10 @@ export function createDirect(ctx, {
           if (call?.id !== callId) throw Error('Unexpected tool result');
           recordReminder(call.name, result, batch.scope);
           const isError = !!(result.isError || result.value?.error);
+          if (call.name === 'bash' && result.value?.timing && base === turn && base.identity === identity() &&
+              ownChat(batch.scope) && ownChat(base) && !sensitive.has(callId)) {
+            (base.timings ??= new Map()).set(callId, result.value.timing);
+          }
           if (!isError) succeeded.add(callId);
           if (!isError && isPhoneTool(call.name)) {
             base.phone = true;
@@ -507,6 +521,7 @@ export function createDirect(ctx, {
             acknowledge(base, calls[0], results[0].result.value, fresh, units.length === 1 && !returns[0].isError, revision, during);
           }
           if (fresh) return false;
+          if (during?.refresh && !delivered && !results[0].result.value?.unknown?.length && during.refresh()) return true;
           for (const [i, { result: { value } }] of results.entries()) {
             if (calls[i].name !== 'send' || !(value?.rejected || value?.unknown?.length)) continue;
             const retry = refused(value, delivery[i], recovery, withheld, name => kit.sensitive(name), revision);
@@ -651,6 +666,11 @@ export function createDirect(ctx, {
         !kit.sensitive('bash') && jobs.some(j => j.callId === during.batch.calls[0].id && j.state === 'running')
         ? during.batch.calls[0] : undefined;
       messages.push(...projectHistory(records, selection(), snapshot, stages, base, foreground));
+      if (base.timings && ownChat(base)) for (const message of messages) {
+        if (message.role !== 'tool') continue;
+        const timing = base.timings.get(message.toolCallId);
+        if (timing) message.content = [...message.content, textBlock(JSON.stringify(timing))];
+      }
       const view = base.experience;
       if (view && sameChat(base.self, base.owner) && !base.shared) {
         addExperience(messages, base, records, { maxChars: recallLimit(cfg), box, audit, version: history.version });
@@ -709,6 +729,23 @@ export function createDirect(ctx, {
       }
       if (during && (!foreground || !during.open() ||
           !messages.some(m => m.role === 'tool' && m.toolCallId === foreground.id))) return;
+      const id = observedInput?.calls?.[0].id;
+      const preview = canReply && observedInput?.foreground?.() && flight.size === 1 &&
+        jobs.length === 1 && jobs[0].callId === id && jobs[0].state === 'running' &&
+        controller.seen?.has(id) && !kit.sensitive('bash');
+      if (preview) {
+        const changedOutput = () => partial.get(id)?.() !== snapshot.get(id);
+        during = {
+          batch: observedInput,
+          open: () => observedInput.foreground() && !changedOutput(),
+          refresh() {
+            if (!observedInput.foreground() || !changedOutput()) return false;
+            observedInput.input.seen = false;
+            inputChanged(observedInput, id, FOREGROUND_SETTLE_MS);
+            return true;
+          },
+        };
+      }
       let answer = during ? undefined : await ask(schemas);
       if (!during && !answer) return;
       const sending = !during && answer.calls.length === 1 && answer.calls[0].name === 'send';
@@ -718,9 +755,10 @@ export function createDirect(ctx, {
         !dirty && !flight.size && !jobs.length && !snapshot.size && !base.truncated && !view.expressed &&
         qq()?.connected && !spend.over() && !atLimit(base.spent, cfg.handTaskTokens) &&
         afterObservation(base, exchange, messages, history.version, qq()?.owner);
-      const channelTools = (during || receipt) && schemas.filter(t => t.name === 'send' || t.name === 'quiet');
+      const channelTools = (during || receipt) && schemas.filter(t =>
+        t.name === 'send' || t.name === 'quiet' || (preview && t.name === 'job_kill'));
       const expressing = draft && channelTools?.length === 2 && receipt;
-      if (during && channelTools.length !== 2) return;
+      if (during && channelTools.length !== (preview ? 3 : 2)) return;
       if (during || expressing) {
         // Discard the private draft. Offer the same facts once, with no
         // capability to repeat work. Silence remains a valid outcome.
@@ -729,8 +767,21 @@ export function createDirect(ctx, {
         answer = await ask(channelTools);
         if (!answer || answer.finish === 'max-tokens' || answer.calls.length > 1) return;
         const [choice] = answer.calls;
-        if (during && (!during.open() || choice?.name !== 'send')) return;
-        if (choice && !channelTools.some(t => t.name === choice.name)) return;
+        if (during && !during.open()) {
+          if (choice && choice.name !== 'quiet') during.refresh?.();
+          return;
+        }
+        if (during && !preview && choice?.name !== 'send') return;
+        if (choice && !channelTools.some(t => t.name === choice.name)) {
+          if (!preview || resource(choice) !== undefined) {
+            if (preview) audit('direct-busy', { count: answer.calls.length });
+            return;
+          }
+        }
+        if (preview && choice?.name === 'job_kill') {
+          const args = JSON.parse(choice.arguments);
+          if (args.callId !== id || args.job_id !== undefined) return;
+        }
         if (choice?.name === 'send') {
           const args = JSON.parse(choice.arguments);
           const { to } = args;

@@ -115,12 +115,18 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
     return job;
   }
 
+  const elapsed = job => Math.floor(performance.now() - job.started);
   function processes() {
     checkOwner();
     const state = job => job.result ? (job.uncertain ? 'uncertain' : 'finished') : job.stopping ? 'stopping' : 'running';
+    const describe = job => {
+      const status = state(job);
+      if (status !== 'running') return { state: status };
+      return { state: status, elapsedMs: elapsed(job), ...(job.timeoutMs !== undefined && { timeoutMs: job.timeoutMs }) };
+    };
     return [
-      ...[...foreground.values()].map(job => ({ callId: job.callId, state: state(job) })),
-      ...[...jobs.values()].map(job => ({ job_id: job.id, state: state(job) })),
+      ...[...foreground.values()].map(job => ({ callId: job.callId, ...describe(job) })),
+      ...[...jobs.values()].map(job => ({ job_id: job.id, ...describe(job) })),
     ];
   }
 
@@ -241,7 +247,9 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
       if (!exec.callId || issued.has(exec.callId) || jobs.has(exec.callId)) throw Error('进程调用号不可复用');
       const cwd = exec.dotGuestCwd;
       if (!cwd) throw Error('电脑工作目录未核验');
-      const deadline = background ? undefined : AbortSignal.timeout(Math.max(1, Math.min(120000, timeoutMs)));
+      const started = performance.now();
+      const timeout = background ? undefined : Math.max(1, Math.min(120000, timeoutMs));
+      const deadline = timeout === undefined ? undefined : AbortSignal.timeout(timeout);
       const signal = deadline ? AbortSignal.any([exec.signal, deadline]) : exec.signal;
       const report = background ? undefined : progress(exec);
       const child = runner.spawnInVm({
@@ -249,8 +257,8 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
         stdio: { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
       }, cwd, { stream: !background });
       issued.add(exec.callId);
-      const job = { child, owner: origin, output: '', offset: 0, callId: exec.callId };
-      let truncated = false, stdout = '', ending = '';
+      const job = { child, owner: origin, output: '', offset: 0, callId: exec.callId, started, timeoutMs: timeout };
+      let truncated = false, stdout = '', ending = '', moreOutput;
       const preview = () => {
         const body = outputFrom === 'end' ? tail(ending || job.output, Math.min(previewLimit, outputLimit)) : stdout;
         const count = Math.min(previewLimit, outputLimit ?? previewLimit);
@@ -284,7 +292,8 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
           const first = !stdout;
           // Keep one extra unit to distinguish a full preview from a cut.
           stdout += chunk.slice(0, previewLimit + 1 - stdout.length);
-          if (first && origin === checkOwner()) report(outputLimit === undefined ? chunk : preview(), preview);
+          if (!first) return moreOutput?.();
+          if (origin === checkOwner()) report(outputLimit === undefined ? chunk : preview(), preview);
         });
       }
       // A local exec client's exit after cancellation says nothing conclusive
@@ -293,24 +302,29 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
         job.uncertain = !!(job.stopping || signal.aborted);
         return job.uncertain ? status + '\n虚拟机内的停止结果未核实' : status;
       }
+      const timing = () => {
+        if (!deadline || (!deadline.aborted && !job.stopping)) return {};
+        return { timing: { elapsedMs: elapsed(job), timeoutMs: timeout,
+          timedOut: deadline.aborted, stopRequested: !!job.stopping } };
+      };
       job.done = child.done.then(({ exitCode, signal: stopped }) => {
         const error = !!deadline?.aborted || exitCode !== 0;
         const status = deadline?.aborted ? '执行超时' : stopped ?? 'exit code: ' + exitCode;
         if (ending) job.output += '\n[中间输出已截断]\n' + ending;
         job.result = {
           text: [job.output, truncated && !ending ? '输出已截断' : '', outcome('[' + status + ']')].filter(Boolean).join('\n'),
-          exitCode, error, truncated,
+          exitCode, error, truncated, ...timing(),
         };
         observe(job);
         return job.result;
       }, err => {
-        job.result = { text: outcome('电脑执行失败：' + err.message), error: true };
+        job.result = { text: outcome('电脑执行失败：' + err.message), error: true, ...timing() };
         observe(job);
         return job.result;
       });
       if (!background) {
         foreground.set(exec.callId, job);
-        onForeground?.(() => !job.output && !job.result && !job.stopping && !signal.aborted);
+        moreOutput = onForeground?.(() => !job.result && !job.stopping && !signal.aborted, () => !job.output);
         return job.done.then(result => {
           if (outputLimit === undefined || job.output.length <= outputLimit || !result.text.startsWith(job.output)) return result;
           const excerpt = outputFrom === 'end' ? tail(job.output, outputLimit) : head(job.output, outputLimit);
