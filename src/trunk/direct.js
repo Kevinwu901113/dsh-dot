@@ -320,7 +320,7 @@ export function createDirect(ctx, {
       if (!observable(batch, callId) || !flight.has(batch) || input.seen) return;
       input.ready = true;
       stats.progress++;
-      audit('direct-progress', { callId, name: batch.calls[0].name });
+      audit('direct-progress', { callId, name: batch.calls.find(c => c.id === callId)?.name });
       flush();
     }, delay);
   }
@@ -565,7 +565,10 @@ export function createDirect(ctx, {
           }
           return { ...receipt, content: [textBlock(JSON.stringify({ retained: false, succeeded: true }))] };
         });
+        // An unread correction can revoke admission before its batch lands.
+        const unissued = currentInput() ? [] : calls.filter(c => c.name === 'bash' && !kit.issued(c.id)).map(c => c.id);
         const revision = save({ returns: durable, units, ...(delivery.some(Boolean) && { delivery }),
+          ...(unissued.length && { unissued }),
           ...(access.size && { access: calls.map(c => access.get(c.id) ?? null) }) });
         // Record only completed device returns witnessed before this reply.
         // No command, path, credentials, target, approval or model draft.
@@ -691,7 +694,11 @@ export function createDirect(ctx, {
     for (const batch of flight) {
       if (batch.scope.identity !== base.identity) continue;
       const phase = batch.scope.invalid() ? 'revoked' : 'admitted';
-      for (const { id } of batch.calls) stages.set(id, batch.stages.get(id) ?? { phase });
+      for (const { id, name } of batch.calls) {
+        const stage = batch.stages.get(id) ?? { phase };
+        const unissued = phase === 'revoked' && name === 'bash' && !kit.issued(id);
+        stages.set(id, unissued ? { ...stage, unissued } : stage);
+      }
     }
     return stages;
   }
@@ -782,9 +789,13 @@ export function createDirect(ctx, {
       if (jobs.length && !base.shared) messages.push(observation('jobs', { jobs }));
       const canReply = base.material && ownChat(base) && placeKey(base.to, qq()?.owner) === base.owner &&
         qq()?.connected && schemas.some(s => s.name === 'send');
-      const foreground = during && canReply && during.open() && during.batch.scope.material === base.material &&
-        !kit.sensitive('bash') && jobs.some(j => j.callId === during.batch.calls[0].id && j.state === 'running')
-        ? during.batch.calls[0] : undefined;
+      // A sibling can return before the terminal has produced a single byte.
+      // Reconnect the running handle to its own call in the same private input.
+      const source = during ? (during.open() && during.batch) : observedInput;
+      const foreground = canReply && source && observationOwner() === base &&
+        !source.scope.invalid() && source.scope.material === base.material && !kit.sensitive('bash')
+        ? source.calls.find(c => c.name === 'bash' && jobs.some(j => j.callId === c.id && j.state === 'running'))
+        : undefined;
       messages.push(...projectHistory(records, selection(), snapshot, stages, base, foreground, operations));
       if (base.shellReceipts && ownChat(base)) {
         // Identical paths need not name the same file on the two machines.
@@ -1139,7 +1150,7 @@ export function createDirect(ctx, {
     if (!ctx.get('tools') || !ctx.get('llm') || !selection()?.model) throw Error('Missing Dot host services');
     kit = io.createDirectTools(ctx, { home, herDir, id, tools, audit, memoryCheck, channel, valve, logger,
       provider: () => selection()?.provider, identity, onJob, onForeground,
-      observation: observationOwner });
+      observation: observationOwner, audience: () => turn?.shared ? turn.shared.place : turn?.owner });
     host = bridge.createDirectHost(ctx, { scope: kit.scope, herDir, store, deliver, logger, audit, qq });
     await host.ready;
     const file = join(dshHome(), 'dsh-dot-direct.json');

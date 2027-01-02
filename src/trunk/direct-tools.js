@@ -58,7 +58,7 @@ export function historyTool(lookup) {
 
 // Only processes launched by this scope are addressable. The host job registry
 // requires a live Agent and its inbox, so retain just the VM handles and output.
-function computerTools(ctx, { progress, identity, onJob, onForeground, logger, observation }) {
+function computerTools(ctx, { progress, identity, audience, onJob, onForeground, logger, observation }) {
   const jobs = new Map();
   // A short display is a view of this particular invocation. Never index
   // by shell text and never replay a command to retrieve its own output.
@@ -109,10 +109,14 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
     }).catch(err => logger?.warn?.('direct job: ' + err.name));
   }
 
+  // Account changes retire the handles. Within one account an interjection
+  // can change the recipient without changing the process or its owner.
+  const visibleToReader = job => !!job?.audience && job.audience === audience();
+
   function get(id) {
     checkOwner();
     const job = jobs.get(id);
-    if (!job) throw Error('找不到自己的进程');
+    if (!visibleToReader(job)) throw Error('找不到自己的进程');
     return job;
   }
 
@@ -126,8 +130,8 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
       return { state: status, elapsedMs: elapsed(job), ...(job.timeoutMs !== undefined && { timeoutMs: job.timeoutMs }) };
     };
     return [
-      ...[...foreground.values()].map(job => ({ callId: job.callId, ...describe(job) })),
-      ...[...jobs.values()].map(job => ({ job_id: job.id, ...describe(job) })),
+      ...[...foreground.values()].filter(visibleToReader).map(job => ({ callId: job.callId, ...describe(job) })),
+      ...[...jobs.values()].filter(visibleToReader).map(job => ({ job_id: job.id, ...describe(job) })),
     ];
   }
 
@@ -142,8 +146,8 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
       callId: running.filter(job => job.callId).map(job => job.callId),
       job_id: running.filter(job => job.job_id).map(job => job.job_id),
     };
-    const readable = [...jobs.values()].filter(job => !job.waiting && !job.observed).map(job => job.id);
-    readable.push(...views.keys());
+    const readable = records.filter(job => job.job_id && !jobs.get(job.job_id).waiting).map(job => job.job_id);
+    for (const [id, view] of views) if (visibleToReader(view)) readable.push(id);
     const visible = [];
     for (const original of schemas) {
       const schema = jobNames.includes(original.name) ? structuredClone(original) : original;
@@ -189,7 +193,7 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
         if ((job_id === undefined) === (callId === undefined)) throw Error('请只填 callId 或 job_id');
         checkOwner();
         const job = callId === undefined ? jobs.get(job_id) : foreground.get(callId);
-        if (!job || job.result) throw Error('找不到自己的运行中进程');
+        if (!visibleToReader(job) || job.result) throw Error('找不到自己的运行中进程');
         terminate(job);
         return { text: '已请求停止 ' + (callId ?? job_id) };
       },
@@ -200,9 +204,9 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
       async execute({ job_id, wait, timeout_ms = 30000 }, exec) {
         checkOwner();
         const view = views.get(job_id);
-        if (view) {
+        if (visibleToReader(view)) {
           if (!exec.dotCurrent()) throw Error('判断已失效');
-          return { text: view.text, error: view.error };
+          return { text: view.result.text, error: view.result.error };
         }
         const job = get(job_id);
         if (wait && !job.result) {
@@ -210,6 +214,8 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
           job.waiting = true;
           try { await Promise.race([job.done, once(deadline, 'abort', { signal: exec.signal })]); }
           finally { job.waiting = false; }
+          // An interjection may revoke a proposal without changing the
+          // recipient of a read that already started. Recheck that recipient.
           if (get(job_id) !== job) throw Error('进程已移交');
         }
         const full = job.result?.text ?? job.output;
@@ -241,9 +247,10 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
       if (!runner) throw Error('虚拟机终端未连接，命令未发出');
       const origin = checkOwner();
       const source = visibleTo;
+      const recipient = audience();
       if (outputLimit !== undefined && (background || outputLimit < 2 || outputLimit > limit)) throw Error('前台输出长度无效');
       if (exec.arguments.outputFrom !== undefined && outputLimit === undefined) throw Error('指定显示位置时请同时指定长度');
-      if (background && !origin) throw Error('没有可核实的后台进程归属');
+      if (background && (!origin || !recipient)) throw Error('没有可核实的后台进程归属');
       if (background && running().length >= 4) throw Error('后台进程已满');
       if (!exec.callId || issued.has(exec.callId) || jobs.has(exec.callId)) throw Error('进程调用号不可复用');
       const cwd = exec.dotGuestCwd;
@@ -265,7 +272,8 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
         stdio: { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
       }, cwd, { stream: !background });
       issued.add(exec.callId);
-      const job = { child, owner: origin, output: '', offset: 0, callId: exec.callId, started, timeoutMs: timeout };
+      const job = { child, owner: origin, audience: recipient, output: '', offset: 0,
+        callId: exec.callId, started, timeoutMs: timeout };
       let truncated = false, stdout = '', ending = '', moreOutput;
       const preview = () => {
         const body = outputFrom === 'end' ? tail(ending || job.output, Math.min(previewLimit, outputLimit)) : stdout;
@@ -345,11 +353,11 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
             (truncated ? '；原输出中间已截断' : '；已捕获 ' + job.output.length);
           // The old authority to take action may be gone. The same private
           // conversation can still inspect the already executed operation.
-          if (origin !== checkOwner() || !source || visibleTo !== source || signal.aborted) {
+          if (origin !== checkOwner() || !visibleToReader(job) || !source || visibleTo !== source || signal.aborted) {
             return { ...result, text: text + '；原输出不可取用]' };
           }
           const id = randomUUID();
-          views.set(id, result);
+          views.set(id, { audience: recipient, result });
           if (views.size > 4) views.delete(views.keys().next().value);
           return { ...result, text: text + '；job_id=' + id + ']' };
         }).finally(() => foreground.delete(exec.callId));
@@ -361,7 +369,7 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
     },
   });
   return {
-    shell, controls, stopJobs, controlView,
+    shell, controls, stopJobs, controlView, issued: id => issued.has(id),
     passive() {
       checkOwner();
       const rows = [];
@@ -500,7 +508,7 @@ function workspaceView() {
 export function createDirectTools(ctx, {
   herDir, id = 'session-' + randomUUID(), tools = [], audit = () => {},
   memoryCheck = () => '', channel, valve = createValve({ audit }), logger,
-  provider = () => undefined, identity = () => id, observation = () => id, onJob, onForeground,
+  provider = () => undefined, identity = () => id, audience = identity, observation = () => id, onJob, onForeground,
 } = {}) {
   const request = () => ({ provider: provider() });
   let mounted = { id, header: { cwd: herDir }, requestContext: request, requestHeader: request };
@@ -543,7 +551,7 @@ export function createDirectTools(ctx, {
       catch (err) { logger?.warn?.('direct tools progress: ' + err.name); }
     };
   };
-  const computer = computerTools(ctx, { progress, identity, onJob, onForeground, logger, observation });
+  const computer = computerTools(ctx, { progress, identity, audience, onJob, onForeground, logger, observation });
   scope.ctx.effect(() => () => {
     lifetime.abort();
     return computer.stopJobs();
@@ -677,7 +685,8 @@ export function createDirectTools(ctx, {
       computer.announce(outcome.results);
       return outcome;
     },
-    jobs: computer.jobs, stopJobs: computer.stopJobs, controlView: computer.controlView, passive: computer.passive,
+    issued: computer.issued, jobs: computer.jobs, stopJobs: computer.stopJobs,
+    controlView: computer.controlView, passive: computer.passive,
     dispose: scope.dispose,
   };
 }

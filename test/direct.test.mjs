@@ -2897,3 +2897,327 @@ for (const change of ['withdrawal', 'group', 'other-owner']) {
     }
   });
 }
+
+const mixedShell = (command = 'cat mixed-413.txt') =>
+  call('mixed-process', 'bash', { command, timeoutMs: 27000 });
+
+function checkMixedRequest(request, shell) {
+  const native = request.messages.flatMap(m => m.content)
+    .filter(block => block.type === 'tool-call' && block.id === shell.id);
+  assert.deepEqual(native, [shell]);
+  const health = JSON.parse(text(receipt(request, 'health')));
+  assert.equal(health.state, 'returned');
+  assert.equal(JSON.parse(health.text).tabs.crashed, 1);
+  assert.deepEqual(JSON.parse(text(receipt(request, shell.id))), { state: 'pending' });
+  runningJob(request, shell.id, 27000);
+  const stop = request.tools.find(tool => tool.name === 'job_kill');
+  assert.deepEqual(stop.parameters.properties.callId.enum, [shell.id]);
+  assert(!stop.parameters.properties.job_id);
+  assert(!request.tools.some(tool => tool.name === 'bash'));
+}
+
+for (const choice of ['stop', 'wait', 'read independently']) {
+  test('mixed foreground: same owner can ' + choice + ' before the first output', async t => {
+    const shell = mixedShell();
+    const readWeb = call('independent', 'web_fetch', { url: 'https://example.invalid/status' });
+    const decision = choice === 'stop' ? kill('stop', shell.id) : choice === 'wait' ? quiet('wait') : readWeb;
+    const { h, calls, finish } = await healthBatch(t, shell, [
+      [decision], ...(choice === 'wait' ? [] : [[quiet('hold')]]), [quiet('end')],
+    ]);
+    const visits = [];
+    h.root.provide('web', {
+      fetchReady: () => true,
+      fetch: async ({ url }) => {
+        visits.push(url);
+        return { url, statusCode: 200, body: { kind: 'text', content: '窗口正常' } };
+      },
+    });
+    const count = choice === 'wait' ? 2 : 3;
+    await whileReading(h, count);
+    const [job] = h.device;
+    assert.equal(job.exited, false);
+    assert.equal(job.options.argv.at(-1), JSON.parse(shell.arguments).command);
+    checkMixedRequest(h.requests[1], shell);
+    assert.deepEqual(calls, ['health']);
+    assert.equal(h.device.length, 1);
+    assert.equal(job.stops, Number(choice === 'stop'));
+    assert.deepEqual(visits, choice === 'read independently' ? [JSON.parse(readWeb.arguments).url] : []);
+    if (choice === 'stop') {
+      assert.match(text(receipt(h.requests[2], 'stop')), /已请求停止 mixed-process/);
+      job.finish({ exitCode: null, signal: 'SIGTERM' });
+    } else {
+      if (choice === 'read independently') {
+        assert.match(text(receipt(h.requests[2], 'independent')), /窗口正常/);
+        checkMixedRequest(h.requests[2], shell);
+      }
+      finish();
+    }
+    await h.idle(count + 1);
+    const final = receipt(h.requests.at(-1), shell.id);
+    assert.match(text(final), choice === 'stop' ? /SIGTERM/ : /北门 817/);
+    assert.equal(saved(h, 'health').returns.filter(r => r.toolCallId === shell.id).length, 1);
+    assert.equal(h.device.length, 1);
+  });
+}
+
+for (const [label, command] of [
+  ['sensitive', 'printf password=mixed-secret-413'],
+  ['unsafe', 'printf "sudo mixed-risk-413"'],
+]) {
+  test('mixed foreground: no ' + label + ' script in a pending observation', async t => {
+    const shell = mixedShell(command);
+    const { h, finish } = await healthBatch(t, shell, [[quiet('hold')], [quiet('done')]]);
+    await whileReading(h, 2);
+    assert.equal(h.device[0].exited, false);
+    assert.doesNotMatch(JSON.stringify(h.requests[1].messages), /mixed-(?:secret|risk)-413/);
+    assert.equal(h.device[0].stops, 0);
+    finish();
+    await h.idle(3);
+  });
+}
+
+for (const change of ['group', 'withdrawal']) {
+  test('mixed foreground: the old script and stop choice expire on ' + change, async t => {
+    const shell = mixedShell();
+    const choice = Promise.withResolvers();
+    t.after(choice.resolve);
+    const { h, finish } = await healthBatch(t, shell, [
+      async function* () {
+        yield { type: 'block-end', index: 0, block: kill('stale-stop', shell.id) };
+        await choice.promise;
+        yield { type: 'finish', reason: { kind: 'tool-calls' } };
+      }, [quiet('hold')], [quiet('end')],
+    ]);
+    await until(() => h.requests.length === 2, 'no mixed observation');
+    checkMixedRequest(h.requests[1], shell);
+    if (change === 'group') {
+      await h.runtime.deliver({ kind: 'message', from: 'owner', place: 'group:7',
+        replyTo: 'group:7', text: '换个话题。' });
+    } else h.hear('别查了，先聊会儿。');
+    await until(() => h.requests.length === 3 && h.requests[1].signal.aborted, 'old decision survived');
+    choice.resolve();
+    await whileReading(h, 3);
+    const fresh = h.requests[2];
+    assert.doesNotMatch(JSON.stringify(fresh.messages), /mixed-413\.txt/);
+    if (change === 'group') {
+      assert.doesNotMatch(JSON.stringify(fresh.messages), /mixed-process/);
+      assert(!fresh.tools.some(tool => tool.name === 'job_kill'));
+    }
+    assert.equal(h.device[0].stops, 0);
+    finish();
+    await until(() => !h.runtime.busy, 'batch did not settle');
+    assert.equal(h.device[0].stops, 0);
+    assert(!saved(h, 'stale-stop'));
+  });
+}
+
+
+for (const place of ['group:7', 'user:4']) {
+  test('process controls stay with their reader across ' + place, async t => {
+    const h = await setup(t, [
+      [read('private-job')], [quiet('wait')], [quiet('public')],
+      [kill('stop', 'private-job')], [quiet('hold')], [quiet('done')],
+    ]);
+    h.hear('运行检查。');
+    await until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking, 'missing foreground');
+    const proc = h.device[0];
+    await h.runtime.deliver({ kind: 'message', place, from: '4', replyTo: place, text: '聊聊天。' });
+    await until(() => h.requests.length === 3 && !h.runtime.snapshot().thinking, 'missing shared view');
+    const shared = h.requests[2];
+    assert(!shared.tools.some(tool => tool.name.startsWith('job_')));
+    assert(!JSON.stringify(shared.messages).includes('private-job'));
+    assert.equal(proc.stops, 0);
+    h.hear('刚才那项停一下。');
+    await until(() => h.requests.length === 5 && !h.runtime.snapshot().thinking, 'missing owner stop');
+    const controls = h.requests[3].tools.find(tool => tool.name === 'job_kill');
+    assert.deepEqual(controls.parameters.properties.callId.enum, ['private-job']);
+    assert.equal(proc.stops, 1);
+    assert.equal(proc.exited, false);
+    proc.finish({ signal: 'SIGTERM', exitCode: null });
+    await h.idle(6);
+    assert.equal(h.device.length, 1);
+    assert.equal(proc.stops, 1);
+  });
+}
+
+test('process controls retain an independent background job across an unrelated chat', async t => {
+  const launch = call('launch', 'bash', { command: 'fixture', run_in_background: true });
+  let handle;
+  const h = await setup(t, [[launch], [quiet('wait')], [quiet('group')], async function* (request) {
+    const control = request.tools.find(tool => tool.name === 'job_output');
+    assert.deepEqual(control.parameters.properties.job_id.enum, [handle]);
+    yield { type: 'block-end', index: 0, block: call('read-back', 'job_output', { job_id: handle }) };
+    yield { type: 'finish', reason: { kind: 'tool-calls' } };
+  }, [quiet('hold')], [quiet('done')]]);
+  h.hear('后台做个检查。');
+  await until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking, 'missing background');
+  handle = h.requests[1].tools.find(tool => tool.name === 'job_output').parameters.properties.job_id.enum[0];
+  h.device[0].stdout.write('私聊回执');
+  await h.runtime.deliver({ kind: 'message', place: 'group:7', from: '4', replyTo: 'group:7', text: '换话题。' });
+  await until(() => h.requests.length === 3 && !h.runtime.snapshot().thinking, 'missing group');
+  const shared = h.requests[2];
+  assert(!shared.tools.some(tool => tool.name.startsWith('job_')));
+  assert(!JSON.stringify(shared.messages).includes(handle));
+  assert.equal(h.device[0].stops, 0);
+  h.hear('后台有新输出了吗？');
+  await until(() => h.requests.length === 5 && !h.runtime.snapshot().thinking, 'missing output');
+  assert.equal(text(receipt(h.requests[4], 'read-back')), '私聊回执');
+  assert.equal(h.device[0].exited, false);
+  h.device[0].finish();
+  await h.idle(6);
+  assert.equal(h.device.length, 1);
+  assert.equal(h.device[0].stops, 0);
+});
+
+test('process controls keep an autonomous background job available to the same owner', async t => {
+  const launch = call('launch', 'bash', { command: 'fixture', run_in_background: true });
+  const h = await setup(t, [[launch], [quiet('hold')], [quiet('owner')], [quiet('done')]]);
+  await h.runtime.deliver({ kind: 'notice', label: '手机通知', text: '本地活动更新。' });
+  await until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking, 'missing autonomous job');
+  const handle = h.requests[1].tools.find(tool => tool.name === 'job_output').parameters.properties.job_id.enum[0];
+  h.hear('刚才后台在做什么？');
+  await until(() => h.requests.length === 3 && !h.runtime.snapshot().thinking, 'missing owner view');
+  const controls = h.requests[2].tools.find(tool => tool.name === 'job_kill');
+  assert.deepEqual(controls.parameters.properties.job_id.enum, [handle]);
+  assert.equal(h.device[0].stops, 0);
+  h.device[0].finish();
+  await h.idle(4);
+  assert.equal(h.device.length, 1);
+});
+
+test('process controls check the current audience before releasing a pending background read', async t => {
+  const launch = call('launch', 'bash', { command: 'fixture', run_in_background: true });
+  const output = async function* (request) {
+    const [job_id] = request.tools.find(t => t.name === 'job_output').parameters.properties.job_id.enum;
+    yield { type: 'block-end', index: 0, block: call('waiting', 'job_output', { job_id, wait: true }) };
+    yield { type: 'finish', reason: { kind: 'tool-calls' } };
+  };
+  const h = await setup(t, [[launch], output, [quiet('group')], [quiet('done')]]);
+  h.hear('后台运行，等输出。');
+  await until(() => h.events.some(e => e.type === 'direct-tool-start' && e.data.callId === 'waiting'),
+    'missing waiting reader');
+  await h.runtime.deliver({ kind: 'message', place: 'group:7', from: '4', replyTo: 'group:7', text: '你好。' });
+  await until(() => h.requests.length === 3 && !h.runtime.snapshot().thinking, 'missing group view');
+  h.device[0].stdout.write('原始输出');
+  h.device[0].finish();
+  await until(() => !h.runtime.busy, 'process did not settle');
+  assert(!h.requests[2].tools.some(tool => tool.name.startsWith('job_')));
+  assert.doesNotMatch(visible(h.requests[2]), /原始输出/);
+  assert.equal(saved(h, 'waiting').returns[0].isError, true);
+  assert.doesNotMatch(text(saved(h, 'waiting').returns[0]), /原始输出/);
+  assert.equal(h.device[0].stops, 0);
+});
+
+test('process controls reject stale choices from another audience without consuming output', async t => {
+  let handle;
+  const launch = call('launch', 'bash', { command: 'fixture', run_in_background: true });
+  const controls = async function* () {
+    for (const [index, action] of [
+      call('wrong-read', 'job_output', { job_id: handle }),
+      call('wrong-stop', 'job_kill', { job_id: handle }),
+    ].entries()) yield { type: 'block-end', index, block: action };
+    yield { type: 'finish', reason: { kind: 'tool-calls' } };
+  };
+  const owner = async function* () {
+    yield { type: 'block-end', index: 0, block: call('owner-read', 'job_output', { job_id: handle }) };
+    yield { type: 'finish', reason: { kind: 'tool-calls' } };
+  };
+  const h = await setup(t, [[launch], [quiet('hold')], controls, [quiet('group')], owner, [quiet('wait')], [quiet('end')]]);
+  h.hear('后台运行。');
+  await until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking, 'missing job');
+  handle = h.requests[1].tools.find(tool => tool.name === 'job_output').parameters.properties.job_id.enum[0];
+  h.device[0].stdout.write('独立回执');
+  await h.runtime.deliver({ kind: 'message', place: 'group:7', from: '4', replyTo: 'group:7', text: '新话题。' });
+  await until(() => h.requests.length === 4 && !h.runtime.snapshot().thinking, 'missing refusal');
+  assert(!h.requests[2].tools.some(tool => tool.name.startsWith('job_')));
+  assert.equal(receipt(h.requests[3], 'wrong-read').isError, true);
+  assert.equal(receipt(h.requests[3], 'wrong-stop').isError, true);
+  assert.doesNotMatch(visible(h.requests[3]), /独立回执/);
+  assert.equal(h.device[0].stops, 0);
+  h.hear('后台结果给我。');
+  await until(() => h.requests.length === 6 && !h.runtime.snapshot().thinking, 'missing original output');
+  assert.equal(text(receipt(h.requests[5], 'owner-read')), '独立回执');
+  h.device[0].finish();
+  await h.idle(7);
+  assert.equal(h.device[0].stops, 0);
+});
+
+test('mixed foreground: an approval pending across a correction cannot expose or launch the script', async t => {
+  const shell = mixedShell();
+  const h = await setup(t, [[shell], [quiet('hold')], [quiet('done')]]);
+  let entered = false;
+  const approval = h.hold();
+  h.root.provide('approval', { request: async () => {
+    entered = true;
+    return approval.promise;
+  } });
+  t.after(h.root.on('tools/pre-execute', (exec, next) =>
+    exec.name === 'bash' ? { kind: 'ask', reason: 'fixture' } : next()));
+  h.hear('查一下通知。');
+  await until(() => entered, 'approval not reached');
+  h.hear('改口，先别查。');
+  await until(() => h.requests.length === 2, 'no correction while awaiting approval');
+  const before = JSON.stringify(h.requests[1].messages);
+  assert(!h.requests[1].tools.some(tool => tool.name === 'job_kill'));
+  assert.equal(h.device.length, 0);
+  approval.resolve('allowed-once');
+  await until(() => !h.runtime.busy, 'approval did not settle');
+  assert.equal(h.device.length, 0);
+  assert(!before.includes('mixed-413.txt'), 'the pending approval exposed the command');
+  assert(h.requests.slice(2).every(request => !JSON.stringify(request.messages).includes('mixed-413.txt')),
+    'the rejected invocation exposed the command');
+});
+
+
+test('a correction waiting for QQ admission already revokes an unstarted shell', async t => {
+  const shell = call('unread-shell', 'bash', { command: 'cat unread-413.txt' });
+  const h = await setup(t, [[shell], [quiet('hold')]], { quietMs: 300 });
+  const approval = h.hold();
+  let entered = false;
+  h.root.provide('approval', { request: async () => {
+    entered = true;
+    return approval.promise;
+  } });
+  t.after(h.root.on('tools/pre-execute', (exec, next) =>
+    exec.name === 'bash' ? { kind: 'ask', reason: 'fixture' } : next()));
+  h.hear('帮我查通知。');
+  await until(() => entered, 'approval not reached');
+  h.hear('先不要查。');
+  approval.resolve('allowed-once');
+  await until(() => saved(h, shell.id), 'missing denied result');
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.device.length, 0);
+  const row = saved(h, shell.id);
+  assert.equal(row.returns[0].isError, true);
+  assert.deepEqual(row.unissued, [shell.id]);
+  await h.idle(2);
+  assert.match(visible(h.requests[1]), /先不要查/);
+  assert.doesNotMatch(JSON.stringify(h.requests[1].messages), /unread-413/);
+  assert.equal(h.device.length, 0);
+});
+
+test('an unrelated private question keeps the background reader of the same owner', async t => {
+  const launch = call('launch', 'bash', { command: 'fixture', run_in_background: true });
+  const waitForOutput = async function* (request) {
+    const [job_id] = request.tools.find(tool => tool.name === 'job_output').parameters.properties.job_id.enum;
+    yield { type: 'block-end', index: 0, block: call('waiter', 'job_output', { job_id, wait: true }) };
+    yield { type: 'finish', reason: { kind: 'tool-calls' } };
+  };
+  const h = await setup(t, [[launch], waitForOutput, [quiet('chat')], [quiet('done')]]);
+  h.hear('等后台检查结束。');
+  await until(() => h.events.some(e => e.type === 'direct-tool-start' && e.data.callId === 'waiter'),
+    'background output not requested');
+  h.hear('顺便问你今天开心吗？');
+  await until(() => h.requests.length === 3 && !h.runtime.snapshot().thinking, 'missing private question');
+  h.device[0].stdout.write('完成结果 864');
+  h.device[0].finish();
+  await h.idle(4);
+  const result = receipt(h.requests[3], 'waiter');
+  assert.equal(result.isError, false);
+  assert.match(text(result), /完成结果 864/);
+  assert.equal(h.observed.filter(e => e.kind === 'result').length, 0);
+  assert.equal(h.device[0].stops, 0);
+  assert.equal(h.device.length, 1);
+  assert.equal(Object.values(h.history().accounts).flat().flatMap(r => r.returns ?? [])
+    .filter(r => r.toolCallId === 'waiter').length, 1);
+});

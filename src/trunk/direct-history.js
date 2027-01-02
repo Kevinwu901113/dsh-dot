@@ -830,14 +830,15 @@ function privateInterval(records, groups, peer) {
   return { from, until, terminal: interrupted };
 }
 
-// Only the operation that opened this private expression window may expose its
-// arguments. A persisted open row or a mere permission request is insufficient.
+// A live handle and its exact call must agree. An open history row or
+// a pending permission request is not evidence that the command started.
 function foregroundCall(records, peer, stages, foreground) {
   if (!foreground || !peer?.privateAccess || peer.shared || peer.opened?.size || peer.interrupted) return;
-  const row = records.at(-1), input = records.findLast(isUser)?.arrival;
-  const call = row?.actions?.[0];
+  const row = records.findLast(r => r.actions?.some(c => c.id === foreground.id));
+  const input = records.findLast(isUser)?.arrival;
+  const call = row?.actions?.find(c => c.id === foreground.id);
   if (!input || input.id !== peer.material?.id || !sameOwner(input.source, peer.self, peer.owner) ||
-      row?.actions?.length !== 1 || call.name !== 'bash' || row.sensitive?.includes(call.id) ||
+      call?.name !== 'bash' || row.sensitive?.includes(call.id) ||
       stages.get(call.id)?.phase !== 'executing' || !isDeepStrictEqual(call, foreground)) return;
   let args;
   try { args = JSON.parse(call.arguments); } catch { return; }
@@ -851,6 +852,13 @@ function foregroundCall(records, peer, stages, foreground) {
  * spoke while a call was running. A pending call is an observation, never a replayable proposal. */
 export function projectHistory(records, selection, partial = new Map(), stages = new Map(), peer, foreground, operations) {
   records = openedHistory(records, peer);
+  // A host can await approval while the model's proposal is already in history.
+  // Only a real process may carry a revoked command into the next decision.
+  const unissued = new Set(records.flatMap(row => row.unissued ?? []));
+  for (const [id, stage] of stages) if (stage.unissued) unissued.add(id);
+  if (unissued.size) records = records.map(row => row.actions?.some(c => unissued.has(c.id))
+    ? { ...row, actions: row.actions.map(c => unissued.has(c.id) ? { ...c, arguments: '{}' } : c) }
+    : row);
   const { groups, bubbles } = index(records);
   const source = { provider: selection?.provider || historySource.provider, model: selection?.model || historySource.model };
   const assistant = content => createAssistantMessage({ source, content });
@@ -889,7 +897,7 @@ export function projectHistory(records, selection, partial = new Map(), stages =
         if (end !== undefined) readingUntil = Math.max(readingUntil, end);
         else if (row.actions.some(c => stages.get(c.id)?.phase === 'executing')) readingUntil = Infinity;
       }
-      if (end === undefined && row.actions[0] === running && !partial.has(running.id)) {
+      if (end === undefined && row.actions.length === 1 && row.actions[0] === running && !partial.has(running.id)) {
         out.push(assistant([running]), createToolResultMessage({ callId: running.id, content: [text({ state: 'pending' })] }));
       } else if (end === undefined && row.actions.some(a => partial.has(a.id) || stages.get(a.id)?.result)) {
         // A completed read can be shown without inventing a tool result
@@ -898,6 +906,10 @@ export function projectHistory(records, selection, partial = new Map(), stages =
         const ready = reads ? row.actions.filter(a => stages.get(a.id)?.result) : row.actions;
         const calls = ready.map(call => {
           const stage = stages.get(call.id);
+          if (call === running) return call;
+          if (call.name === 'bash' && !stage?.result && row.actions.length > 1) {
+            return { ...call, arguments: '{}' };
+          }
           // Pending evidence may include a status or screen. Even with that
           // evidence, never expose the original URL, payload or typed text.
           if (partial.has(call.id) && (isPhoneTool(call.name) || isComputerTool(call.name))) {
