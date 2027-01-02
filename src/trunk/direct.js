@@ -208,7 +208,11 @@ export function createDirect(ctx, {
       turn.acknowledged = undefined;
       turn.opened.clear();
       turn.vault.clear();
-      turn.observations = new Map();
+      // A private interjection revokes old proposals, not the possibility
+      // that an issued command took effect. Never carry it to another audience.
+      const shell = privateAccess && turn.privateAccess && turn.observations?.get('bash') || new Map();
+      if (ticket?.unconfirmed) shell.set(ticket.unconfirmed, true);
+      turn.observations = new Map([['bash', shell]]);
       turn.timings = undefined;
       turn.privateAccess = privateAccess;
       // Same recipient, not the same instruction. A stable result of a read
@@ -389,9 +393,9 @@ export function createDirect(ctx, {
       if (batch.input?.timer && live()) inputChanged(batch, batch.foregroundId, FOREGROUND_SETTLE_MS);
     };
   }
-  function onJob({ id, name, text, isError }) {
+  function onJob({ id, name, text, isError, unconfirmed }) {
     if (closed) return;
-    deliver({ kind: 'result', label: name, text: JSON.stringify({ id, isError, text }), replyTo: '' })
+    deliver({ kind: 'result', label: name, text: JSON.stringify({ id, isError, text }), replyTo: '' }, { unconfirmed })
       .catch(err => fault('background', err));
   }
   function recordReminder(tool, result, bound) {
@@ -409,7 +413,7 @@ export function createDirect(ctx, {
 
   // Once accepted, every possible side effect has a durable call ID. The host
   // checks the same binding again inside tools/execute, after permission waits.
-  async function act(calls, base, exchanges, openDelay, observedInput, recovery, expressing, during, { visible: validPreview, verify, waitingOn }) {
+  async function act(calls, base, exchanges, openDelay, observedInput, recovery, expressing, during, { visible: validPreview, verify, waitingOn, computer }) {
     const admitted = epoch;
     const invalid = () => closed || admitted !== epoch || base.identity !== identity();
     if (expressing && expressing.parts.size) {
@@ -432,6 +436,11 @@ export function createDirect(ctx, {
       if (!currentHost()) return inactive;
       const at = positions.get(callId);
       if (at === undefined) return inactive;
+      const tool = calls[at];
+      if (tool.name === 'bash' || isComputerTool(tool.name)) {
+        const refusal = unavailable(tool, computer) || unavailable(tool, kit.computerState());
+        if (refusal) return refusal;
+      }
       if (sends.some(c => positions.get(c.id) < at && !batch.confirmed.has(c.id))) {
         // Keep the first blocked choice, never a queue of executable calls.
         withheld ??= calls[at];
@@ -529,7 +538,7 @@ export function createDirect(ctx, {
         // No command, path, credentials, target, approval or model draft.
         const devices = batch.scope.experience?.devices;
         if (devices && !invalid()) for (const [i, call] of calls.entries()) {
-          if (!['phone', 'computer'].includes(resource(call))) continue;
+          if (!['phone', 'computer', 'terminal'].includes(resource(call))) continue;
           const observation = devices.get(call.name) ?? { tool: call.name, returned: 0, errors: 0 };
           observation.returned++;
           if (returns[i].isError) observation.errors++;
@@ -619,8 +628,15 @@ export function createDirect(ctx, {
     if (name === 'quiet' || name === 'job_list' || name === 'job_kill') return;
     if (name === 'send') return 'channel';
     if (isPhoneTool(name)) return 'phone';
-    if (isComputerTool(name) || name === 'bash') return 'computer';
+    // A guest process owns its pipe, not the foreground tab. The VM and
+    // command permission checks still apply at the actual tool boundary.
+    if (name === 'bash') return 'terminal';
+    if (isComputerTool(name)) return 'computer';
     return 'other';
+  }
+  function unavailable(tool, computer) {
+    if (computer?.terminal === false && tool.name === 'bash') return '虚拟机终端未就绪，命令未发出';
+    if (computer?.browser === false && isComputerTool(tool.name)) return '浏览器服务未就绪，操作未发出';
   }
   function occupied() {
     const resources = new Set();
@@ -662,6 +678,7 @@ export function createDirect(ctx, {
       // The model gets the same live availability as the admission gate.
       // This is a request projection, not a change to the tool registry.
       const held = occupied();
+      const computer = kit.computerState();
       const records = history.read(undefined, base.interrupted, base.shared, base.inputs, base.reader);
       if (base.vault.size) for (const row of records) {
         if (row.actions) for (const call of row.actions) {
@@ -673,7 +690,7 @@ export function createDirect(ctx, {
       const exchanges = !base.shared && !base.opened.size && !flight.size && records.at(-1)?.arrival?.role === 'user'
         ? history.exchanges(records, beforeAction) : undefined;
       const { schemas: ordinary, jobs } = kit.controlView(registered.filter(tool =>
-        !privateMemory(base, tool.name) && !held.has(resource(tool)) && (tool.name !== 'history' || exchanges)));
+        !privateMemory(base, tool.name) && !unavailable(tool, computer) && !held.has(resource(tool)) && (tool.name !== 'history' || exchanges)));
       const recovery = base.delivery?.revision === history.version ? base.delivery : undefined;
       base.delivery = undefined;
       let schemas = recoveryTools(ordinary, recovery);
@@ -728,6 +745,7 @@ export function createDirect(ctx, {
           b.calls.some(c => stages.get(c.id)?.phase === 'executing' &&
             (isComputerTool(c.name) || isPhoneTool(c.name))));
       const messages = [createSystemMessage(systemNow(!!base.shared))];
+      if (computer && !base.shared) messages.push(observation('computer', { computer }));
       if (jobs.length && !base.shared) messages.push(observation('jobs', { jobs }));
       const canReply = base.material && ownChat(base) && placeKey(base.to, qq()?.owner) === base.owner &&
         qq()?.connected && schemas.some(s => s.name === 'send');
@@ -979,7 +997,7 @@ export function createDirect(ctx, {
           }
           const run = track(act(calls, base, lookup === 0 ? exchanges : undefined, openDelay,
             observedInput || interruptedDevice || during?.batch, recovery, expressing, during,
-            { visible, verify, waitingOn: wait > 0 ? partial.get(observing) : undefined }));
+            { visible, verify, computer, waitingOn: wait > 0 ? partial.get(observing) : undefined }));
           run.catch(err => fault('admission', err));
         } else audit('direct-busy', { count: calls.length });
         return;

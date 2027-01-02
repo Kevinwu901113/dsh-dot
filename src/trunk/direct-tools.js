@@ -2,7 +2,7 @@
 // registrations, never a DSH Agent or generation loop. The storage object
 // for native checkpoints and approvals is borrowed only during execution.
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { posix } from 'node:path';
 import { createScope } from '@deepseek-ai/dsh-scope';
@@ -103,7 +103,8 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
     const { text, error } = job.result;
     Promise.resolve().then(() => {
       if (job.owner === checkOwner() && jobs.get(job.id) === job) {
-        return onJob?.({ id: job.id, name: 'bash', text, isError: error });
+        return onJob?.({ id: job.id, name: 'bash', text, isError: error,
+          ...(job.unconfirmed && { unconfirmed: job.unconfirmed }) });
       }
     }).catch(err => logger?.warn?.('direct job: ' + err.name));
   }
@@ -169,7 +170,7 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
     fixedTool({
       name: 'job_list', host: 'independent', description: '列出自己的前台 bash 调用号 callId 和后台进程号 job_id。', parameters: {}, output: shellOutput,
       async execute() {
-        const labels = { uncertain: '停止未核实', finished: '已结束', stopping: '已请求停止', running: '运行中' };
+        const labels = { uncertain: '执行结果未核实', finished: '已结束', stopping: '已请求停止', running: '运行中' };
         const lines = processes().map(job =>
           (job.callId ? '前台 callId=' + job.callId : '后台 job_id=' + job.job_id) + ' ' + labels[job.state]);
         return { text: lines.join('\n') || '没有进程' };
@@ -237,7 +238,7 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
     output: shellOutput,
     async execute({ command, timeoutMs = 30000, run_in_background: background, outputLimit, outputFrom = 'start' }, exec) {
       const runner = vmRunner(ctx);
-      if (!runner) throw Error('电脑不可用');
+      if (!runner) throw Error('虚拟机终端未连接，命令未发出');
       const origin = checkOwner();
       const source = visibleTo;
       if (outputLimit !== undefined && (background || outputLimit < 2 || outputLimit > limit)) throw Error('前台输出长度无效');
@@ -247,6 +248,13 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
       if (!exec.callId || issued.has(exec.callId) || jobs.has(exec.callId)) throw Error('进程调用号不可复用');
       const cwd = exec.dotGuestCwd;
       if (!cwd) throw Error('电脑工作目录未核验');
+      // A process can outlive its acknowledgement. Retain only an equality
+      // key during the exchange, never its command or a cached success.
+      const uncertain = exec.dotObservations;
+      const invocation = uncertain && createHash('sha256').update(JSON.stringify([cwd, command])).digest('hex');
+      if (uncertain?.has(invocation)) {
+        return { error: true, text: '同一命令的执行结果仍未核实，本次未重复启动', uncertain: true };
+      }
       const started = performance.now();
       const timeout = background ? undefined : Math.max(1, Math.min(120000, timeoutMs));
       const deadline = timeout === undefined ? undefined : AbortSignal.timeout(timeout);
@@ -298,9 +306,12 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
       }
       // A local exec client's exit after cancellation says nothing conclusive
       // about children that may still be running inside the guest.
-      function outcome(status) {
-        job.uncertain = !!(job.stopping || signal.aborted);
-        return job.uncertain ? status + '\n虚拟机内的停止结果未核实' : status;
+      function outcome(status, lost = false) {
+        job.uncertain = !!(lost || job.stopping || signal.aborted);
+        if (!job.uncertain) return status;
+        job.unconfirmed = invocation;
+        uncertain?.set(invocation, true);
+        return status + (lost ? '\n虚拟机内的执行结果未核实' : '\n虚拟机内的停止结果未核实');
       }
       const timing = () => {
         if (!deadline || (!deadline.aborted && !job.stopping)) return {};
@@ -308,17 +319,18 @@ function computerTools(ctx, { progress, identity, onJob, onForeground, logger, o
           timedOut: deadline.aborted, stopRequested: !!job.stopping } };
       };
       job.done = child.done.then(({ exitCode, signal: stopped }) => {
-        const error = !!deadline?.aborted || exitCode !== 0;
+        const error = signal.aborted || !!job.stopping || !!stopped || exitCode !== 0;
         const status = deadline?.aborted ? '执行超时' : stopped ?? 'exit code: ' + exitCode;
         if (ending) job.output += '\n[中间输出已截断]\n' + ending;
         job.result = {
-          text: [job.output, truncated && !ending ? '输出已截断' : '', outcome('[' + status + ']')].filter(Boolean).join('\n'),
+          text: [job.output, truncated && !ending ? '输出已截断' : '',
+            outcome('[' + status + ']', !job.stopping && !signal.aborted && (exitCode == null || !!stopped))].filter(Boolean).join('\n'),
           exitCode, error, truncated, ...timing(),
         };
         observe(job);
         return job.result;
-      }, err => {
-        job.result = { text: outcome('电脑执行失败：' + err.message), error: true, ...timing() };
+      }, () => {
+        job.result = { text: outcome('终端调用已发出，未收到退出回执', true), error: true, ...timing() };
         observe(job);
         return job.result;
       });
@@ -594,12 +606,12 @@ export function createDirectTools(ctx, {
     const { current } = call;
     exec.dotPrivate = call.privateAccess;
     exec.dotApprovalSignal = call.approvalSignal;
+    if (call.observations && (exec.definition === shell || exec.definition.dotAccess)) {
+      if (!call.observations.has(exec.name)) call.observations.set(exec.name, new Map());
+      exec.dotObservations = call.observations.get(exec.name);
+    }
     if (exec.definition.dotAccess) {
       const target = exec.definition.dotAccess.target(exec.arguments);
-      if (call.observations) {
-        if (!call.observations.has(exec.name)) call.observations.set(exec.name, new Map());
-        exec.dotObservations = call.observations.get(exec.name);
-      }
       exec.dotAvailable = operation => call.available?.(exec.name, operation, target) !== false;
       exec.dotAuthorization = (operation, approval) => call.authorization?.(exec, operation, approval, target);
     }
@@ -626,6 +638,16 @@ export function createDirectTools(ctx, {
   return {
     scope: { ctx: key.ctx, key }, register,
     sensitive: name => local.get(name, key)?.dotSensitive === true,
+    computerState() {
+      const { state, browserReady } = ctx.get('dshComputer')?.status?.() ?? {};
+      if (!state) return;
+      if (state === 'ready') {
+        // A failed last probe does not revoke the ability to reconnect.
+        if (browserReady === false) return { state, terminal: !!vmRunner(ctx), browser: 'disconnected' };
+        return;
+      }
+      return { state, terminal: !!vmRunner(ctx) && (state === 'shell-only' || state === 'unsafe'), browser: false };
+    },
     startupNames() {
       refreshComputer();
       return local.getAll(key).map(tool => tool.name);

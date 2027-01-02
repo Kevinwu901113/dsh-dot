@@ -43,53 +43,90 @@ export async function cdpEndpoint({ base, headers, fetch: get = fetch }) {
   throw connectionError('endpoint');
 }
 
-// Playwright waits for *all* old tabs before exposing the browser. For a new
-// URL we can let go of our own attachment to a stalled old renderer. This
+// Playwright waits for *all* old tabs before exposing the browser. We can let
+// go of our own attachment to a stalled old renderer. This
 // never closes a tab or supplies a synthetic reply to a protocol command.
 export async function connectPages(socket, chromium, { timeout = 15_000, settle = SETTLE_MS } = {}) {
-  const initial = new Map(), probes = new Map(), releasing = new Set();
-  let batch, timer, sending = 0, unavailableTabs = 0, starting = true;
+  const initial = new Map(), pending = new Map(), releasing = new Map();
+  let batch, timer, sending = 0, unavailableTabs = 0, crashedTabs = 0, starting = true;
+  function detach(sessionId, crashed) {
+    if (!starting || socket.readyState !== 1 || releasing.has(sessionId)) return;
+    releasing.set(sessionId, crashed);
+    socket.send(JSON.stringify({ id: --sending, method: 'Target.detachFromTarget', params: { sessionId } }));
+  }
   function release() {
-    if (!starting || socket.readyState !== 1) return;
-    for (const [sessionId, checks] of initial) {
-      if (checks.size !== 2) continue;
-      releasing.add(sessionId);
-      socket.send(JSON.stringify({ id: --sending, method: 'Target.detachFromTarget', params: { sessionId } }));
-    }
+    for (const [sessionId, page] of initial)
+      if (!page.answered && page.checks.size === 2) detach(sessionId, page.crashed);
   }
   const transport = {
     send(m) {
       if (socket.readyState !== 1) return;
+      const call = { sessionId: m.sessionId };
+      if (m.sessionId) pending.set(m.id, call);
       if (starting) {
         if (!m.sessionId && m.method === 'Target.setAutoAttach') batch ??= m.id;
-        const checks = initial.get(m.sessionId);
-        if (checks && (m.method === 'Page.enable' || m.method === 'Page.getFrameTree')) {
-          checks.add(m.method);
-          probes.set(m.id, m.sessionId);
+        const page = initial.get(m.sessionId);
+        if (page && (m.method === 'Page.enable' || m.method === 'Page.getFrameTree')) {
+          page.checks.add(m.method);
+          call.probe = page;
         }
       }
       socket.send(JSON.stringify(m));
     },
     close() { socket.terminate(); },
   };
-  socket.on('close', () => transport.onclose?.());
+  socket.on('close', () => { pending.clear(); transport.onclose?.(); });
   socket.on('error', () => socket.terminate());
   socket.on('message', data => {
     let m;
     try { m = JSON.parse(data); } catch { socket.terminate(); return; }
-    if (m.id < 0 && m.id >= sending) return; // only our own detach acknowledgements
+    if (m.id < 0 && m.id >= sending) return; // our Inspector and detach acknowledgements
     if (starting) {
       const p = m.params;
       if (!m.sessionId && m.method === 'Target.attachedToTarget' && batch !== undefined && !timer &&
           p?.targetInfo?.type === 'page' && p.waitingForDebugger === false && p.sessionId) {
-        initial.set(p.sessionId, new Set());
+        initial.set(p.sessionId, { checks: new Set() });
+        socket.send(JSON.stringify({ id: --sending, sessionId: p.sessionId, method: 'Inspector.enable' }));
       }
-      if (m.id !== undefined && m.id === batch && !m.error && !timer) timer = setTimeout(release, settle);
-      // A reply (even an error) to either probe proves this renderer answered.
-      if (probes.has(m.id)) initial.delete(probes.get(m.id));
+      const page = initial.get(m.sessionId);
+      if (page && m.method === 'Inspector.targetCrashed') {
+        page.crashed = true;
+        if (timer) detach(m.sessionId, true);
+        // This is our own startup probe. Playwright clears the session's
+        // pending command IDs on a crash, before their late replies arrive.
+        // Let the native detached event dispose of this session instead.
+        return;
+      }
+      if (page && m.method === 'Inspector.targetReloadedAfterCrash' && page.crashed) {
+        page.crashed = false;
+        return;
+      }
+      if (m.id !== undefined && m.id === batch && !m.error && !timer) {
+        timer = setTimeout(release, settle);
+        for (const [sessionId, page] of initial) if (page.crashed) detach(sessionId, true);
+      }
       if (!m.sessionId && m.method === 'Target.detachedFromTarget') {
         initial.delete(p.sessionId);
-        if (releasing.delete(p.sessionId)) unavailableTabs++;
+        if (releasing.get(p.sessionId)) crashedTabs++;
+        else if (releasing.has(p.sessionId)) unavailableTabs++;
+        releasing.delete(p.sessionId);
+      }
+    }
+    const call = pending.get(m.id);
+    if (call && call.sessionId === m.sessionId) {
+      pending.delete(m.id);
+      if (call.crashed) return;
+      // Even an error response proves a renderer answered.
+      if (call.probe) call.probe.answered = true;
+    }
+    // Forward live crashes normally. Playwright rejects the pending calls in
+    // that session, so only their late replies must stay on this side.
+    if (m.method === 'Inspector.targetCrashed' || m.method === 'Target.detachedFromTarget') {
+      const crashed = m.method === 'Inspector.targetCrashed';
+      const sessionId = crashed ? m.sessionId : m.params?.sessionId;
+      for (const [id, item] of pending) if (item.sessionId === sessionId) {
+        if (crashed) item.crashed = true;
+        else pending.delete(id);
       }
     }
     transport.onmessage?.(m);
@@ -97,7 +134,7 @@ export async function connectPages(socket, chromium, { timeout = 15_000, settle 
   try {
     const browser = await chromium.connectOverCDP(transport, { noDefaults: true, timeout });
     if (releasing.size) throw connectionError('initialize');
-    return { browser, unavailableTabs };
+    return { browser, unavailableTabs, ...(crashedTabs && { crashedTabs }) };
   } catch (err) {
     socket.terminate();
     throw err;
@@ -105,7 +142,6 @@ export async function connectPages(socket, chromium, { timeout = 15_000, settle 
     starting = false;
     clearTimeout(timer);
     initial.clear();
-    probes.clear();
   }
 }
 
@@ -123,9 +159,10 @@ async function attach({ url, headers }, chromium) {
  * The backend browser.js drives. `endpoint()` → { url, headers }; `ready()` → '' | why the browser cannot be used now;
  * `downloads`: where the browser saves. `load`: how playwright-core is imported (tests).
  */
-export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/home/gem/Downloads', logger = console, load = async () => ({ chromium: (await import('playwright-core')).chromium, attach }) }) {
-  let browser = null, context = null, connecting = null, active = null, unavailableTabs = 0;
-  let navigation;
+export function createCdpBrowser({ endpoint, ready = () => '', onConnection, downloads = '/home/gem/Downloads', logger = console, load = async () => ({ chromium: (await import('playwright-core')).chromium, attach }) }) {
+  let browser = null, context = null, connecting = null, active = null, unavailableTabs = 0, crashedTabs = 0;
+  let navigation, watchingDownloads, generation = 0;
+  const unreadable = new WeakSet();
   function select(p) {
     if (active !== p) navigation?.invalidate();
     active = p;
@@ -142,6 +179,11 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
       if (active === p) navigation?.retire();
     });
     p.on('filechooser', (fc) => { choosers.set(p, fc); });
+    p.on('crash', () => {
+      unreadable.add(p);
+      documents.set(p, Symbol());
+      if (active === p) navigation?.invalidate();
+    });
     p.on('framenavigated', (f) => {
       if (f !== p.mainFrame()) return;
       documents.set(p, Symbol());
@@ -151,30 +193,67 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
     p.on('close', () => { dialogs.delete(p); choosers.delete(p); if (active === p) select(null); });
   }
 
-  async function connect(opening = false) {
+  async function connect() {
+    if (connecting) return connecting;
     if (browser?.isConnected()) return;
+    const ticket = ++generation;
+    const report = onConnection?.();
     let stage = 'endpoint';
-    connecting ??= (async () => {
+    connecting = (async () => {
       const address = await endpoint();
       stage = 'initialize';
       const { chromium, attach: openConnection } = await load();
-      const { browser: b, unavailableTabs: missing = 0 } = opening && openConnection
+      const { browser: b, unavailableTabs: missing = 0, crashedTabs: crashed = 0 } = openConnection
         ? await openConnection(address, chromium)
-        : { browser: await chromium.connectOverCDP(address.url, { headers: address.headers, timeout: 15_000 }) };
-      b.on('disconnected', () => { if (browser === b) { select(null); browser = null; context = null; } });
-      const ctx = b.contexts()[0] ?? await b.newContext();
-      for (const p of ctx.pages()) watch(p);
+        : { browser: await chromium.connectOverCDP(address.url, { headers: address.headers, noDefaults: true, timeout: 15_000 }) };
+      if (ticket !== generation || !b.isConnected()) {
+        await b.close?.();
+        throw connectionError(stage);
+      }
+      b.on('disconnected', () => {
+        if (browser !== b) return;
+        select(null);
+        browser = context = watchingDownloads = null;
+        report?.(false);
+      });
+      const ctx = b.contexts()[0];
+      if (!ctx) throw connectionError('initialize');
+      const initial = ctx.pages().filter(p => !p.isClosed());
+      for (const p of initial) watch(p);
       // A page an action opens (a link to a new tab, a popup) is where she is now.
-      ctx.on('page', (p) => { watch(p); select(p); });
+      ctx.on('page', (p) => { if (context === ctx) { watch(p); select(p); } });
+      browser = b; context = ctx; unavailableTabs = missing; crashedTabs = crashed;
+      // No tab order encodes focus. Even a lone survivor may be the wrong
+      // page when a renderer could not join this connection.
+      if (!missing && !crashed && initial.length === 1) select(initial[0]);
+      else if (!missing && !crashed && initial.length > 1) {
+        const foreground = await Promise.all(initial.map(p =>
+          bounded(() => p.evaluate(() => document.visibilityState === 'visible' && document.hasFocus()), 1000)));
+        const i = foreground.indexOf(true);
+        if (context === ctx && !active && i >= 0 && foreground.lastIndexOf(true) === i && !initial[i].isClosed()) select(initial[i]);
+      }
+      if (context !== ctx || !b.isConnected()) throw connectionError(stage);
+      report?.(true);
+    })().catch(() => {
+      if (ticket === generation) report?.(false);
+      throw connectionError(stage);
+    }).finally(() => { if (ticket === generation) connecting = null; });
+    await connecting;
+  }
+
+  // Looking at an existing browser must not change its download policy.
+  async function watchDownloads() {
+    const b = browser;
+    watchingDownloads ??= (async () => {
       try {
         const s = await b.newBrowserCDPSession();
+        if (browser !== b) return;
         s.on('Browser.downloadWillBegin', (e) => { saved.set(e.guid, { id: e.guid, name: e.suggestedFilename, path: `${downloads}/${e.suggestedFilename}`, state: 'inProgress' }); });
         s.on('Browser.downloadProgress', (e) => { const d = saved.get(e.guid); if (d && e.state !== 'inProgress') d.state = e.state; });
         await s.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads, eventsEnabled: true });
       } catch { logger.warn?.('browser downloads are not watched'); }
-      browser = b; context = ctx; unavailableTabs = missing;
-    })().catch(() => { throw connectionError(stage); }).finally(() => { connecting = null; });
-    await connecting;
+    })();
+    await bounded(() => watchingDownloads, SETTLE_MS);
   }
 
   async function history(method, check) {
@@ -185,14 +264,40 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
   }
 
   const pages = () => (context?.pages() ?? []).filter((p) => !p.isClosed());
-  async function page(check, opening = false) {
-    await connect(opening);
-    if (active && !active.isClosed()) return active;
+  const current = () => active && !active.isClosed() && !unreadable.has(active) ? active : null;
+  async function page(check) {
+    await connect();
     check?.();
-    // A reduced tab list cannot identify the previously active page.
-    if (unavailableTabs && !opening) throw new Error('当前页面不可用，请打开新页面');
-    select((!unavailableTabs && pages().at(-1)) || await context.newPage());
-    return active;
+    const p = current();
+    if (!p) throw new Error('当前页面不可用，请切换或打开新页面');
+    await watchDownloads();
+    check?.();
+    if (current() !== p) throw Object.assign(new Error('当前页面已变化'), { code: 'DOT_STALE' });
+    return p;
+  }
+  async function openPage(url, check, report, bind, newTab) {
+    await connect();
+    check?.();
+    const ctx = context;
+    const before = active;
+    let p = newTab ? null : current();
+    // A renderer may stall after a successful connection. Decide where to
+    // navigate before issuing goto, never by replaying a failed navigation.
+    if (p && p.evaluate && !await bounded(() => p.evaluate(() => true), 1000)) p = null;
+    await watchDownloads();
+    check?.();
+    if (context !== ctx || active !== before || p && p !== current())
+      throw Object.assign(new Error('当前页面已变化'), { code: 'DOT_STALE' });
+    if (!p) {
+      p = await ctx.newPage();
+      check?.();
+      if (context !== ctx || p.isClosed() || (active !== before && active !== p))
+        throw Object.assign(new Error('新建标签页期间页面已变化'), { code: 'DOT_STALE' });
+      if (!pageIds.has(p)) watch(p);
+      select(p);
+      newTab = true;
+    }
+    return navigate(p, url, check, report, bind, newTab);
   }
   // A locator can outlive the caller's authority during page acquisition.
   // Keep the last check and the first action in the same synchronous step.
@@ -222,8 +327,14 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
     doing.catch(() => {}); // when the dialog won, its failure later is nobody's
     try { return await Promise.race([doing, held]); } finally { clearInterval(tick); }
   }
-  /** A title without waiting on a page that is held by a dialog. */
-  const titleOf = (p) => (dialogs.has(p) ? Promise.resolve('') : Promise.race([p.title().catch(() => ''), new Promise((r) => setTimeout(() => r(''), 1000))]));
+  /** Optional metadata cannot hold an observation hostage to a stalled tab. */
+  async function bounded(run, ms) {
+    let timer;
+    try { return await Promise.race([run(), new Promise(resolve => { timer = setTimeout(resolve, ms); })]); }
+    catch { return undefined; }
+    finally { clearTimeout(timer); }
+  }
+  const titleOf = async p => dialogs.has(p) ? '' : (await bounded(() => p.title(), 1000)) ?? '';
 
   /** The element a file is handed to: the file field itself, else the one inside it or the page's only one; marked for the browser to find. */
   async function fileField(p, ref, check) {
@@ -245,7 +356,7 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
 
   // The main document's HTTP response precedes DOM readiness. Listen only
   // during this navigation and let the original goto own the final outcome.
-  async function navigate(p, url, check, report, bind) {
+  async function navigate(p, url, check, report, bind, newTab) {
     navigation?.invalidate();
     const goto = () => p.goto(url, { waitUntil: 'domcontentloaded', timeout: NAV_MS });
     if (!bind && (!report || typeof p.off !== 'function')) return goto();
@@ -346,7 +457,7 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
       if (beforeLoad && loaded) void observe();
     }
     const owner = {
-      invalidate: revoke, release, retire,
+      invalidate: revoke, release, retire, newTab,
       // A new utterance retires a preview without changing the page that
       // produced the already admitted navigation's final receipt.
       check() {
@@ -404,50 +515,67 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
   return {
     ready,
     async read(check) {
-      const p = await page(check);
+      await connect();
       check?.();
+      const p = active;
       const document = documents.get(p);
       const all = pages();
       const d = dialogs.get(p);
-      const tabs = await Promise.all(all.map(async (x) => ({ pageId: pageIds.get(x), url: x.url(), title: await titleOf(x) })));
+      const tabs = await Promise.all(all.map(async x => ({ pageId: pageIds.get(x), url: x.url?.(), title: await titleOf(x) })));
       check?.();
-      const base = { pageId: pageIds.get(p), unavailableTabs, url: p.url(), title: tabs[all.indexOf(p)]?.title ?? '', tabs, tab: Math.max(0, all.indexOf(p)), dialog: d ? { type: d.type(), message: d.message() } : null, chooser: choosers.has(p), downloads: [...saved.values()].map((x) => ({ ...x })) };
-      if (d) return { ...base, tree: null };
+      const list = { tabs, unavailableTabs, crashedTabs, tree: null, downloads: [...saved.values()].map(x => ({ ...x })) };
+      if (!all.length && !unavailableTabs && !crashedTabs) return { ...list, empty: true };
+      if (tabs.some(tab => !tab.url || !tab.pageId))
+        throw Object.assign(new Error('当前页面不可用'), { code: 'DOT_BROWSER_UNVERIFIED', tabs, unavailableTabs, crashedTabs });
+      const tab = all.indexOf(p);
+      if (tab < 0 || p.isClosed()) return { ...list, unverified: true };
+      const { url } = tabs[tab];
+      const same = () => !p.isClosed() && documents.get(p) === document && p.url() === url;
+      const current = () => {
+        if (active !== p || !same() || unreadable.has(p)) throw Object.assign(new Error('当前页面已变化'), { code: 'DOT_STALE' });
+      };
+      const base = { ...list, ...tabs[tab], tab, current, chooser: choosers.has(p),
+        dialog: d ? { type: d.type(), message: d.message() } : null };
+      const tree = d ? null : await bounded(() => p.ariaSnapshotJSON({ mode: 'ai', timeout: ACTION_MS }), ACTION_MS);
+      check?.();
+      if (!same() || dialogs.get(p) !== d) return { ...list, unverified: true };
+      if (!d && !Array.isArray(tree)) {
+        unreadable.add(p);
+        return { ...base, unreadable: true };
+      }
+      unreadable.delete(p);
       // A popup may become active after the read. Capture the page that supplied the text.
-      return { ...base, tree: await p.ariaSnapshotJSON({ mode: 'ai', timeout: ACTION_MS }),
-        picture: () => pictureOf(p, base.url, document) };
+      return { ...base, tree, picture: () => pictureOf(p, url, document) };
     },
     async settle(check) {
       check?.();
-      const p = await page(check);
-      await p.waitForLoadState('domcontentloaded', { timeout: SETTLE_MS }).catch(() => {});
+      await connect();
+      check?.();
+      const p = active;
+      if (!p || p.isClosed()) return;
+      await bounded(() => p.waitForLoadState('domcontentloaded', { timeout: SETTLE_MS }), SETTLE_MS);
       await new Promise((r) => setTimeout(r, 400));
     },
-    async open(url, check, report, bind) {
-      const p = await page(check, true);
-      check?.();
-      return navigate(p, url, check, report, bind);
-    },
+    open: (url, check, report, bind) => openPage(url, check, report, bind, false),
     back: check => history('goBack', check),
     forward: check => history('goForward', check),
     reload: check => history('reload', check),
-    async newTab(url, check, report, bind) {
-      await connect(true);
-      check?.();
-      const p = await context.newPage();
-      check?.();
-      select(p);
-      return navigate(p, url, check, report, bind);
-    },
-    async switchTab(i, check, expectedPageId) {
+    newTab: (url, check, report, bind) => openPage(url, check, report, bind, true),
+    async switchTab(i, check, expectedPageId, expectedUrl) {
       await connect();
       const p = pages()[i];
       if (expectedPageId !== undefined && pageIds.get(p) !== expectedPageId) throw new Error('标签页已改变');
       if (!p) throw new Error(`no tab ${i + 1}`);
       check?.();
+      if (expectedUrl !== undefined && expectedUrl !== p.url()) throw new Error('标签页已改变');
       const before = active;
-      try { await p.bringToFront(); }
-      catch { throw Object.assign(new Error('无法确认标签页已切换'), { code: 'DOT_STALE' }); }
+      // Playwright's bringToFront has no built-in deadline. A late focus
+      // change cannot make a previously selected page safe to act on.
+      const focused = await bounded(() => p.bringToFront().then(() => true, () => false), ACTION_MS);
+      if (!focused) {
+        if (focused === undefined) select(null);
+        throw Object.assign(new Error('无法确认标签页已切换'), { code: 'DOT_STALE' });
+      }
       check?.();
       if (p.isClosed() || (active !== before && active !== p)) {
         throw Object.assign(new Error('切换期间标签页已变化'), { code: 'DOT_STALE' });
@@ -507,8 +635,20 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
       dialogs.delete(p);
       await (accept ? d.accept() : d.dismiss());
     },
-    async picture() { return pictureOf(await page()); },
+    async picture() {
+      await connect();
+      if (!current()) throw Error('无法确认当前页面');
+      return pictureOf(current());
+    },
     /** Let go of the browser (it keeps running in her computer, pages and all). */
-    async disconnect() { const b = browser; select(null); browser = null; context = null; dialogs.clear(); choosers.clear(); await b?.close().catch(() => {}); },
+    async disconnect() {
+      const b = browser;
+      generation++;
+      select(null);
+      browser = context = watchingDownloads = connecting = null;
+      dialogs.clear();
+      choosers.clear();
+      await b?.close().catch(() => {});
+    },
   };
 }

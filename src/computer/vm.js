@@ -144,10 +144,13 @@ function probe(url, headers = {}) {
   });
 }
 
-async function waitFor(url, ms, headers = {}) {
+async function waitFor(url, ms, headers = {}, current = () => true) {
   const end = Date.now() + ms;
   do {
-    if ((await probe(url, headers)) === 200) return true;
+    if (!current()) return false;
+    const status = await probe(url, headers);
+    if (!current()) return false;
+    if (status === 200) return true;
     await new Promise((r) => setTimeout(r, 1000));
   } while (Date.now() < end);
   return false;
@@ -180,17 +183,168 @@ export async function ensureShell(config, computer, logger) {
   return computer.backend.ensure({ mounts: computer.mounts, port: config.port, waitHealthy: waitForGateway(computer), onStage: (stage) => computer.setStage?.(stage) });
 }
 
+// Probe inside the guest. A service can be stopped while its browser, or a
+// second browser using the same profile, is still alive. Never infer absence
+// from an unreadable process table, an unrecognised lock or a failed query.
+const browserCheck = String.raw`
+import hashlib, os, re, stat, subprocess, time
+from pathlib import Path
+profile = Path('${PROFILE_DIR}')
+proc = Path('/proc')
+sv = ['supervisorctl', '-c', '/opt/gem/supervisord.conf']
+def status(name):
+    result = subprocess.run(sv + ['status', name], capture_output=True, text=True, timeout=5)
+    words = result.stdout.split()
+    if len(words) < 2 or words[0] != name or result.returncode not in (0, 3):
+        raise ValueError()
+    return words[1]
+def stopped(name):
+    return status(name) in ('STOPPED', 'EXITED', 'FATAL')
+def present(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+def gone(pid):
+    return bool(re.fullmatch(r'[1-9][0-9]{0,6}', pid)) and not present(proc / pid)
+lock = profile / 'SingletonLock'
+xlock = Path('/tmp/.X99-lock')
+xsock = Path('/tmp/.X11-unix/X99')
+def identity(path):
+    if not present(path):
+        return None
+    s = path.lstat()
+    value = os.readlink(path) if stat.S_ISLNK(s.st_mode) else None
+    return (s.st_dev, s.st_ino, s.st_ctime_ns, value)
+def snapshot():
+    return hashlib.sha256(repr([identity(p) for p in (lock, xlock, xsock)]).encode()).hexdigest()
+def idle_lock():
+    if not present(lock):
+        return True
+    owner, _, pid = os.readlink(lock).rpartition('-')
+    return owner == os.uname().nodename and gone(pid)
+def rows(table):
+    try:
+        lines = (proc / 'net' / table).read_text().splitlines()
+    except FileNotFoundError:
+        if table == 'tcp6':
+            return []
+        raise
+    if not lines or ('Path' if table == 'unix' else 'local_address') not in lines[0]:
+        raise ValueError()
+    return lines[1:]
+def idle():
+    if not stopped('agent-browser'):
+        return False
+    if os.geteuid() != 0 or not (proc / '1/comm').read_text().strip():
+        raise ValueError()
+    for entry in proc.iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            name = (entry / 'comm').read_text().strip().lower()
+            args = (entry / 'cmdline').read_bytes().split(b'\0')
+        except FileNotFoundError:
+            if gone(entry.name):
+                continue
+            raise
+        if name.startswith(('chrome', 'chromium', 'agent-browser')) or any(
+            arg.removeprefix(b'--user-data-dir=') == os.fsencode(profile) for arg in args):
+            return False
+    for table in ('tcp', 'tcp6'):
+        for row in rows(table):
+            if int(row.split()[1].split(':')[-1], 16) == 9222:
+                return False
+    if profile.resolve() != profile or not idle_lock():
+        return False
+    sock = profile / 'SingletonSocket'
+    if present(sock):
+        target = os.readlink(sock)
+        if not os.path.isabs(target) or any(target in line for line in rows('unix')):
+            return False
+    return True
+`;
+
+// The second guest invocation checks again immediately before any change.
+// Only the verified dead owner's lock is removed. Chromium owns its remaining
+// profile files, and a live display and the programs on it stay untouched.
+const browserStart = String.raw`
+def launch(name):
+    subprocess.run(sv + ['start', name], check=True, timeout=10, capture_output=True)
+def start():
+    if not idle() or snapshot() != expected:
+        return
+    original = identity(lock)
+    display = status('tigervnc')
+    if display in ('STOPPED', 'EXITED', 'FATAL'):
+        for entry in proc.iterdir():
+            if entry.name.isdecimal() and (entry / 'comm').read_text().strip().lower().startswith(('xvnc', 'xtigervnc', 'xvfb', 'xorg', 'xwayland')):
+                return
+        if any('/tmp/.X11-unix/' in line for line in rows('unix')):
+            return
+        if present(xlock):
+            if not stat.S_ISREG(xlock.lstat().st_mode) or not gone(xlock.read_text().strip()):
+                return
+            if snapshot() != expected or not stopped('tigervnc'):
+                return
+            if present(xsock):
+                if not stat.S_ISSOCK(xsock.lstat().st_mode):
+                    return
+                xsock.unlink()
+            xlock.unlink()
+        elif present(xsock):
+            return
+        if not stopped('tigervnc'):
+            return
+        launch('tigervnc')
+        for _ in range(20):
+            if status('tigervnc') == 'RUNNING' and any(str(xsock) in line for line in rows('unix')):
+                break
+            time.sleep(0.2)
+        else:
+            return
+        for name in ('openbox', 'autocutsel-clipboard', 'autocutsel-primary'):
+            if stopped(name):
+                launch(name)
+    elif display != 'RUNNING':
+        return
+    if not idle() or identity(lock) != original:
+        return
+    if original is not None:
+        if not idle_lock() or identity(lock) != original:
+            return
+        lock.unlink()
+    if stopped('agent-browser'):
+        launch('agent-browser')
+        print('started')
+start()
+`;
+
+export async function recoverBrowser(backend, current = () => true) {
+  const run = body => backend.rootShell(`python3 -I -B - <<'DOT_BROWSER'\n${browserCheck}${body}\nDOT_BROWSER`, { timeout: 45_000 });
+  try {
+    if (!current()) return false;
+    const result = await run("print('stopped:' + snapshot() if idle() else 'occupied')");
+    const ticket = /^stopped:([a-f0-9]{64})$/.exec(result);
+    if (!ticket || !current()) return false;
+    return await run(`expected='${ticket[1]}'\n${browserStart}`) === 'started';
+  } catch { return false; }
+}
+
 /** Phase 2 (browser / live view): the image's web services answer; repairs common failures. */
-export async function ensureServices(config, computer, logger) {
+export async function ensureServices(config, computer, logger, current = () => true) {
   const base = computer.baseUrl;
   const auth = computer.authHeaders();
-  const waitHealthy = (ms) => waitFor(`${base}/v1/sandbox`, ms, auth);
+  const waitHealthy = (ms) => waitFor(`${base}/v1/sandbox`, ms, auth, current);
   if (!(await waitHealthy(config.readyTimeoutMs))) {
+    if (!current()) return false;
     // Hosts without IPv6 make AIO's nginx fail on "listen [::]"; drop those lines and retry once.
     logger.warn('VM services not healthy yet; retrying nginx without IPv6 listeners');
     await computer.backend.rootShell('for f in $(grep -rln "listen \\[::\\]" /opt/gem /etc/nginx 2>/dev/null); do sed -i "/listen \\[::\\]/d" $f; done; supervisorctl -c /opt/gem/supervisord.conf restart nginx').catch(() => {});
     if (!(await waitHealthy(60_000))) throw new Error(`dsh-computer: VM services did not become healthy on ${base}`);
   }
+  if (!current()) return false;
   // The image's nginx has a second server on the same port, `Host: <port>-anything`, that relays to
   // any loopback port in the VM (NapCat, the browser's CDP on 9222, …) and never asks for the key.
   // Nothing in dsh-dot uses it (NapCat is reached over an exec tunnel): turn it into a 404. run.sh
@@ -202,21 +356,26 @@ export async function ensureServices(config, computer, logger) {
     '  nginx -t -c /opt/gem/nginx.conf >/dev/null 2>&1 && (nginx -s reload || supervisorctl -c /opt/gem/supervisord.conf restart nginx) || echo "nginx config test failed"',
     'fi',
   ].join('\n')).then((out) => { if (String(out).includes('failed')) logger.warn('could not close the gateway port relay: nginx rejected the patched config'); }, (err) => logger.warn(`could not close the gateway port relay: ${err.message}`));
-  if ((await probe(`${base}/v1/sandbox`, { host: '9222-x' })) !== 404) {
-    computer.portRelayOpen = (await probe(`${base}/`, { host: '9222-x' })) !== 404;
-    if (computer.portRelayOpen) logger.error('the gateway still relays Host: <port>-x to VM ports without the key');
-  } else computer.portRelayOpen = false;
+  if (!current()) return false;
+  const relay = { host: '9222-x' };
+  const portRelayOpen = (await probe(`${base}/v1/sandbox`, relay)) !== 404 && current()
+    && (await probe(`${base}/`, relay)) !== 404;
+  if (!current()) return false;
+  if (portRelayOpen) logger.error('the gateway still relays Host: <port>-x to VM ports without the key');
 
   // The gateway must refuse callers without the key; an open gateway means the VM's services were
   // started without it (an older dsh-dot) — restart them with the key before anything else uses them.
-  if ((await probe(`${base}/v1/sandbox`)) === 200) {
+  let gatewayOpen = (await probe(`${base}/v1/sandbox`)) === 200;
+  if (!current()) return false;
+  if (gatewayOpen) {
     logger.warn('VM gateway answers without the key; restarting its services with SANDBOX_API_KEY');
     await computer.backend.restartServices?.(waitHealthy).catch((err) => logger.warn(`restarting VM services failed: ${err.message}`));
-    if ((await probe(`${base}/v1/sandbox`)) === 200) {
-      computer.gatewayOpen = true;
-      logger.error('VM gateway still open without the key — this image ignores SANDBOX_API_KEY; the port is reachable by every local process');
-    } else computer.gatewayOpen = false;
-  } else computer.gatewayOpen = false;
+    if (!current()) return false;
+    gatewayOpen = (await probe(`${base}/v1/sandbox`)) === 200;
+    if (!current()) return false;
+    if (gatewayOpen) logger.error('VM gateway still open without the key — this image ignores SANDBOX_API_KEY; the port is reachable by every local process');
+  }
+  Object.assign(computer, { gatewayOpen, portRelayOpen });
   // No web service is declared ready while the gateway is unprotected: the browser tools, the live
   // view and her QQ all stand behind it, and "ready" would mean exposing them to every local process.
   if (computer.gatewayOpen || computer.portRelayOpen) {
@@ -224,19 +383,17 @@ export async function ensureServices(config, computer, logger) {
     throw new Error(`dsh-computer: ${computer.unsafe} — web services stay off (shell only) until the image honours SANDBOX_API_KEY / the relay is closed; see docs/computer.md 网关密钥`);
   }
   computer.unsafe = undefined;
-  // Two stale locks keep the browser down after a restart, because /tmp and the profile persist:
-  // an X lock left by the previous boot stops the X server (tigervnc) and with it the desktop, and a
-  // profile SingletonLock naming an earlier host stops Chrome. Clear both and start them once.
-  if (!(await waitFor(`${base}/cdp/json/version`, 20_000, auth))) {
-    logger.info('browser not up; clearing stale X and profile locks and restarting the desktop');
-    const sv = 'supervisorctl -c /opt/gem/supervisord.conf';
-    await computer.backend.rootShell([
-      `if ! pgrep -x Xvnc >/dev/null && ! pgrep -x Xtigervnc >/dev/null; then rm -f /tmp/.X*-lock /tmp/.X11-unix/X*; ${sv} start tigervnc openbox autocutsel-clipboard autocutsel-primary; fi`,
-      `rm -f ${PROFILE_DIR}/Singleton*`,
-      `${sv} restart agent-browser || ${sv} start agent-browser`,
-    ].join('; ')).catch(() => {});
-    if (!(await waitFor(`${base}/cdp/json/version`, 30_000, auth))) logger.warn('browser still not reachable; shell tools work, browser tools may fail');
-  }
+  // A busy browser or a broken proxy may still offer the image's second
+  // discovery route. Keep the safe gateway up even if neither route answers.
+  const available = async ms => {
+    if (await waitFor(`${base}/cdp/json/version`, ms, auth, current)) return true;
+    return current() && cdpEndpoint({ base, headers: auth }).then(() => true, () => false);
+  };
+  if (await available(20_000)) return true;
+  if (!current()) return false;
+  if (await recoverBrowser(computer.backend, current) && current() && await available(30_000)) return true;
+  logger.warn('browser still not reachable; shell tools work, browser tools may fail');
+  return false;
 }
 
 export function apply(ctx, config = {}, deps = {}) {
@@ -271,6 +428,7 @@ export function apply(ctx, config = {}, deps = {}) {
     authHeaders: () => keyHeaders(apiKey),
     keyHeader: KEY_HEADER,
     isReady: false,
+    browserReady: false,
   };
   let off = cfg.power === false;
   computer.audit = createAudit(auditFile());
@@ -280,6 +438,7 @@ export function apply(ctx, config = {}, deps = {}) {
   computer.status = () => ({
     stage: !off && !computer.isReady && !computer.error ? computer.stage || 'starting' : undefined, // downloading | installing | starting, while not up
     state: off ? 'off' : computer.error ? 'error' : computer.remounting ? 'remounting' : !computer.isReady ? 'starting' : computer.servicesReady ? 'ready' : computer.unsafe ? 'unsafe' : 'shell-only',
+    browserReady: !!(computer.servicesReady && computer.browserReady && !off && !computer.remounting),
     backend: backend.kind,
     liveViewUrl: computer.liveViewUrl,
     publicLiveViewUrl: computer.publicLiveViewUrl,
@@ -296,13 +455,38 @@ export function apply(ctx, config = {}, deps = {}) {
   let lastState;
   const changed = () => {
     const snap = computer.status();
-    const key = `${snap.state}:${snap.stage ?? ''}`; // a new install stage is news too (panel, dot)
+    const key = `${snap.state}:${snap.stage ?? ''}:${snap.browserReady}`;
     if (key === lastState) return;
     lastState = key;
-    computer.audit({ kind: 'status', state: snap.state, error: snap.error });
+    computer.audit({ kind: 'status', state: snap.state, browserReady: snap.browserReady, error: snap.error });
     for (const fn of listeners) { try { fn(snap); } catch {} }
   };
   computer.notifyStatus = changed;
+
+  let serviceGeneration = 0;
+  function invalidateServices() {
+    serviceGeneration++;
+    computer.servicesReady = computer.browserReady = false;
+    computer.servicesError = undefined;
+  }
+  async function refreshServices() {
+    const generation = ++serviceGeneration;
+    const current = () => generation === serviceGeneration && !off && !computer.remounting;
+    try {
+      const reachable = await ensureServices(cfg, computer, logger, current);
+      if (!current()) return;
+      computer.servicesReady = true;
+      computer.browserReady = reachable;
+      computer.servicesError = undefined;
+      logger.info(`computer ready — live view: ${computer.liveViewUrl}`);
+    } catch (err) {
+      if (!current()) return;
+      computer.servicesReady = computer.browserReady = false;
+      computer.servicesError = err;
+      logger.warn(err.message);
+    }
+    changed();
+  }
 
   // `ready` settles once per boot: switching the computer on again makes a new one.
   let markReady;
@@ -331,6 +515,7 @@ export function apply(ctx, config = {}, deps = {}) {
     // One lock for however many shares are in line: it goes, and the computer counts as up, only when the last is done
     // (each one used to clear it on its own, while the next still needed it).
     inFlight++;
+    invalidateServices();
     try { writeFileSync(computer.lockFile, String(process.pid)); } catch {}
     computer.remounting = true; changed();
     const run = (pending || computer.ready).then(() => remount(next, previous));
@@ -342,10 +527,7 @@ export function apply(ctx, config = {}, deps = {}) {
       if (--inFlight > 0) return;
       try { rmSync(computer.lockFile, { force: true }); } catch {}
       computer.remounting = false; changed();
-      ensureServices(cfg, computer, logger).then(
-        () => { computer.servicesReady = true; computer.servicesError = undefined; changed(); },
-        (e) => { computer.servicesReady = false; computer.servicesError = e; logger.warn(e.message); changed(); },
-      );
+      if (!off && computer.isReady) void refreshServices();
     });
     return pending;
   };
@@ -365,7 +547,19 @@ export function apply(ctx, config = {}, deps = {}) {
   // three tools (browser.js). Connected on first use, and again after the computer comes back.
   const browserReady = () => (off ? '电脑关着（他关的）。不用等，也别自己去开；要用就请他在左侧栏 dot 页面打开，或发 /computer on'
     : computer.servicesReady ? '' : `电脑的浏览器还没好（${computer.stage ?? (computer.error || computer.servicesError ? 'error' : 'starting')}），不用等它，先直接回话`);
-  const browser = deps.browser ?? createCdpBrowser({ endpoint: () => cdpEndpoint({ base, headers: computer.authHeaders() }), ready: browserReady, logger });
+  // Explicit reads/opens still probe the browser. Only this generation's
+  // connection may update its availability, including a later disconnect.
+  const onConnection = () => {
+    const generation = serviceGeneration;
+    return reachable => {
+      if (generation !== serviceGeneration || !computer.servicesReady || off || computer.remounting) return;
+      computer.browserReady = reachable;
+      changed();
+    };
+  };
+  const browser = deps.browser ?? createCdpBrowser({
+    endpoint: () => cdpEndpoint({ base, headers: computer.authHeaders() }), ready: browserReady, onConnection, logger,
+  });
   const tools = createBrowserTools({ backend: browser, audit: (e) => computer.audit(e), secret: (app) => { const a = ctx.get('dshPhone')?.accounts; if (!a) throw new Error('her accounts are with her phone, which is not loaded'); return a.secret(app); } });
   computer.browser = tools;
   ctx.effect?.(() => () => { void browser.disconnect?.(); }, 'dsh-dot/computer: browser connection');
@@ -425,10 +619,7 @@ export function apply(ctx, config = {}, deps = {}) {
       writeState({ mounts: computer.mounts });
       computer.isReady = true; markReady(true); changed();
       logger.info('computer shell ready');
-      await ensureServices(cfg, computer, logger).then(
-        async () => { if (stale()) return; computer.servicesReady = true; logger.info(`computer ready — live view: ${computer.liveViewUrl}`); changed(); },
-        (err) => { if (stale()) return; computer.servicesError = err; logger.error(err.message); changed(); },
-      );
+      if (!stale() && !computer.remounting) await refreshServices();
     } catch (err) {
       if (stale()) return;
       computer.error = err; markReady(false); logger.error(err.message); changed();
@@ -452,7 +643,8 @@ export function apply(ctx, config = {}, deps = {}) {
       void boot();
       return computer.status();
     }
-    computer.isReady = false; computer.servicesReady = false; computer.error = undefined; computer.servicesError = undefined;
+    invalidateServices();
+    computer.isReady = false; computer.error = undefined;
     markReady(false);
     await browser.disconnect?.();
     changed(); logger.info('computer switched off');

@@ -67,7 +67,7 @@ async function setup(t, steps) {
     vm,
     spawnInVm() {
       const stdout = new PassThrough(), stderr = new PassThrough(), done = gate();
-      const job = { stdout, stops: 0, ended: false, finish(result = { exitCode: 0 }) {
+      const job = { stdout, stops: 0, ended: false, lose: done.reject, finish(result = { exitCode: 0 }) {
         stdout.end();
         stderr.end();
         job.ended = true;
@@ -145,9 +145,72 @@ async function setup(t, steps) {
     assert.equal(requests.length, count, JSON.stringify({ peer, events: events.map(e => e.type) }));
     assert(peer.every(m => m.to === 'user:2'));
   };
-  return { runtime, hear, until, idle, requests, jobs, devices, peer, pause, qq, gate,
+  return { runtime, hear, until, idle, requests, jobs, devices, peer, pause, qq, gate, vm,
     history: () => JSON.parse(readFileSync(join(home, 'dsh-dot-direct.json'), 'utf8')) };
 }
+
+test('the VM can regain the shell independently of its browser without a new session', async t => {
+  const h = await setup(t, [quiet('a'), quiet('b'), quiet('c')]);
+  for (const [index, state] of ['off', 'shell-only', 'ready'].entries()) {
+    h.vm.status = () => ({ state, error: 'private-error' });
+    h.hear('看看电脑目前能做什么。');
+    await h.idle(index + 1);
+    const req = h.requests[index];
+    assert.equal(req.tools.some(s => s.name === 'bash'), index > 0);
+    assert.equal(req.tools.some(s => s.name === web.name), index === 2);
+    assert.doesNotMatch(JSON.stringify(req.messages), /private-error/);
+    if (index < 2) assert.match(JSON.stringify(req.messages), new RegExp(state));
+  }
+});
+
+test('a failed last browser probe allows reconnection, a shutdown before dispatch cancels only the tool', async t => {
+  const h = await setup(t, [web, send('update', '电脑刚才断了。'), quiet('done')]);
+  let state = 'ready';
+  h.vm.status = () => ({ state, browserReady: false });
+  h.pause.block = web;
+  h.hear('查一下网页。');
+  await h.until(() => h.pause.entered, 'no decision');
+  assert(h.requests[0].tools.some(t => t.name === web.name));
+  assert.match(JSON.stringify(h.requests[0].messages), /disconnected/);
+  state = 'off';
+  h.pause.gate.resolve();
+  await h.idle(3);
+  assert.equal(h.devices.length, 0);
+  assert.match(result(h.requests[1], 'open'), /操作未发出/);
+  assert.deepEqual(values(h), ['电脑刚才断了。']);
+});
+
+test('a lost exit receipt is not replayed as a new process and fresh reads are not cached', async t => {
+  const h = await setup(t, [run, { ...run, id: 'again' }, quiet('pause'),
+    { ...run, id: 'fresh' }, { ...run, id: 'check' }, quiet('done')]);
+  h.hear('看一下文件。');
+  await h.until(() => h.jobs.length === 1, 'no process');
+  h.jobs[0].lose(Error('private-error'));
+  await h.idle(3);
+  assert.equal(h.jobs.length, 1);
+  assert.match(result(h.requests[1], 'run'), /执行结果未核实/);
+  assert.doesNotMatch(JSON.stringify(h.requests[1].messages), /private-error/);
+  assert.match(result(h.requests[2], 'again'), /未重复启动/);
+  h.hear('再查两次，看看还会不会变。');
+  for (const n of [2, 3]) {
+    await h.until(() => h.jobs.length === n, 'fresh read blocked');
+    h.jobs[n - 1].finish();
+  }
+  await h.idle(6);
+});
+
+test('a background receipt can reopen the exchange without reissuing the uncertain command', async t => {
+  const bg = call('bg', 'bash', { command: 'cat notice.txt', run_in_background: true });
+  const h = await setup(t, [bg, quiet('wait'), run, quiet('done')]);
+  h.hear('在后台查一下。');
+  await h.until(() => h.jobs.length === 1 && h.requests.length >= 2 && !h.runtime.snapshot().thinking, 'no background job');
+  h.jobs[0].lose(Error('private-error'));
+  await h.until(() => h.requests.length >= 4, 'no background receipt');
+  await h.idle(4);
+  assert.equal(h.jobs.length, 1);
+  assert.match(result(h.requests[3], 'run'), /未重复启动/);
+  assert.doesNotMatch(JSON.stringify(h.history()), /unconfirmed|private-error/);
+});
 
 test('an interruption keeps the running operation without reviving a live-only preview', async t => {
   const stale = send('stale', '旧入口');
@@ -293,6 +356,7 @@ for (const [action, device, independent] of [[phone, 'phone', web], [web, 'compu
       : { afterInput: 1, surface: 'browser', returns: 'page' };
     assert.deepEqual(operation(req, 'open'), { device, onSettle: 'tool_result', busy, source });
     assert(busy.includes(action.name));
+    assert(offered.includes('bash'));
     assert(offered.includes(independent.name));
     assert(offered.includes('send') && offered.includes('quiet'));
     assert.doesNotMatch(JSON.stringify(h.history()), /onSettle|暂时可见的材料/);
@@ -323,6 +387,7 @@ test('a user can add an independent phone lookup while the original VM command k
   assert.match(text(req.messages.find(m => m.role === 'user' && text(m).includes('备忘录'))), /今天要买什么/);
   assert.equal(pending(req, 'run'), '读取中');
   assert(!req.tools.some(tool => tool.name === 'bash'));
+  assert(req.tools.some(tool => tool.name === web.name));
   assert(req.tools.some(tool => tool.name === 'phone_open'));
   h.pause.gate.resolve();
   h.devices[0].finish('牛奶和鸡蛋');
