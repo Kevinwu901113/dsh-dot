@@ -2,6 +2,29 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createBrowserTools } from '../src/computer/browser.js';
 
+test('tab health reports only renderer evidence, even with an image request or a failed probe', async () => {
+  const tabs = { total: 4, responding: 2, crashed: 1, unknown: 1 };
+  let reads = 0;
+  const tools = createBrowserTools({ backend: {
+    async health() { return { ...tabs, url: 'private' }; },
+    async read() { reads++; },
+    async picture() { reads++; },
+  } });
+  const args = { view: 'tab_health', image: true, find: 'test' };
+  assert.deepEqual(await tools.run('browser_look', args), { text: JSON.stringify({ tabs }) });
+  const failure = createBrowserTools({ backend: {
+    async health() { throw Error('private endpoint'); },
+    async read() { reads++; },
+  } });
+  for (const instance of [failure, tools]) {
+    tabs.total = 3;
+    const result = await instance.run('browser_look', args);
+    assert.equal(result.error, true);
+    assert.doesNotMatch(result.text, /private|total/);
+  }
+  assert.equal(reads, 0);
+});
+
 const url = 'https://example.invalid/notice';
 const tabs = [{ pageId: 1, url }, { pageId: 2, url: 'https://other.invalid/' }];
 const page = { ...tabs[0], tabs, tab: 0, tree: [{ role: 'button', ref: 'e1', name: '登记' }] };

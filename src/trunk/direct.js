@@ -649,9 +649,9 @@ export function createDirect(ctx, {
     }
     return resources;
   }
-  function available(calls, held) {
+  function firstBusy(calls, held) {
     const now = occupied();
-    return calls.every(call => !held.has(resource(call)) && !now.has(resource(call)));
+    return calls.findIndex(call => held.has(resource(call)) || now.has(resource(call)));
   }
   function stagesFor(base) {
     const stages = new Map();
@@ -946,10 +946,14 @@ export function createDirect(ctx, {
         answer.calls = [suffix];
         audit('direct-send-suffix', { generation });
       }
-      const { calls, last, lookup } = admissiblePrefix(answer.calls, preview);
+      let { calls, last, lookup } = admissiblePrefix(answer.calls, preview);
       if (calls.length < answer.calls.length) audit('direct-prefix', { omitted: answer.calls.length - calls.length });
       if (calls.length) {
-        if (available(calls, held)) {
+        const busy = firstBusy(calls, held);
+        if (busy >= 0) audit('direct-busy', { count: calls.length - busy });
+        if (busy !== 0) {
+          // Preserve earlier calls and recheck their ordering without the blocked suffix.
+          if (busy > 0) ({ calls, last, lookup } = admissiblePrefix(calls.slice(0, busy)));
           // A newer device observation does not kill an in-flight model
           // request. Check the evidence it actually saw at the effect boundary.
           const devices = [...controller.seen ?? []].filter(([id]) => partial.get(id)?.device);
@@ -999,7 +1003,7 @@ export function createDirect(ctx, {
             observedInput || interruptedDevice || during?.batch, recovery, expressing, during,
             { visible, verify, computer, waitingOn: wait > 0 ? partial.get(observing) : undefined }));
           run.catch(err => fault('admission', err));
-        } else audit('direct-busy', { count: calls.length });
+        }
         return;
       }
       current = undefined;

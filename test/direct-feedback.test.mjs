@@ -367,6 +367,69 @@ for (const [action, device, independent] of [[phone, 'phone', web], [web, 'compu
   });
 }
 
+const occupiedRun = { ...run, id: 'blocked' };
+const greeting = send('reply', '在呀。');
+const stop = call('stop', 'job_kill', { callId: run.id });
+for (const [name, proposed, expected] of [
+  ['confirmed speech', [greeting, occupiedRun, stop], ['在呀。']],
+  ['blocked first', [occupiedRun, greeting, stop], []],
+  ['unseen job list result', [call('list', 'job_list'), greeting, occupiedRun], []],
+]) {
+  test('a busy command admits only its valid prefix: ' + name, async t => {
+    const h = await setup(t, [run, proposed, quiet('next'), quiet('done')]);
+    h.hear('查一下通知。');
+    await h.until(() => h.jobs.length === 1, 'no command');
+    const [job] = h.jobs;
+    h.hear('你在吗？');
+    await h.until(() => h.requests.length >= 2 && !h.runtime.snapshot().thinking &&
+      h.runtime.snapshot().inFlight === 1, 'no independent decision');
+    assert(!h.requests[1].tools.some(tool => tool.name === 'bash'));
+    assert.deepEqual(values(h), expected);
+    assert.equal(job.stops, 0);
+    assert.equal(job.ended, false);
+    job.finish();
+    await h.idle(name === 'blocked first' ? 3 : 4);
+    assert.equal(h.jobs.length, 1);
+    assert.equal(job.stops, 0);
+    assert.deepEqual(values(h), expected);
+    assert.match(result(h.requests.at(-1), 'run'), /exit code: 0/);
+    assert.doesNotMatch(JSON.stringify(h.history()), /"blocked"|"stop"/);
+  });
+}
+
+test('an earlier send still requires a fresh observation when a later device is busy', async t => {
+  const h = await setup(t, [web, [send('stale', '东门'), { ...web, id: 'blocked' }], quiet('done')]);
+  h.hear('查一下入口。');
+  await h.until(() => h.devices.length === 1, 'no browser');
+  let checks = 0;
+  h.devices[0].report('东门', () => '东门', async () => { checks++; return false; });
+  await h.until(() => checks === 1 && !h.runtime.snapshot().thinking, 'no revalidation');
+  h.devices[0].finish('西门');
+  await h.idle(3);
+  assert.equal(h.devices.length, 1);
+  assert.deepEqual(values(h), []);
+  assert.match(result(h.requests[2], 'open'), /西门/);
+});
+
+test('a busy suffix does not let an old owner’s speech cross a rebinding', async t => {
+  const stale = [send('stale', '私聊旧内容'), { ...web, id: 'blocked' }];
+  const h = await setup(t, [web, stale, quiet('new-owner')]);
+  h.pause.block = stale;
+  h.hear('查一下私聊通知。');
+  await h.until(() => h.devices.length === 1, 'no browser');
+  h.devices[0].report('私聊旧内容');
+  await h.until(() => h.pause.entered, 'no old proposal');
+  h.qq.owner = '3';
+  h.hear('换了账号。');
+  await h.until(() => h.requests.length === 3, 'no new owner');
+  h.pause.gate.resolve();
+  h.devices[0].finish('旧结果');
+  await h.idle(3);
+  assert.doesNotMatch(JSON.stringify(h.requests[2].messages), /私聊旧内容|旧结果/);
+  assert.deepEqual(values(h), []);
+  assert.equal(h.devices.length, 1);
+});
+
 test('a user can add an independent phone lookup while the original VM command keeps running', async t => {
   const stale = send('stale', '旧答复');
   const h = await setup(t, [run, stale, phone,

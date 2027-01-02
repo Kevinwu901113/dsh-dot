@@ -446,7 +446,20 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
       if (signal?.aborted) check();
       return done(after, said(newTab || guard?.newTab ? 'opened.tab' : 'opened', { url }), before);
     },
-    async browser_look(a, check) {
+    async browser_look(a, check, _report, signal) {
+      if (a.view === 'tab_health') {
+        // No page fallback, including on failure. This request grants no
+        // permission to read content, change focus or renew the last refs.
+        try {
+          const { total, responding, crashed, unknown } = await backend.health(check, signal);
+          check();
+          if (![total, responding, crashed, unknown].every(n => Number.isSafeInteger(n) && n >= 0) ||
+              responding + crashed + unknown !== total) throw Error();
+          return { text: JSON.stringify({ tabs: { total, responding, crashed, unknown } }) };
+        } catch {
+          return { error: true, text: '本次未能核实标签页响应状态。' };
+        }
+      }
       const r = await read(check);
       check();
       if (unavailable(r)) return { ...(!r.empty && { error: true }), text: give(r) };
@@ -590,7 +603,8 @@ export function toolDefs() {
   };
   return [
     ['browser_open', 'computer.open-tool', obj({ url: { type: 'string' }, new_tab: { type: 'boolean' }, tab: { type: 'integer', minimum: 1 }, image: { type: 'boolean' } })],
-    ['browser_look', 'computer.look-tool', obj({ find: { type: 'string' }, image: { type: 'boolean' } })],
+    ['browser_look', 'computer.look-tool', obj({ view: { type: 'string', enum: ['page', 'tab_health'] },
+      find: { type: 'string' }, image: { type: 'boolean' } })],
     ['browser_act', 'computer.act-tool', obj({ do: { type: 'string', enum: DOS }, target: { type: 'string' }, text: { type: 'string' }, account: { type: 'string' }, enter: { type: 'boolean' }, gone: { type: 'string' }, files: { type: 'array', items: { type: 'string' } }, seconds: { type: 'number', minimum: 1, maximum: WAIT_MAX_S }, image: { type: 'boolean' } }, ['do'])],
   ].map(([name, id, parameters]) => ({ name, parameters, dotPending: pending[name], description: prompt(id, { act: ACT_MAX, look: LOOK_MAX, find: FIND_MAX, max: WAIT_MAX_S, downloads: DOWNLOADS, home: HOME }) }));
 }

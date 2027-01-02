@@ -145,21 +145,115 @@ export async function connectPages(socket, chromium, { timeout = 15_000, settle 
   }
 }
 
-async function attach({ url, headers }, chromium) {
+async function openSocket({ url, headers }, signal) {
   const { default: WebSocket } = await import('ws');
-  const socket = new WebSocket(url, { headers, handshakeTimeout: 5000, perMessageDeflate: false });
+  signal?.throwIfAborted();
+  const socket = new WebSocket(url, { headers, handshakeTimeout: 5000, perMessageDeflate: false, signal });
   await new Promise((resolve, reject) => {
     socket.once('open', resolve);
     socket.once('error', reject);
+    socket.once('close', () => reject(connectionError('initialize')));
   });
-  return connectPages(socket, chromium);
+  return socket;
+}
+
+async function attach(address, chromium) {
+  return connectPages(await openSocket(address), chromium);
+}
+
+// One point-in-time inventory on a disposable browser connection. A target
+// address or a successful attachment alone says nothing about its renderer.
+async function rendererHealth(socket, check, signal) {
+  const { promise, resolve, reject } = Promise.withResolvers();
+  const pending = new Map(), sessions = new Map();
+  let pages, id = 0, finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    if (!pages) return reject(connectionError('initialize'));
+    const counts = { total: pages.size, responding: 0, crashed: 0, unknown: 0 };
+    for (const page of pages.values()) counts[page.state]++;
+    resolve(counts);
+  };
+  const send = (method, params, page) => {
+    check?.();
+    signal?.throwIfAborted();
+    if (finished || socket.readyState !== 1) return finish();
+    pending.set(++id, { method, page });
+    socket.send(JSON.stringify({ id, method, params, sessionId: page?.sessionId }));
+  };
+  const retire = (page, state) => {
+    page.state = state;
+    page.retired = true;
+    for (const [key, call] of pending) if (call.page === page) pending.delete(key);
+  };
+  const receive = data => {
+    if (finished) return;
+    let m;
+    try { m = JSON.parse(data); } catch { return finish(); }
+    try {
+      const session = sessions.get(m?.sessionId);
+      if (session && !session.retired && m.method === 'Inspector.targetCrashed') retire(session, 'crashed');
+      if (session && m.method === 'Inspector.targetReloadedAfterCrash') retire(session, 'unknown');
+      if (m?.method === 'Target.detachedFromTarget') {
+        const page = sessions.get(m.params?.sessionId);
+        if (page) retire(page, 'unknown');
+      }
+      if (m?.method === 'Target.targetDestroyed') {
+        const page = pages?.get(m.params?.targetId);
+        if (page) retire(page, 'unknown');
+      }
+      const call = pending.get(m?.id);
+      if (call && call.page?.sessionId === m.sessionId) {
+        pending.delete(m.id);
+        const { method, page } = call;
+        if (method === 'Target.getTargets') {
+          const targets = m.result?.targetInfos;
+          if (m.error || !Array.isArray(targets) || targets.some(t =>
+            typeof t?.type !== 'string' || !t.type || typeof t.targetId !== 'string' || !t.targetId)) return finish();
+          pages = new Map(targets.filter(t => t.type === 'page').map(t => [t.targetId, { state: 'unknown' }]));
+          for (const [targetId, page] of pages) send('Target.attachToTarget', { targetId, flatten: true }, page);
+        } else if (method === 'Target.attachToTarget') {
+          const sid = m.result?.sessionId;
+          if (!m.error && typeof sid === 'string' && sid && sessions.has(sid)) {
+            retire(sessions.get(sid), 'unknown');
+          } else if (!m.error && typeof sid === 'string' && sid) {
+            sessions.set(sid, page);
+            page.sessionId = sid;
+            send('Inspector.enable', {}, page);
+            if (!page.retired) send('Runtime.getIsolateId', {}, page);
+          }
+        } else if (method === 'Runtime.getIsolateId' && !m.error && typeof m.result?.id === 'string' && m.result.id.trim()) {
+          page.state = 'responding';
+        }
+      }
+      if (!pending.size) queueMicrotask(() => { if (!pending.size) finish(); });
+    } catch (err) { reject(err); }
+  };
+  const abort = () => reject(signal.reason);
+  const timer = setTimeout(finish, SETTLE_MS);
+  socket.on('message', receive);
+  socket.once('error', finish);
+  socket.once('close', finish);
+  signal?.addEventListener('abort', abort, { once: true });
+  try {
+    send('Target.getTargets', {});
+    return await promise;
+  } finally {
+    finished = true;
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+    socket.off('message', receive);
+    socket.off('close', finish);
+    socket.off('error', finish);
+  }
 }
 
 /**
  * The backend browser.js drives. `endpoint()` → { url, headers }; `ready()` → '' | why the browser cannot be used now;
  * `downloads`: where the browser saves. `load`: how playwright-core is imported (tests).
  */
-export function createCdpBrowser({ endpoint, ready = () => '', onConnection, downloads = '/home/gem/Downloads', logger = console, load = async () => ({ chromium: (await import('playwright-core')).chromium, attach }) }) {
+export function createCdpBrowser({ endpoint, ready = () => '', onConnection, connectSocket = openSocket, downloads = '/home/gem/Downloads', logger = console, load = async () => ({ chromium: (await import('playwright-core')).chromium, attach }) }) {
   let browser = null, context = null, connecting = null, active = null, unavailableTabs = 0, crashedTabs = 0;
   let navigation, watchingDownloads, generation = 0;
   let hadConnection = false, popupSource, newest;
@@ -536,6 +630,38 @@ export function createCdpBrowser({ endpoint, ready = () => '', onConnection, dow
 
   return {
     ready,
+    async health(check, signal) {
+      check?.();
+      signal?.throwIfAborted();
+      if (ready()) throw connectionError('endpoint');
+      const cancelled = Promise.withResolvers();
+      const abort = () => cancelled.reject(signal.reason);
+      signal?.addEventListener('abort', abort, { once: true });
+      let socket, stage = 'endpoint';
+      try {
+        const address = await Promise.race([endpoint(), cancelled.promise]);
+        check?.();
+        signal?.throwIfAborted();
+        stage = 'initialize';
+        const connecting = connectSocket(address, signal).then(s => {
+          if (signal?.aborted) s.terminate();
+          return s;
+        });
+        socket = await Promise.race([connecting, cancelled.promise]);
+        const counts = await rendererHealth(socket, check, signal);
+        check?.();
+        signal?.throwIfAborted();
+        return counts;
+      } catch (err) {
+        signal?.throwIfAborted();
+        check?.();
+        if (err?.code === 'DOT_STALE') throw err;
+        throw connectionError(stage);
+      } finally {
+        signal?.removeEventListener('abort', abort);
+        socket?.terminate();
+      }
+    },
     async read(check) {
       await connect();
       check?.();
