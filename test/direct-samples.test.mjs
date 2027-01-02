@@ -153,3 +153,41 @@ test('an early group arrival revokes the old map before the batch is admitted', 
   h.early({ ...group, text: '尚未入站' });
   assert.equal(h.seen[0].map.size, 0);
 });
+
+// Model the event emitted by flushNotices after the earlier turn settles.
+// A device call on the notice itself must never receive the owner's map.
+for (const [name, address, changed, preserve] of [
+  ['automatic', {}, undefined, true],
+  ['explicitly unaddressed', { replyTo: '' }, undefined, true],
+  ['addressed to the owner', { replyTo: 'owner' }, undefined, false],
+  ['addressed to a group', { replyTo: 'group:7' }, undefined, false],
+  ['after changing the owner', {}, 'owner', false],
+  ['after changing the bot', {}, 'selfId', false],
+]) {
+  test('a phone notice ' + name + ' cannot borrow a private comparison', async t => {
+    const h = await setup(t, [call('prior'), null, call('notice', 'phone_look'), null, call('again')]);
+    await h.hear();
+    const prior = h.seen[0].map;
+    assert.equal(prior.get(hidden), sample);
+    const original = h.qq[changed];
+    if (changed) h.qq[changed] = '9';
+    await h.runtime.deliver({ kind: 'notice', label: '手机通知', text: '日历更新', ...address });
+    await h.idle(4);
+    const notice = h.requests[2].messages.find(m => m.role === 'user' &&
+      m.content.some(b => b.text?.includes('日历更新')));
+    assert.equal(notice.source.replyTo, address.replyTo ?? '');
+    assert.equal(notice.source.place, '');
+    assert.equal(h.seen[1].map, undefined);
+    assert.equal(h.seen[1].previous, undefined);
+    assert.equal(prior.get(hidden), preserve ? sample : undefined);
+    if (changed) h.qq[changed] = original;
+    await h.hear();
+    assert.equal(h.seen.length, 3);
+    const resumed = h.seen[2];
+    assert(resumed.map instanceof Map);
+    assert.equal(resumed.map === prior, preserve);
+    assert.equal(resumed.previous, preserve ? sample : undefined);
+    assert.doesNotMatch(JSON.stringify([h.requests, h.audit]), /LOCAL-ONLY-SAMPLE/);
+    assert.doesNotMatch(readFileSync(join(h.home, 'dsh-dot-direct.json'), 'utf8'), /LOCAL-ONLY-SAMPLE/);
+  });
+}

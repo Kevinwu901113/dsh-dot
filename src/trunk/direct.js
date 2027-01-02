@@ -268,9 +268,14 @@ export function createDirect(ctx, {
         turn.inputs ??= new Set();
         turn.inputs.add(arrival.id);
       } else turn.inputs = undefined;
+      // The phone can report an event without opening a conversation.
+      // Keep the owner's last sample private and dormant. Access still
+      // requires a verified owner at execution and again at completion.
+      const ambient = e.kind === 'notice' && !e.from && !e.place && e.replyTo === '';
+      if (samples && (samples.identity !== captured || samples.owner !== owner || !q?.connected)) clearSamples();
       if (turn.experience && observationOwner() === turn && q?.connected) {
         samples ??= { identity: captured, owner, map: new Map() };
-      } else clearSamples();
+      } else if (!ambient) clearSamples();
       observed(e, recalled);
       audit('direct-admitted', { kind: e.kind, version: history.version, idle: !!idle });
       changed();
