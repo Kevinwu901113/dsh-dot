@@ -145,6 +145,28 @@ export function createPhoneTools(options) {
   return deviceTools(() => phoneView(options));
 }
 
+// A preview is local to this invocation. Its reader never touches the device.
+function progress(exec) {
+  if (!exec?.dotObserve) return;
+  let latest = '', hasScreen = false;
+  const read = () => {
+    if (exec.signal?.aborted || exec.dotCurrent?.() === false || exec.dotPrivate?.() === false) return '';
+    return latest;
+  };
+  return (text, screen = false) => {
+    // Direct falls back to the first observation for an empty preview.
+    // Invalidate only a previously visible screen, without disclosing the new one.
+    if (!text && !hasScreen) return;
+    hasScreen = screen && !!text;
+    text ||= JSON.stringify({ screenAvailable: false });
+    if (text === latest) return;
+    latest = text;
+    try {
+      if (read()) exec.dotObserve(text, read);
+    } catch { /* A failed observer must not change an action's outcome. */ }
+  };
+}
+
 function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now, settle = { firstMs: 150, gapMs: 150, maxMs: 1200, againMs: 300 }, audit = () => {}, secret = null }) {
   let latest = null;
   let shown = null;  // the screen last given: its numbers are the ones a hand may use
@@ -176,7 +198,7 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
    * are short (most of an action's time was this); a screen that settles as the very one from before the action — it
    * may not have begun to change yet — is given againMs more, once, and read again.
    */
-  async function settled({ opening } = {}) {
+  async function settled({ opening, report } = {}) {
     const prior = sigOf(latest);
     // Android can go quiet between windows. A link can choose its own destination.
     const pending = (s) => opening && (!s.app || (opening.pkg && s.app.pkg !== opening.pkg));
@@ -190,6 +212,8 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
         const [left, top, right, bottom] = r.bounds ?? [];
         const inset = opening && left > 0 && top > 0 && right < s.size.width && bottom < s.size.height;
         if (!s.busy && !s.scroll && (pending(s) || inset || s.view.list.length && sigOf(s) === prior) && settle.againMs > 0) {
+          if (pending(s)) report?.();
+          else observeScreen(s, report);
           await sleep(settle.againMs);
           r = await backend.settle().catch(() => null);
           if (r?.items) s = await take(r);
@@ -201,6 +225,8 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
     let a = await read(), again = false;
     const end = now() + settle.maxMs;
     while (now() < end) {
+      if (pending(a)) report?.();
+      else observeScreen(a, report);
       await sleep(settle.gapMs);
       const b = await read();
       if (a.view && sigOf(a) === sigOf(b)) {
@@ -214,6 +240,19 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
   }
 
   const appLine = (app) => (!app ? said('app.unknown') : app.name && app.name !== app.pkg ? said('app', { name: app.name, pkg: app.pkg }) : app.pkg);
+  // Interim screens do not replace shown or grant new numbered addresses.
+  // Keep the foreground labels and their actual positions, never form values.
+  const visible = (r, item) => item && item.window === r.window && !item.password && !isField(item);
+  function screenPreview(r) {
+    if (!r.app || !r.view?.list.length || r.items.some(item => item.password)) return;
+    const fields = new Set(r.items.filter(isField).map(item => item.control).filter(Boolean));
+    const lines = r.view.list.filter(item => visible(r, item) && !fields.has(item.control))
+      .map(item => itemLine({ ...item, n: undefined }));
+    if (lines.length) return [appLine(r.app), r.busy && said('busy'), ...lines].filter(Boolean).join('\n');
+  }
+  function observeScreen(r, report) {
+    report?.(screenPreview(r), true);
+  }
   const geometry = (r) => `${r.size.width}x${r.size.height}/${r.size.rotation}`;
   const sigOf = (r) => (r?.view ? `${r.app?.pkg}\n${r.window}\n${geometry(r)}\n${r.view.sig}` : null);
   /** A screen given to her hand: the first line, "nothing changed" when it is the one given last, the elements. */
@@ -233,10 +272,11 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
       said: (key) => key === 'pictured' && r.size.rotation != null ? said('bounds', r.size) : said(key),
     });
   }
-  const done = async (r, first, before, image) => {
+  const done = async (r, first, before, image, report) => {
     const implicit = image == null && r.view && !r.view.list.length;
     const out = { text: give(r, first, before, image || implicit) };
     if (!implicit && !image) return out;
+    observeScreen(r, report);
     const result = await picture(out, r, true);
     if (result.image && before?.frame?.data.equals(result.image.data)) {
       if (image) return { ...result, text: result.text + '\n' + said('frame.same') };
@@ -474,22 +514,26 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
   }
 
   const tools = {
-    async phone_look(a) {
+    async phone_look(a, _act, report) {
       const r = await read();
       const t = has(a.zoom) ? await resolve(a.zoom, r) : null;
       if (t?.why) return failOn(r, t);
       const image = a.image ?? (r.view && !r.view.list.length);
       const previous = shown;
       const out = { text: give(r, '', shown, !!t || image) };
+      if (t || image) observeScreen(r, report);
       if (t) {
         const w = Math.max(360, (t.item?.w ?? 0) * 1.5), h = Math.max(360, (t.item?.h ?? 0) * 1.5);
         const area = { x: Math.max(0, t.x - w / 2), y: Math.max(0, t.y - h / 2), w, h };
         const same = previous && sameWindow(previous, r) && geometry(previous) === geometry(r);
+        const recognized = r.frame;
         if (same && previous.frame) r.frame = previous.frame;
         // On a canvas the label beside a button can change independently of the button.
         // Cut the detail and its context from one exposure. Keep the overview for other points.
         const canvas = r.view && !r.view.list.length && backend.sameRegion && (r.frame || r.window != null);
-        const source = canvas && await backend.picture(r.size);
+        // A text target on a canvas was just recognized on this exposure.
+        // The retained overview belongs to an earlier call and is only a comparison basis.
+        const source = canvas && (recognized ?? await backend.picture(r.size));
         let region = area;
         const crop = same && previous.crop;
         const prior = crop?.source && crop.y === area.y && crop.h === area.h ? crop.source : r.frame;
@@ -508,7 +552,7 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
       }
       return image ? picture(out, r, false) : out;
     },
-    async phone_tap(a, act) {
+    async phone_tap(a, act, report) {
       const before = shown, r = await read();
       const t = await resolveTap(a, r);
       if (t.why) return failOn(r, t);
@@ -517,7 +561,12 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
       else if (a.twice) await act('doubleTap', t.x, t.y);
       else await act('tap', t.x, t.y);
       const action = s ? 'tapped.hold' : a.twice ? 'tapped.twice' : r.view?.list.length ? 'tapped' : 'tapped.once';
-      const out = await done(await settled(), said(action, { what: label(t), s }), before, a.image);
+      const item = t.item ?? t.under;
+      const point = said('point', t);
+      const named = visible(r, item) && !r.items.some(i => i.password || (isField(i) && i.control && i.control === item.control));
+      const target = named ? itemLine({ ...item, n: undefined }) : point;
+      report?.(said(action, { what: named && (item.x !== t.x || item.y !== t.y) ? point + ' ' + target : target, s }));
+      const out = await done(await settled({ report }), said(action, { what: label(t), s }), before, a.image, report);
       // Keep the actual target, never the screen, a nearby label or a field's contents.
       const what = t.item && !t.item.password && !isField(t.item) ? itemLine(t.item) : said('point', t);
       return { ...out, receipt: said(action, { what, s }) };
@@ -559,7 +608,7 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
       const out = await done(await settled(), where + result, before);
       return v.submitted ? { ...out, receipt: said('key.enter') } : out;
     },
-    async phone_swipe(a, act) {
+    async phone_swipe(a, act, report) {
       const before = shown;
       let r = await read();
       const from = has(a.on) ? await resolve(a.on, r) : null;
@@ -575,7 +624,7 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
         const hold = holdDuration(a.hold), move = sec(a.seconds, MOVE_MAX_S), stay = sec(a.stay, HOLD_MAX_S);
         if (!via.length && !hold && !move && !stay) {
           await act('drag', from.x, from.y, to.x, to.y);
-          return done(await settled(), said('dragged', { from: label(from), to: label(to) }), before);
+          return done(await settled({ report }), said('dragged', { from: label(from), to: label(to) }), before);
         }
         if (typeof backend.gesture !== 'function') return fail(r, 'gesture.none');
         // With the finger still down at the end, the screen is read once: what showed up while dragging (a place to
@@ -584,7 +633,7 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
         const took = await act('gesture', { points: [from, ...via, to].map((p) => ({ x: p.x, y: p.y })), holdMs: hold * 1000, moveMs: move * 1000, stayMs: stay * 1000, beforeUp: async () => { try { held = await read(0); } catch { /* not read: nothing is said of it */ } } });
         const was = new Set((r.view?.all ?? []).map((i) => i.words)), came = [...new Set((held?.view?.all ?? []).map((i) => i.words).filter((w) => w && !was.has(w)))].slice(0, 8);
         const line = (came.length ? `${said('gesture.during', { list: came.map((w) => `「${head(w, 20)}」`).join('、') })} ` : '') + said('gestured', { from: label(from), to: label(to), hold: hold ? said('gesture.hold', { s: hold }) : '', via: via.length ? said('gesture.via', { n: via.length }) : '', stay: stay ? said('gesture.stay', { s: stay }) : '', took: (Number(took) / 1000).toFixed(1) });
-        return done(await settled(), line, before);
+        return done(await settled({ report }), line, before);
       }
       const dir = String(a.direction ?? '');
       if (!DIRECTIONS.includes(dir)) return fail(r, 'bad.direction');
@@ -592,7 +641,8 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
       const swipe = () => act('swipe', ...stroke(dir, a.distance, from));
       if (!has(a.until)) {
         await swipe();
-        const next = await settled();
+        report?.(said('swiped', { where }));
+        const next = await settled({ report });
         let line = said('swiped', { where });
         if (sameWindow(r, next) && !next.busy && next.view?.list.length) {
           const range = scrollRange(next);
@@ -608,9 +658,11 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
         n++;
         const next = await settled();
         if (!sameWindow(r, next)) return fail(next, 'until.moved', { where, n });
+        const rotated = geometry(r) !== geometry(next);
         const same = sigOf(next) === sigOf(r);
         r = next;
         if (match(r, until)) break;
+        if (rotated) return fail(r, 'until.unknown', { where, n, text: until });
         const range = scrollRange(r);
         if (range && (dir === 'down' && range.last === range.total || dir === 'up' && range.first === 1)) {
           return fail(r, 'until.range', range);
@@ -618,16 +670,19 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
         const [, , , dx, dy] = r.scroll ?? [];
         if (r.busy || !r.view?.list.length) return fail(r, 'until.unknown', { where, n, text: until });
         if (same && !(dir === 'down' || dir === 'up' ? dy : dx)) return fail(r, 'until.end', { where, n, text: until });
+        if (n < UNTIL_MAX) observeScreen(r, report);
       }
       const item = match(r, until);
       if (item) return done(r, found(r, said('until.found', { where, n, text: until }), item), before);
       return fail(r, 'until.not', { where, n, text: until });
     },
-    async phone_key(a, act) {
+    async phone_key(a, act, report) {
       const before = shown, key = String(a.key ?? '');
       if (!KEYS[key]) return fail(await read(), 'bad.key');
       await act('key', KEYS[key]);
-      const line = said(`key.${key}`), out = await done(await settled(), line, before);
+      const line = said(`key.${key}`);
+      report?.(line);
+      const out = await done(await settled({ report }), line, before);
       return key === 'enter' ? { ...out, receipt: line } : out;
     },
     async phone_open(a, act, report) {
@@ -635,7 +690,7 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
       if (has(a.link)) {
         if (!latest) await read();
         await act('openLink', String(a.link));
-        return done(await settled({ opening: {} }), said('opened.link', { link: String(a.link) }), before, a.image);
+        return done(await settled({ opening: {}, report }), said('opened.link', { link: String(a.link) }), before, a.image, report);
       }
       if (!has(a.app)) return fail(await read(), 'open.what');
       const list = await apps(0);
@@ -650,7 +705,7 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
       // The launch request returned. A subsequent screen will tell us
       // which app is actually in front, even if the request was redirected.
       report?.(JSON.stringify({ launchReturned: f.app.pkg }));
-      return done(await settled({ opening: f.app }), said(a.fresh ? 'requested.fresh' : 'requested', { app: appLine(f.app) }), before, a.image);
+      return done(await settled({ opening: f.app, report }), said(a.fresh ? 'requested.fresh' : 'requested', { app: appLine(f.app) }), before, a.image, report);
     },
     async phone_wait(a, _check, report) {
       const before = shown;
@@ -671,6 +726,10 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
       }
       for (;;) {
         r = await read();
+        // A hidden frame can spend time in OCR or end the wait at once.
+        // Withdraw the old reading before either path can yield.
+        const preview = report && screenPreview(r);
+        if (!preview) report?.();
         // Once a picture supplied evidence, keep checking it even if an unrelated native label appears.
         const visual = r.view && (!r.view.list.length || previous != null);
         if (visual && backend.recognize) {
@@ -688,14 +747,11 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
         const readable = r.view && (!visual || lines?.length);
         if ((!want || here) && (!gone || (seen && sameWindow(seen, r) && readable && !still))) {
           const line = said('wait.met', { what, s: Math.round((now() - start) / 1000) });
-          return done(r, typeof here === 'string' ? line + '\n' + said('read.match', { text: here }) : found(r, line, here), before, a.image);
+          return done(r, typeof here === 'string' ? line + '\n' + said('read.match', { text: here }) : found(r, line, here), before, a.image, report);
         }
         const left = limit * 1000 - (now() - start);
         if (left <= 0 || (visual && !backend.recognize) || (seen && !sameWindow(seen, r))) break;
-        if (report && r.view?.list.length) {
-          report([appLine(r.app), screenText(r.view)].join('\n'));
-          report = undefined;
-        }
+        if (preview) report(preview, true);
         await sleep(Math.min(left, box ? 25 : backend.settle ? 140 : 1000));
       }
       if (!r.view?.list.length || (gone && !seen)) {
@@ -755,7 +811,7 @@ function phoneView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r, m
         else if (check) args.push(check);
         return backend[method](...args);
       };
-      try { return await tools[tool](a, act, exec?.dotObserve); } catch (err) {
+      try { return await tools[tool](a, act, progress(exec)); } catch (err) {
         audit({ kind: 'phone-tool-error', tool, error: String(err?.message ?? err).slice(0, 300) });
         const r = await read(), why = String(err?.message ?? err).split('\n')[0].slice(0, 200);
         if (err?.unknown) return { ...await done(r, why, shown, a.image), error: true, receipt: why };

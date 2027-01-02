@@ -157,11 +157,15 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
     return { ...r, tabs: r.tabs ?? [], downloads: r.downloads ?? [], view: r.tree ? outline(r.tree) : null };
   }
   /** After an action: the page once it has loaded what the action started (bounded by the backend). */
-  async function settled() {
-    try { await backend.settle?.(); } catch (err) {
+  async function settled(check) {
+    try { await backend.settle?.(check); } catch (err) {
+      if (err?.code === 'DOT_STALE') throw err;
       if (err?.code === 'DOT_BROWSER_CONNECT') return { connectionError: err };
     }
-    return read(undefined, true);
+    check?.();
+    const result = await read(check, true);
+    check?.();
+    return result;
   }
 
   const sigOf = (r) => (r?.view ? `${r.url}\n${r.view.sig}` : null);
@@ -214,7 +218,8 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
     const rest = !r.view ? [r.dialog ? said('dialog.held') : said('unread')] : body === 'page' ? pageLines(r, LOOK_MAX) : pageLines(r, ACT_MAX, true);
     return [...(first ? [first] : []), ...top(r), ...(same ? [said('same')] : []), ...rest].join('\n');
   }
-  const done = (r, first, before) => ({ ...(r.connectionError ? { error: true } : {}), text: give(r, first, { before }) });
+  const done = (r, first, before) => ({ ...(r.connectionError ? { error: true } : {}),
+    text: give(r, first, { before }), picture: r.picture });
   const fail = (r, why, vars) => ({ error: true, text: give(r, said(why, vars), { before: null }) });
   const failOn = (r, t) => {
     const out = fail(r, t.why, t.vars);
@@ -342,7 +347,7 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
   }
 
   const tools = {
-    async browser_open(a, check, report) {
+    async browser_open(a, check, report, signal, bind) {
       const before = shown;
       if (has(a.tab)) {
         const r = await read(check);
@@ -351,8 +356,13 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
         const tab = tabAt(r, i - 1);
         if (!tab) return { error: true, text: give(r, '没切换：标签页列表已变化，请按当前编号重新选择。', { before: null }) };
         check();
-        await backend.switchTab(i - 1, check, tab.pageId);
-        return done(await settled(), said('tab.switched', { n: i }), before);
+        const current = await backend.switchTab(i - 1, check, tab.pageId);
+        const after = await settled(typeof current === 'function' ? current : undefined);
+        if (signal?.aborted) check();
+        if (!after.connectionError && (after.pageId !== tab.pageId || after.tab !== i - 1)) {
+          return { error: true, text: '切换期间标签页已变化，无法确认原页面。' };
+        }
+        return done(after, said('tab.switched', { n: i }), before);
       }
       const raw = String(a.url ?? '').trim();
       if (['back', 'forward', 'reload'].includes(raw)) {
@@ -363,9 +373,10 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
       const url = normalUrl(raw);
       if (!url) return fail(await read(), raw ? 'open.bad' : 'open.what', { url: raw });
       check();
-      if (a.new_tab) await backend.newTab(url, check, report);
-      else await backend.open(url, check, report);
-      return done(await settled(), said(a.new_tab ? 'opened.tab' : 'opened', { url }), before);
+      const guard = await backend[a.new_tab ? 'newTab' : 'open'](url, check, report, bind);
+      const after = await settled(guard?.check);
+      if (signal?.aborted) check();
+      return done(after, said(a.new_tab ? 'opened.tab' : 'opened', { url }), before);
     },
     async browser_look(a, check) {
       const r = await read(check);
@@ -454,21 +465,34 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
         if (exec?.dotCurrent?.() !== false && !exec?.signal?.aborted) return;
         throw Object.assign(new Error('判断已失效，暂停旧操作'), { code: 'DOT_STALE' });
       };
+      let guard;
       try {
         check();
-        const out = await tools[tool](a, check, exec?.dotObserve);
+        const bind = owner => { guard = owner; };
+        const { picture, ...out } = await tools[tool](a, check, exec?.dotObserve, exec?.signal, bind);
         return tool !== 'browser_look' && a.image === true && !out.error
-          ? withPicture(out, { backend, name: 'browser-page', said, optional: true }) : out;
+          ? await withPicture(out, { backend: picture ? { picture } : backend, name: 'browser-page', said, optional: true }) : out;
       } catch (err) {
         if (err?.code === 'DOT_STALE') return { error: true, text: err.message };
+        if (exec?.signal?.aborted) return { error: true, text: '判断已失效，暂停旧操作' };
         if (err?.code === 'DOT_BROWSER_CONNECT') {
           audit({ kind: 'browser-tool-error', tool, error: err.code, stage: err.stage });
-          if (exec?.dotCurrent?.() === false || exec?.signal?.aborted) return { error: true, text: '判断已失效，暂停旧操作' };
+          if (exec?.dotCurrent?.() === false) return { error: true, text: '判断已失效，暂停旧操作' };
           const detail = tool === 'browser_open' ? '尚未开始导航。' : '未能读取页面。';
           return { error: true, text: `${err.message}，${detail}` };
         }
         audit({ kind: 'browser-tool-error', tool, error: String(err?.message ?? err).slice(0, 300) });
-        return { error: true, text: give(await read(undefined, true), explain(err), { before: null }) };
+        try {
+          guard?.check();
+          const page = await read(guard?.check, true);
+          guard?.check();
+          if (exec?.signal?.aborted) check();
+          return { error: true, text: give(page, explain(err), { before: null }) };
+        } catch {
+          return { error: true, text: '操作已失效，无法确认原页面。' };
+        }
+      } finally {
+        guard?.release();
       }
     },
     lands,

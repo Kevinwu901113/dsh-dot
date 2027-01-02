@@ -9,6 +9,8 @@
 // (DOM.setFileInputFiles), never read here. A dialog the page opens is held open until she answers it; a file chooser
 // is caught instead of opening on the desktop.
 
+import { head } from '../cut.js';
+
 const ACTION_MS = 5_000, NAV_MS = 30_000, SETTLE_MS = 3_000;
 
 // Transport errors can include the debugger URL, request headers and call log.
@@ -123,16 +125,30 @@ async function attach({ url, headers }, chromium) {
  */
 export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/home/gem/Downloads', logger = console, load = async () => ({ chromium: (await import('playwright-core')).chromium, attach }) }) {
   let browser = null, context = null, connecting = null, active = null, unavailableTabs = 0;
-  const pageIds = new WeakMap();
+  let navigation;
+  function select(p) {
+    if (active !== p) navigation?.invalidate();
+    active = p;
+  }
+  const pageIds = new WeakMap(), documents = new WeakMap();
   const dialogs = new Map(), choosers = new Map(); // page → the dialog / file chooser it holds open
   const saved = new Map(); // download guid → { id, name, path, state }
 
   function watch(p) {
     pageIds.set(p, Symbol());
-    p.on('dialog', (d) => { dialogs.set(p, d); });
+    documents.set(p, Symbol());
+    p.on('dialog', (d) => {
+      dialogs.set(p, d);
+      if (active === p) navigation?.retire();
+    });
     p.on('filechooser', (fc) => { choosers.set(p, fc); });
-    p.on('framenavigated', (f) => { if (f === p.mainFrame()) choosers.delete(p); });
-    p.on('close', () => { dialogs.delete(p); choosers.delete(p); if (active === p) active = null; });
+    p.on('framenavigated', (f) => {
+      if (f !== p.mainFrame()) return;
+      documents.set(p, Symbol());
+      if (active === p) navigation?.commit();
+      choosers.delete(p);
+    });
+    p.on('close', () => { dialogs.delete(p); choosers.delete(p); if (active === p) select(null); });
   }
 
   async function connect(opening = false) {
@@ -145,11 +161,11 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
       const { browser: b, unavailableTabs: missing = 0 } = opening && openConnection
         ? await openConnection(address, chromium)
         : { browser: await chromium.connectOverCDP(address.url, { headers: address.headers, timeout: 15_000 }) };
-      b.on('disconnected', () => { if (browser === b) { browser = null; context = null; active = null; } });
+      b.on('disconnected', () => { if (browser === b) { select(null); browser = null; context = null; } });
       const ctx = b.contexts()[0] ?? await b.newContext();
       for (const p of ctx.pages()) watch(p);
       // A page an action opens (a link to a new tab, a popup) is where she is now.
-      ctx.on('page', (p) => { watch(p); active = p; });
+      ctx.on('page', (p) => { watch(p); select(p); });
       try {
         const s = await b.newBrowserCDPSession();
         s.on('Browser.downloadWillBegin', (e) => { saved.set(e.guid, { id: e.guid, name: e.suggestedFilename, path: `${downloads}/${e.suggestedFilename}`, state: 'inProgress' }); });
@@ -164,6 +180,7 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
   async function history(method, check) {
     const p = await page(check);
     check?.();
+    navigation?.invalidate();
     await p[method]({ waitUntil: 'domcontentloaded', timeout: NAV_MS });
   }
 
@@ -174,7 +191,7 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
     check?.();
     // A reduced tab list cannot identify the previously active page.
     if (unavailableTabs && !opening) throw new Error('当前页面不可用，请打开新页面');
-    active = (!unavailableTabs && pages().at(-1)) || await context.newPage();
+    select((!unavailableTabs && pages().at(-1)) || await context.newPage());
     return active;
   }
   // A locator can outlive the caller's authority during page acquisition.
@@ -184,10 +201,11 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
     check?.();
     return action(control);
   }
-  async function pictureOf(p, url = p.url()) {
-    if (p.url() !== url) throw new Error('page changed');
+  async function pictureOf(p, url = p.url(), document = documents.get(p)) {
+    const matches = () => !p.isClosed() && p.url() === url && documents.get(p) === document;
+    if (!matches()) throw new Error('page changed');
     const data = await p.screenshot({ type: 'jpeg', quality: 70, timeout: 10_000 });
-    if (p.url() !== url) throw new Error('page changed');
+    if (!matches()) throw new Error('page changed');
     return { data, mediaType: 'image/jpeg' };
   }
   /**
@@ -227,65 +245,171 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
 
   // The main document's HTTP response precedes DOM readiness. Listen only
   // during this navigation and let the original goto own the final outcome.
-  async function navigate(p, url, report) {
+  async function navigate(p, url, check, report, bind) {
+    navigation?.invalidate();
     const goto = () => p.goto(url, { waitUntil: 'domcontentloaded', timeout: NAV_MS });
-    if (!report || typeof p.off !== 'function') return goto();
+    if (!bind && (!report || typeof p.off !== 'function')) return goto();
+    const target = new URL(url);
+    target.hash = '';
+    const lifetime = new AbortController();
+    let firstRequest, responseUrl, info, latest;
+    let committed = false, reading = false, loaded = false, sameOrigin = true, retired = false;
+    const bound = () => !lifetime.signal.aborted && active === p && !p.isClosed();
+    const live = () => {
+      if (retired || !bound() || dialogs.has(p)) return false;
+      try { check?.(); return true; } catch { return false; }
+    };
+    const preview = () => live() ? latest : JSON.stringify({ ...info, invalidated: true });
+    const publish = fields => {
+      latest = JSON.stringify(fields);
+      report(latest, preview);
+    };
+    const release = () => {
+      if (navigation === owner) navigation = undefined;
+      lifetime.abort();
+    };
+    const retire = () => {
+      if (retired) return;
+      retired = true;
+      if (info) publish({ ...info, invalidated: true });
+    };
+    const revoke = () => {
+      if (lifetime.signal.aborted) return;
+      release();
+      retire();
+    };
+    const main = request => request.isNavigationRequest() && request.frame() === p.mainFrame();
+    const start = request => {
+      try {
+        if (!main(request) || request.redirectedFrom()) return;
+        if (firstRequest || request.url() !== target.href) return revoke();
+        firstRequest = request;
+      } catch { revoke(); }
+    };
+    const matchingPage = () => {
+      if (!live() || !committed || !responseUrl) return false;
+      try {
+        const current = new URL(p.url());
+        current.hash = '';
+        return current.href === responseUrl;
+      } catch { return false; }
+    };
+    // Read only the visible main document, without collecting form values,
+    // iframe contents or granting any of the regular snapshot's control refs.
+    async function observe() {
+      if (reading || !firstRequest || !info || !sameOrigin ||
+          typeof p.locator !== 'function' || !matchingPage()) return;
+      reading = true;
+      const beforeLoad = !loaded;
+      try {
+        const text = await p.locator('body').evaluate(body => {
+          const doc = body.ownerDocument;
+          if (doc.visibilityState !== 'visible' || !body.isConnected || doc.body !== body) return '';
+          if (!body.checkVisibility?.({ visibilityProperty: true, opacityProperty: true })) return '';
+          return body.innerText.slice(0, 1200).trim();
+        }, undefined, { timeout: 250, signal: lifetime.signal });
+        if (!matchingPage()) return;
+        if (typeof text === 'string' && text.trim()) {
+          publish({ ...info, text: head(text, 1200) });
+          return;
+        }
+      } catch { /* A missing or stalled document cannot delay the navigation. */ }
+      reading = false;
+      if (beforeLoad && loaded) void observe();
+    }
+    const owner = {
+      invalidate: revoke, release, retire,
+      // A new utterance retires a preview without changing the page that
+      // produced the already admitted navigation's final receipt.
+      check() {
+        if (!bound()) throw Object.assign(new Error('导航期间页面已变化，无法确认原页面'), { code: 'DOT_STALE' });
+      },
+      commit() {
+        if (committed) return revoke();
+        committed = true;
+        void observe();
+      },
+    };
+    const ready = () => { loaded = true; void observe(); };
     const receive = response => {
       try {
         const request = response.request();
-        if (!request.isNavigationRequest() || request.frame() !== p.mainFrame()) return;
+        if (!live() || !main(request)) return;
         const status = response.status();
         if (status >= 300 && status < 400) return;
         // The user can navigate the same tab. Only follow this request's
         // redirect chain, comparing URLs before the fragment is applied.
         let first = request;
-        for (let prior; (prior = first.redirectedFrom());) first = prior;
-        const target = new URL(url);
-        target.hash = '';
-        if (first.url() !== target.href) return;
+        let trusted = true;
+        for (let prior; (prior = first.redirectedFrom());) {
+          first = prior;
+          if (new URL(first.url()).origin !== target.origin) trusted = false;
+        }
+        if (first.url() !== target.href || (firstRequest && firstRequest !== first)) return;
+        if (info) return revoke();
         const final = new URL(response.url());
         if (final.protocol === 'http:' || final.protocol === 'https:') {
-          report(JSON.stringify({ httpStatus: status, origin: final.origin }));
+          final.hash = '';
+          sameOrigin = trusted && final.origin === target.origin;
+          responseUrl = final.href;
+          info = { httpStatus: status, origin: final.origin };
+          publish(info);
+          void observe();
         }
       } catch { /* an unavailable frame cannot supply observation evidence */ }
     };
-    p.on('response', receive);
-    try { await goto(); } finally { p.off('response', receive); }
+    const events = report && typeof p.off === 'function' ? { request: start, response: receive, domcontentloaded: ready } : {};
+    navigation = owner;
+    bind?.(owner);
+    for (const [event, handler] of Object.entries(events)) p.on(event, handler);
+    try {
+      await goto();
+      return owner;
+    } catch (err) {
+      if (!bind) release();
+      throw err;
+    } finally {
+      for (const [event, handler] of Object.entries(events)) p.off(event, handler);
+    }
   }
 
   return {
     ready,
     async read(check) {
       const p = await page(check);
+      check?.();
+      const document = documents.get(p);
       const all = pages();
       const d = dialogs.get(p);
       const tabs = await Promise.all(all.map(async (x) => ({ pageId: pageIds.get(x), url: x.url(), title: await titleOf(x) })));
+      check?.();
       const base = { pageId: pageIds.get(p), unavailableTabs, url: p.url(), title: tabs[all.indexOf(p)]?.title ?? '', tabs, tab: Math.max(0, all.indexOf(p)), dialog: d ? { type: d.type(), message: d.message() } : null, chooser: choosers.has(p), downloads: [...saved.values()].map((x) => ({ ...x })) };
       if (d) return { ...base, tree: null };
       // A popup may become active after the read. Capture the page that supplied the text.
       return { ...base, tree: await p.ariaSnapshotJSON({ mode: 'ai', timeout: ACTION_MS }),
-        picture: () => pictureOf(p, base.url) };
+        picture: () => pictureOf(p, base.url, document) };
     },
-    async settle() {
-      const p = await page();
+    async settle(check) {
+      check?.();
+      const p = await page(check);
       await p.waitForLoadState('domcontentloaded', { timeout: SETTLE_MS }).catch(() => {});
       await new Promise((r) => setTimeout(r, 400));
     },
-    async open(url, check, report) {
+    async open(url, check, report, bind) {
       const p = await page(check, true);
       check?.();
-      await navigate(p, url, report);
+      return navigate(p, url, check, report, bind);
     },
     back: check => history('goBack', check),
     forward: check => history('goForward', check),
     reload: check => history('reload', check),
-    async newTab(url, check, report) {
+    async newTab(url, check, report, bind) {
       await connect(true);
       check?.();
       const p = await context.newPage();
       check?.();
-      active = p;
-      await navigate(p, url, report);
+      select(p);
+      return navigate(p, url, check, report, bind);
     },
     async switchTab(i, check, expectedPageId) {
       await connect();
@@ -293,8 +417,19 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
       if (expectedPageId !== undefined && pageIds.get(p) !== expectedPageId) throw new Error('标签页已改变');
       if (!p) throw new Error(`no tab ${i + 1}`);
       check?.();
-      active = p;
-      await p.bringToFront().catch(() => {});
+      const before = active;
+      try { await p.bringToFront(); }
+      catch { throw Object.assign(new Error('无法确认标签页已切换'), { code: 'DOT_STALE' }); }
+      check?.();
+      if (p.isClosed() || (active !== before && active !== p)) {
+        throw Object.assign(new Error('切换期间标签页已变化'), { code: 'DOT_STALE' });
+      }
+      select(p);
+      return () => {
+        if (active !== p || p.isClosed()) {
+          throw Object.assign(new Error('切换期间标签页已变化'), { code: 'DOT_STALE' });
+        }
+      };
     },
     async click(ref, check) { await act((p) => p.locator(`aria-ref=${ref}`).click({ timeout: ACTION_MS }), check); },
     fill: (ref, text, check) => onControl(ref, check, async l => {
@@ -346,6 +481,6 @@ export function createCdpBrowser({ endpoint, ready = () => '', downloads = '/hom
     },
     async picture() { return pictureOf(await page()); },
     /** Let go of the browser (it keeps running in her computer, pages and all). */
-    async disconnect() { const b = browser; browser = null; context = null; active = null; dialogs.clear(); choosers.clear(); await b?.close().catch(() => {}); },
+    async disconnect() { const b = browser; select(null); browser = null; context = null; dialogs.clear(); choosers.clear(); await b?.close().catch(() => {}); },
   };
 }

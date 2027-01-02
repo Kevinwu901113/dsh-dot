@@ -300,7 +300,9 @@ export function createDirect(ctx, {
   }
   function observe({ callId, name, text }, preview) {
     const batch = [...flight].find(b => b.calls.some(c => c.id === callId && c.name === name));
-    if (!batch || !observable(batch, callId) || partial.has(callId) || closed) return false;
+    if (!batch || !observable(batch, callId) || closed) return false;
+    const prior = partial.get(callId);
+    if (prior && !prior.device) return false;
     if (text === undefined && !batch.input && batch.calls.every(c => c.name === 'read')) {
       batch.input = {};
       inputChanged(batch, callId, batch.openDelay);
@@ -310,30 +312,38 @@ export function createDirect(ctx, {
     // A device observation is useful only while the authorized private
     // operation is still in progress. Its final return supersedes it.
     const device = isPhoneTool(name) || isComputerTool(name);
-    if (device && (!batch.scope.privateAccess || batch.scope.shared)) return false;
-    // The observation belongs to this request only. Read a fresh, bounded copy
-    // when another decision starts. A failed optional preview falls back to the first event.
+    if (device && (!batch.scope.privateAccess || batch.scope.shared ||
+        batch.stages.get(callId)?.phase !== 'executing')) return false;
+    // A missing device preview must never bring a discarded screen back.
     const clipped = '\n[结果过长，后文省略]';
     const bounded = value => {
       if (value.length <= 4096 || (value.length <= 4096 + clipped.length && value.endsWith(clipped))) return value;
       return head(value, 4096) + clipped;
     };
     const initial = bounded(String(text));
-    const read = () => {
+    const read = prior ?? { device };
+    read.previous = undefined;
+    read.latest = () => {
+      if (!preview) return initial;
       try {
-        const latest = preview?.();
-        return typeof latest === 'string' && latest ? bounded(latest) : initial;
-      } catch { return initial; }
+        const value = preview();
+        if (typeof value === 'string' && value) return bounded(value);
+      } catch { /* Optional observation unavailable. */ }
+      return device ? '{"invalidated":true}' : initial;
     };
-    partial.set(callId, read);
+    // One live slot per device call. Replace the sample, not its timer: a
+    // stream of new frames must not indefinitely postpone the next look.
+    if (!prior) partial.set(callId, read);
+    if (read.timer) return true;
     // A confirmed progress message consumes this observation in the same
     // way that a reply to a live read does. Wait for the actual next fact.
     if ((device || batch.foreground) && !batch.input) batch.input = {};
-    const timer = setTimeout(() => {
+    read.timer = setTimeout(() => {
+      read.timer = undefined;
       if (!flight.has(batch) || partial.get(callId) !== read || !observable(batch, callId)) return;
-      if (device && (current || batch.stages.get(callId)?.phase !== 'executing')) return;
+      if (device && batch.stages.get(callId)?.phase !== 'executing') return;
       // A concurrent request may already contain this exact preview.
-      const latest = read();
+      const latest = read.latest();
       const seen = current?.seen?.get(callId) ?? read.seen;
       if (seen?.stage === batch.stages.get(callId) && seen?.text === latest) return;
       stats.progress++;
@@ -341,15 +351,14 @@ export function createDirect(ctx, {
       // A reply in progress can see this preview after its own receipt.
       const speaking = [...flight].find(b => b.during?.batch === batch && !b.scope.invalid());
       if (speaking) speaking.freshResult = true;
-      else if (batch.foregroundId === callId) {
+      else if (device || batch.foregroundId === callId) {
         // A concurrent answer can use its existing evidence. Recheck this
         // single real observation when the channel is free.
         batch.input.ready = true;
         flush();
       } else changed();
-    }, batch.foreground ? Math.min(batch.openDelay ?? PIPE_SETTLE_MS, FOREGROUND_SETTLE_MS)
+    }, device || batch.foreground ? Math.min(batch.openDelay ?? PIPE_SETTLE_MS, FOREGROUND_SETTLE_MS)
       : batch.openDelay ?? PIPE_SETTLE_MS);
-    batch.timers.push(timer);
     return true;
   }
   // The committed command owns its process until it returns or is stopped.
@@ -394,7 +403,7 @@ export function createDirect(ctx, {
 
   // Once accepted, every possible side effect has a durable call ID. The host
   // checks the same binding again inside tools/execute, after permission waits.
-  async function act(calls, base, exchanges, openDelay, observedInput, recovery, expressing, during) {
+  async function act(calls, base, exchanges, openDelay, observedInput, recovery, expressing, during, validPreview) {
     const admitted = epoch;
     const invalid = () => closed || admitted !== epoch || base.identity !== identity();
     if (expressing && expressing.parts.size) {
@@ -404,13 +413,13 @@ export function createDirect(ctx, {
       controller: new AbortController(), calls, exchanges, openDelay, confirmed: new Set(), timers: [], stages: new Map(),
       retry: !!recovery, during,
       scope: { ...base, speakers: new Set(base.speakers), places: new Set(base.places), invalid,
-        sendCurrent: during?.open },
+        sendCurrent: validPreview },
     };
     const positions = new Map(calls.map((c, i) => [c.id, i]));
     const sends = calls.filter(c => c.name === 'send');
     const currentInput = () => !invalid() && !channel.hasUnread() && !accepting;
     let withheld;
-    const currentHost = () => currentInput() && host.current() && (!during || during.open());
+    const currentHost = () => currentInput() && host.current() && (!validPreview || validPreview());
     const before = ({ callId }) => {
       if (!currentHost()) return inactive;
       const at = positions.get(callId);
@@ -586,7 +595,10 @@ export function createDirect(ctx, {
     } finally {
       clearTimeout(batch.input?.timer);
       for (const timer of batch.timers) clearTimeout(timer);
-      for (const call of calls) partial.delete(call.id);
+      for (const call of calls) {
+        clearTimeout(partial.get(call.id)?.timer);
+        partial.delete(call.id);
+      }
       flight.delete(batch);
       flush();
     }
@@ -662,10 +674,21 @@ export function createDirect(ctx, {
           !memoryCheck({ who: 'her', tool: 'history', input: {} }) ? exchanges.interrupted : undefined;
       }
       if (!records.some(r => r.arrival?.role === 'user')) throw Object.assign(Error('Context too large'), { code: 'INPUT_LIMIT' });
-      // Only the first chunk wakes a decision. Freeze the latest prefix for this request.
+      // Take one snapshot. A later preview stays with its own invocation.
       const snapshot = new Map(kit.passive());
-      for (const [id, read] of partial) snapshot.set(id, read());
       const stages = stagesFor(base);
+      for (const [id, read] of partial) {
+        if (!read.device) snapshot.set(id, read.latest());
+        else if (ownChat(base) && stages.get(id)?.phase === 'executing') {
+          const source = [...flight].find(b => b.stages.has(id))?.scope;
+          if (source && !source.invalid()) snapshot.set(id, read.latest());
+          // Keep earlier evidence in the same private conversation. Never
+          // sample a revoked device or treat an older view as a live one.
+          else if (read.previous && base.inputs && base.inputs === source?.inputs) {
+            snapshot.set(id, { beforeInput: read.previous });
+          }
+        }
+      }
       const observedInput = !held.has('channel') && [...flight].find(b => b.input &&
         (!b.scope.invalid() || (b === wakeup && b.foreground?.())));
       if (observedInput) {
@@ -704,8 +727,11 @@ export function createDirect(ctx, {
       if (snapshot.size) {
         controller.seen = new Map();
         for (const { role, toolCallId } of messages) {
-          if (role === 'tool' && snapshot.has(toolCallId)) {
-            controller.seen.set(toolCallId, { text: snapshot.get(toolCallId), stage: stages.get(toolCallId) });
+          const text = snapshot.get(toolCallId);
+          if (role === 'tool' && typeof text === 'string') {
+            controller.seen.set(toolCallId, { text, stage: stages.get(toolCallId) });
+            const read = partial.get(toolCallId);
+            if (read?.device) read.previous = text;
           }
         }
       }
@@ -754,7 +780,7 @@ export function createDirect(ctx, {
         jobs.length === 1 && jobs[0].callId === id && jobs[0].state === 'running' &&
         controller.seen?.has(id) && !kit.sensitive('bash');
       if (preview) {
-        const changedOutput = () => partial.get(id)?.() !== snapshot.get(id);
+        const changedOutput = () => partial.get(id)?.latest() !== snapshot.get(id);
         during = {
           batch: observedInput,
           open: () => observedInput.foreground() && !changedOutput(),
@@ -774,7 +800,7 @@ export function createDirect(ctx, {
       const receipt = exchange && (draft || sending) &&
         !dirty && !flight.size && !jobs.length && !snapshot.size && !base.truncated && !view.expressed &&
         qq()?.connected && !spend.over() && !atLimit(base.spent, cfg.handTaskTokens) &&
-        afterObservation(base, exchange, messages, history.version, qq()?.owner);
+        afterObservation(base, exchange, messages, history.version, qq()?.owner, records, beforeAction);
       const channelTools = (during || receipt) && schemas.filter(t =>
         t.name === 'send' || t.name === 'quiet' || (preview && t.name === 'job_kill'));
       const expressing = draft && channelTools?.length === 2 && receipt;
@@ -861,6 +887,15 @@ export function createDirect(ctx, {
       if (calls.length < answer.calls.length) audit('direct-prefix', { omitted: answer.calls.length - calls.length });
       if (calls.length) {
         if (available(calls, held)) {
+          // A newer device observation does not kill an in-flight model
+          // request. Check the evidence it actually saw at the effect boundary.
+          const devices = [...controller.seen ?? []].filter(([id]) => partial.get(id)?.device);
+          const visible = devices.length ? () => (!during || during.open()) &&
+            devices.every(([id, seen]) => partial.get(id)?.latest() === seen.text) : during?.open;
+          if (visible && !visible()) {
+            audit('direct-observation-changed', { generation });
+            return;
+          }
           rememberProgress(controller);
           // Only a conversation the model actually saw before acting can
           // stay in view across that operation. Never store the words here.
@@ -868,10 +903,14 @@ export function createDirect(ctx, {
             beforeAction = {
               call: calls[last].id,
               inputs: new Set(messages.filter(m => m.role === 'user').map(m => m.id)),
+              pending: new Set([
+                ...messages.filter(m => m.role === 'tool').map(m => m.toolCallId),
+                ...(!base.shared ? jobs.filter(j => j.state === 'running').map(j => j.callId) : []),
+              ].filter(id => stages.has(id))),
             };
           }
           const run = track(act(calls, base, lookup === 0 ? exchanges : undefined, openDelay,
-            observedInput || interruptedDevice || during?.batch, recovery, expressing, during));
+            observedInput || interruptedDevice || during?.batch, recovery, expressing, during, visible));
           run.catch(err => fault('admission', err));
         } else audit('direct-busy', { count: calls.length });
         return;

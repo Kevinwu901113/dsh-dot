@@ -509,7 +509,7 @@ function overlapStart(rows, cuts, current, account) {
 // A receipt can arrive just before the next utterance. Its native group
 // already has a cut, but the conversation that led to it is still live.
 // Only inputs admitted in this exchange can move that cut back.
-function sameOwner(source, self, place) {
+export function sameOwner(source, self, place) {
   return trunkInput(source) && source.self === self &&
     (source.place === 'dsh' && source.replyTo === 'owner' ||
      source.place === place && source.replyTo === place);

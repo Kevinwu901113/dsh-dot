@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
+import { rejectReason } from '../memory-main/store.js';
 import { isComputerTool, isPhoneTool, QQ_TOOL_PREFIX } from '../tool-prefixes.js';
 import { literalBubbles, placeKey } from './channel.js';
+import { sameOwner } from './direct-history.js';
 import { WEB_TOOLS } from '../web/web.js';
 import { textOf } from './probe.js';
 
@@ -44,10 +46,42 @@ function confirmedWords(call, actual) {
   return literalBubbles({ ...args, bubbles: actual[0].split('\n') });
 }
 
+const outside = c => deviceResult(c) || WEB_TOOLS.includes(c.name) || c.name === 'job_output';
+
+// Follow the actual invocation through an interruption in the same private
+// exchange. A receipt proves what happened, without reviving an old grant.
+function crossing(base, records, returns) {
+  if (!returns?.length || returns.some(r => r.isError !== false) ||
+      !base.inputs?.has(base.material.id) || base.opened.size || base.interrupted ||
+      base.shared || !base.privateAccess) return;
+  const start = records.findIndex(row => row.actions?.some(c => c.id === returns[0].toolCallId));
+  if (start < 0 || !records[start].actions.every(outside)) return;
+  const origin = records.slice(0, start).findLast(row => row.arrival?.role === 'user')?.arrival;
+  const span = records.slice(start);
+  const inputs = [origin, ...span.filter(row => row.arrival?.role === 'user').map(row => row.arrival)];
+  if (inputs.length < 2 || inputs.at(-1).id !== base.material.id ||
+      !inputs.every(input => input && base.inputs.has(input.id) && sameOwner(input.source, base.self, base.owner) &&
+        input.content.every(b => b.type === 'text' && rejectReason(b.text) !== 'secret')) ||
+      span.some(row => row.sensitive?.length)) return;
+  return { span, inputs, batch: records[start].actions };
+}
+
+// Only a subsequent decision that actually saw the pending calls can open a
+// new send-or-quiet choice. A late result alone cannot do so.
+function crossedBatch(base, records, messages, choice, calls, returns) {
+  if (!choice?.pending?.size || !calls.some(c => c.id === choice.call) || !calls.every(outside) ||
+      returns.some(r => !choice.pending.has(r.toolCallId))) return;
+  const live = crossing(base, records, returns);
+  if (!live || live.span.some(row => row.actions?.some(c => !outside(c)) ||
+      (row.arrival && row.arrival.role !== 'user'))) return;
+  const visible = new Set(messages.filter(m => m.role === 'user').map(m => m.id));
+  if (live.inputs.every(input => choice.inputs.has(input.id) && visible.has(input.id))) return live.batch;
+}
+
 // Only a completed outside observation can leave its communication open.
 // Derive this from the same visible exchange, never from a remembered plan,
 // another speaker, private text or the success of internal bookkeeping.
-export function afterObservation(base, since, messages, version, owner) {
+export function afterObservation(base, since, messages, version, owner, records, choice) {
   if (base.vault.size || !since.at(-1)?.returns || since.some(r => r.sensitive?.length)) return;
   // A send can only reflect observations available when it was chosen.
   // An acknowledgement can arrive on either side of a new result.
@@ -58,9 +92,9 @@ export function afterObservation(base, since, messages, version, owner) {
   if (base.acknowledged && prefix?.revision !== version) return;
   const observed = new Set(since[at].returns.map(m => m.toolCallId));
   const calls = since.flatMap(r => r.actions ?? []);
-  const batch = calls.filter(c => observed.has(c.id));
-  const outside = c => deviceResult(c) || WEB_TOOLS.includes(c.name) || c.name === 'job_output';
-  if (batch.length !== observed.size || !batch.some(outside) ||
+  let batch = calls.filter(c => observed.has(c.id));
+  if (!batch.length) batch = crossedBatch(base, records, messages, choice, calls, since[at].returns);
+  if (!batch || batch.length !== observed.size || !batch.every(c => observed.has(c.id)) || !batch.some(outside) ||
       batch.some(c => c.name !== 'send' && !outside(c))) return;
   const visible = new Set(messages.filter(m => m.role === 'tool').map(m => m.toolCallId));
   if (batch.some(c => outside(c) && !visible.has(c.id))) return;
@@ -93,15 +127,35 @@ export function afterObservation(base, since, messages, version, owner) {
   return receipt;
 }
 
+// A confirmed reply can precede the completion of an older operation.
+// Its receipt only narrows a new send selected in this same private input.
+function crossedPrefix(base, records, version) {
+  const returns = records.at(-1)?.returns;
+  const live = crossing(base, records, returns);
+  if (!live || (base.reader && [...base.reader.keys()].some(key => !returns.some(r => r.toolCallId === key)))) return;
+  const latest = live.span.findLastIndex(row => row.arrival?.role === 'user');
+  const since = live.span.slice(latest + 1, -1);
+  const [sent, ...rest] = since.flatMap(row => row.actions ?? []);
+  if (!sent || sent.name !== 'send' || rest.length || since.at(-1)?.units?.length !== 1 ||
+      since.at(-1).units[0] !== sent.id) return;
+  const actual = since.filter(row => row.arrival).map(row => row.arrival);
+  if (!actual.every(({ source }) => source?.form === 'sent' && source.self === base.self &&
+      source.to === base.owner && source.callId === sent.id && !source.picture)) return;
+  const words = confirmedWords(sent, actual.map(m => textOf(m.content)));
+  if (words) return { to: base.owner, parts: new Set([...words, ...actual.map(m => textOf(m.content))]),
+    prefix: { id: sent.id, revision: version, words } };
+}
+
 // Narrow only an actual, immediately repeated delivery. The ordinary
 // executor must see the exact arguments it will validate, write and record.
 export function remaining(calls, base, records, expression, version, owner) {
-  const receipt = expression || base.acknowledged;
+  if (calls.length !== 1 || calls[0].name !== 'send' || !base.material || base.vault.size) return;
+  const crossed = !expression && !base.acknowledged && crossedPrefix(base, records, version);
+  if (!crossed && base.reader?.size) return;
+  const receipt = expression || base.acknowledged || crossed;
   const prefix = receipt?.prefix;
-  if (!prefix || prefix.revision !== version ||
-      calls.length !== 1 || calls[0].name !== 'send' ||
-      !base.material || base.vault.size || base.reader?.size || receipt.to !== base.owner ||
-      (!expression && (records.at(-1)?.units?.length !== 1 || records.at(-1).units[0] !== prefix.id))) return;
+  if (!prefix || prefix.revision !== version || receipt.to !== base.owner ||
+      (!expression && !crossed && (records.at(-1)?.units?.length !== 1 || records.at(-1).units[0] !== prefix.id))) return;
   const args = JSON.parse(calls[0].arguments);
   if (placeKey(args.to ?? base.to, owner) !== receipt.to || !Array.isArray(args.bubbles)) return;
   // One acknowledged write can be quoted whole or as a contiguous run of

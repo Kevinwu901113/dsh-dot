@@ -105,7 +105,7 @@ async function setup(t, steps, install) {
 
 const article = 'https://example.invalid/article?ignored=private-field';
 const app = { pkg: 'org.example.reader', name: '阅读器' };
-function device(t, name, result) {
+function device(t, name, result, advance) {
   const screen = { app, size: { width: 1080, height: 1920 }, items: [{ words: '文章正文', x: 100, y: 200 }] };
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
   t.after(() => release.resolve());
@@ -155,6 +155,7 @@ function device(t, name, result) {
   const tools = mobile ? createPhoneTools({
     backend: phone,
     sleep: async () => {
+      if (advance) return advance(screen);
       entered.resolve();
       await release.promise;
       screen.items = [{ words: '加载结束', x: 100, y: 200 }];
@@ -294,5 +295,46 @@ test('a screen actually seen during a wait is distinct from the awaited change',
   const receipt = h.requests[2].messages.find(m => m.toolCallId === 'wait');
   assert.match(text(receipt), /加载结束/);
   assert.deepEqual(h.peer.map(m => m.value), ['已经看到文章，还在等加载', '加载结束']);
+  assert.equal(d.calls(), 1);
+});
+
+test('a private screen invalidates an earlier phone answer before it can reach the peer', async t => {
+  const hide = Promise.withResolvers(), finish = Promise.withResolvers(), release = Promise.withResolvers();
+  const blocked = Promise.withResolvers(), deciding = Promise.withResolvers();
+  t.after(() => { hide.resolve(); finish.resolve(); release.resolve(); });
+  let reads = 0;
+  const d = device(t, 'phone_wait', undefined, async screen => {
+    if (++reads === 1) {
+      await hide.promise;
+      screen.items = [{ words: 'private-field', x: 100, y: 200, password: true }];
+    } else {
+      blocked.resolve();
+      await finish.promise;
+      screen.items = [{ words: '加载结束', x: 100, y: 200 }];
+    }
+  });
+  const h = await setup(t, [
+    [call('wait', 'phone_wait', { appear: '加载结束' })],
+    async function* () {
+      yield { type: 'block-end', index: 0, block: send('stale', '文章正文') };
+      deciding.resolve();
+      await release.promise;
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+    },
+    [call('quiet', 'quiet')], [send('end', '加载结束')], 'idle',
+  ], d.install);
+  h.hear('看下文章，查完告诉我。');
+  await deciding.promise;
+  hide.resolve();
+  await blocked.promise;
+  release.resolve();
+  await until(() => h.requests.length >= 3, 'no updated state');
+  const state = JSON.parse(text(h.requests[2].messages.find(m => m.toolCallId === 'wait')));
+  assert.deepEqual(JSON.parse(state.partial), { screenAvailable: false });
+  assert.doesNotMatch(JSON.stringify(h.requests[2].messages), /private-field|文章正文/);
+  assert.deepEqual(h.peer, []);
+  finish.resolve();
+  await h.idle(5);
+  assert.deepEqual(h.peer.map(m => m.value), ['加载结束']);
   assert.equal(d.calls(), 1);
 });
