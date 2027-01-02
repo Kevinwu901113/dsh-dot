@@ -841,5 +841,7 @@ export function toolDefs() {
     ['phone_key', 'phone.key-tool', obj({ key: { type: 'string', enum: Object.keys(KEYS) } }, ['key'])],
     ['phone_open', 'phone.open-tool', obj({ app: { type: 'string' }, link: { type: 'string' }, fresh: { type: 'boolean' }, image: { type: 'boolean' } })],
     ['phone_wait', 'phone.wait-tool', obj({ appear: { type: 'string' }, gone: { type: 'string' }, seconds: { type: 'number', minimum: 1, maximum: WAIT_MAX_S }, image: { type: 'boolean' } })],
-  ].map(([name, id, parameters]) => ({ name, parameters, dotPending: pending[name], description: prompt(id, { lines: LINES_MAX, until: UNTIL_MAX, max: WAIT_MAX_S, hold: HOLD_MAX_S, move: MOVE_MAX_S }) }));
+  ].map(([name, id, parameters]) => ({ name, parameters, dotPending: pending[name],
+    ...(name === 'phone_look' && { dotParallelRead: ({ image, zoom }) => image === false && zoom === undefined }),
+    description: prompt(id, { lines: LINES_MAX, until: UNTIL_MAX, max: WAIT_MAX_S, hold: HOLD_MAX_S, move: MOVE_MAX_S }) }));
 }

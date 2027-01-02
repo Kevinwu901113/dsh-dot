@@ -11,7 +11,7 @@ import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline';
 import { scopeTools } from '../compat/tools.js';
 import { head, tail } from '../cut.js';
 import { hasLands, isHers } from '../lands.js';
-import { isPhoneTool, isComputerTool } from '../tool-prefixes.js';
+import { isPhoneTool, isComputerTool, screenOf } from '../tool-prefixes.js';
 import { WEB_TOOLS } from '../web/web.js';
 import { FILE_TOOLS, pathRefusal } from './files.js';
 import { SCHEDULE_TOOLS, scheduleRefusal } from './clock.js';
@@ -505,6 +505,23 @@ function workspaceView() {
   };
 }
 
+// DSH re-resolves each definition before dispatch. Both lookups must see
+// the same object, and only for this batch of independent observations.
+function observationViews(calls, definitions, privateAccess) {
+  if (calls.length < 2 || privateAccess?.() !== true) return;
+  const resources = new Set(calls.map(({ name }) => name === 'read' ? 'file' : screenOf(name)));
+  if (resources.has(undefined) || resources.size !== calls.length) return;
+  const chosen = calls.map(c => definitions.find(d => d.name === c.name));
+  if (chosen.some(d => !d?.dotParallelRead || d.dotSensitive || d.dotAccess)) return;
+  return new Map(chosen.map(d => [d, {
+    ...d,
+    isConcurrencySafe(args) {
+      return !validateJsonSchemaValue(d.parameters, args, '').length &&
+        (!d.isConcurrencySafe || d.isConcurrencySafe(args) === true) && d.dotParallelRead(args) === true;
+    },
+  }]));
+}
+
 export function createDirectTools(ctx, {
   herDir, id = 'session-' + randomUUID(), tools = [], audit = () => {},
   memoryCheck = () => '', channel, valve = createValve({ audit }), logger,
@@ -533,7 +550,8 @@ export function createDirectTools(ctx, {
   const reserved = [...privateNames, ...tools.map(t => t.name)];
   local.restrict({ deny: reserved });
   const allowed = name => privateNames.includes(name) || owned.has(name) || device(name);
-  scopeTools(local, allowed);
+  const view = definition => active.getStore()?.views?.get(definition) ?? definition;
+  scopeTools(local, allowed, view);
 
   function register(definition) {
     const off = local.register(definition);
@@ -679,9 +697,10 @@ export function createDirectTools(ctx, {
     },
     async execute({ calls, signal, before, current, retainRead, onProgress, onStage, privateAccess, observations, samples, approvalSignal, available, authorization, permitted }) {
       const declarations = await definitions();
-      const toolStep = ToolStep.capture({ getAll: () => declarations }, key);
+      const views = observationViews(calls, declarations, privateAccess);
+      const toolStep = ToolStep.capture({ getAll: () => views ? declarations.map(d => views.get(d) ?? d) : declarations }, key);
       const cancel = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
-      const outcome = await active.run({ session: mounted, before, current, retainRead, onProgress, onStage, privateAccess, observations, samples, approvalSignal, available, authorization, permitted }, () => local.execute({ calls, signal: cancel, agent: key, toolStep }));
+      const outcome = await active.run({ session: mounted, views, before, current, retainRead, onProgress, onStage, privateAccess, observations, samples, approvalSignal, available, authorization, permitted }, () => local.execute({ calls, signal: cancel, agent: key, toolStep }));
       computer.announce(outcome.results);
       return outcome;
     },

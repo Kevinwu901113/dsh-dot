@@ -600,7 +600,7 @@ export function toolDefs() {
     ['browser_act', 'computer.act-tool', obj({ do: { type: 'string', enum: DOS }, target: { type: 'string' }, text: { type: 'string' }, account: { type: 'string' }, enter: { type: 'boolean' }, gone: { type: 'string' }, files: { type: 'array', items: { type: 'string' } }, seconds: { type: 'number', minimum: 1, maximum: WAIT_MAX_S }, image: { type: 'boolean' } }, ['do'])],
   ].map(([name, id, parameters]) => ({ name, parameters, dotPending: pending[name], description: prompt(id, { act: ACT_MAX, look: LOOK_MAX, find: FIND_MAX, max: WAIT_MAX_S, downloads: DOWNLOADS, home: HOME }) }));
   return [...pages, {
-    name: 'browser_health', parameters: obj({}),
+    name: 'browser_health', parameters: obj({}), dotParallelRead: () => true,
     description: '浏览器全部标签页的渲染器状态（响应、崩溃、未知）。仅取状态，不访问正文或改变页面。私聊中可对比同一标签上次的状态。',
   }];
 }

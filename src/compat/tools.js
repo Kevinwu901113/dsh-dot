@@ -26,12 +26,12 @@ export function globalToolNames(tools) {
 
 // DSH 0.3's restrict() only covers inherited tools. A scoped native registry filters
 // both the model's list and direct calls, even for tools installed on the agent itself.
-export function scopeTools(tools, accepts) {
+export function scopeTools(tools, accepts, view = definition => definition) {
   const root = nativeRegistry();
   tools.setRoot({
     register: root.register.bind(root),
     include: root.include.bind(root),
-    get: (name, scope) => accepts(name) ? root.get(name, scope) : undefined,
+    get: (name, scope) => accepts(name) ? view(root.get(name, scope)) : undefined,
     getAll: (scope) => root.getAll(scope).filter((t) => accepts(t.name)),
   });
 }

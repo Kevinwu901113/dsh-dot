@@ -1,6 +1,6 @@
 {
   "name": "dsh-dot-life",
-  "version": "1.4.20",
+  "version": "1.4.21",
   "description": "Dot for DeepSeek Harness — one character with her own memory, QQ, Android phone, computer and web. Direct mode acts on device observations, conversations and confirmed outcomes.",
   "type": "module",
   "license": "MIT",

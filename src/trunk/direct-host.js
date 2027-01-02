@@ -250,7 +250,10 @@ export function createDirectHost(ctx, { scope, herDir, store, deliver, logger, a
     })().finally(() => { opening = undefined; });
     await opening;
   }
-  if (ctx.get('fs')) for (const name of FILE_TOOLS) off.push(scope.ctx.tools.register(fileTool(ctx, herDir, name)));
+  if (ctx.get('fs')) for (const name of FILE_TOOLS) {
+    const definition = fileTool(ctx, herDir, name);
+    off.push(scope.ctx.tools.register(name === 'read' ? { ...definition, dotParallelRead: () => true } : definition));
+  }
   if (ctx.get('schedule')) for (const name of Object.keys(scheduleArgs)) {
     off.push(scope.ctx.tools.register(calendarTool(ctx, name, id, anchor, binding)));
   }

@@ -11,6 +11,9 @@ export const QQ_TOOL_PREFIX = `mcp__${QQ_SERVER}__`;
 /** Her phone's tools (src/phone/tools.js): all there is of her phone for a model. */
 export const PHONE_TOOLS = ['phone_look', 'phone_tap', 'phone_type', 'phone_swipe', 'phone_key', 'phone_open', 'phone_wait'];
 export const isPhoneTool = (n) => PHONE_TOOLS.includes(n);
+export const isScreenRead = call => isBrowserRead(call.name) || call.name === 'phone_look' || call.name === 'phone_wait' ||
+  (call.name === 'browser_act' && JSON.parse(call.arguments).do === 'wait');
+export const screenOf = name => isPhoneTool(name) ? 'phone' : isComputerTool(name) ? 'computer' : undefined;
 // Every model-facing tool this plugin registers for all sessions, by who may use it (src/compat/qq-bridge.js hides the
 // rest per session; test/compat.test.js checks the list against the register() calls in src/).
 //   DOT_TOOLS / DOT_TOOL_PREFIXES: hers and her hands' (src/lands.js says so for each) — her accounts, keeping a sticker, her QQ's actions. Never in another

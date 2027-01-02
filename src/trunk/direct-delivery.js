@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { rejectReason } from '../memory-main/store.js';
-import { isComputerTool, isPhoneTool, QQ_TOOL_PREFIX } from '../tool-prefixes.js';
+import { isComputerTool, isPhoneTool, isScreenRead, screenOf, QQ_TOOL_PREFIX } from '../tool-prefixes.js';
 import { literalBubbles, placeKey } from './channel.js';
 import { sameOwner } from './direct-history.js';
 import { WEB_TOOLS } from '../web/web.js';
@@ -219,6 +219,27 @@ export function refused(value, evidence, recovery, withheld, sensitive, revision
   if (args || pending) return { revision, args, pending };
 }
 
+// The model saw one frame per screen. A new frame can rebind both the
+// numbered targets and the focused field. A write against that frame needs
+// its own decision. Only observations of the other screen can pass it.
+function sameView(calls) {
+  const seen = new Set();
+  for (const [i, next] of calls.entries()) {
+    const screen = screenOf(next.name);
+    if (!screen) continue;
+    if (seen.has(screen) && !isScreenRead(next)) {
+      const ready = calls.slice(0, i);
+      for (const call of calls.slice(i + 1)) {
+        if (!isScreenRead(call) || screenOf(call.name) === screen) break;
+        ready.push(call);
+      }
+      return ready;
+    }
+    seen.add(screen);
+  }
+  return calls;
+}
+
 // A history lookup is bound to this view. A reply written after an
 // operation in the same generation has not seen its result either.
 // Keep the opening words and stop at that reply, before any later
@@ -232,9 +253,9 @@ export function admissiblePrefix(proposed, observing = false) {
   const stop = prefix.findIndex((c, i) => c.name === 'send' && first >= 0 && i > first && i < end);
   // A live observation cannot establish that its own control has succeeded.
   // Commit that control only. Its receipt determines what may be said next.
-  const calls = observing && first >= 0 ? [prefix[first]]
+  const calls = sameView(observing && first >= 0 ? [prefix[first]]
     : stop >= 0 ? prefix.slice(0, stop)
-    : end < 0 ? prefix : prefix.filter((c, i) => i <= end || c.name !== 'send');
+    : end < 0 ? prefix : prefix.filter((c, i) => i <= end || c.name !== 'send'));
   const last = calls.findLastIndex(action);
   return { calls, last, lookup };
 }

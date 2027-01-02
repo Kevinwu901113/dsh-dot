@@ -3221,3 +3221,263 @@ test('an unrelated private question keeps the background reader of the same owne
   assert.equal(Object.values(h.history().accounts).flat().flatMap(r => r.returns ?? [])
     .filter(r => r.toolCallId === 'waiter').length, 1);
 });
+
+// Use the real native tools and permission landing checks with in-memory devices.
+async function surfaceFixture(t, steps) {
+  const { createPhoneTools, toolDefs: phoneDefs } = await import('../src/phone/tools.js');
+  const { createBrowserTools, toolDefs: browserDefs } = await import('../src/computer/browser.js');
+  const { registerLands } = await import('../src/lands.js');
+  const h = await setup(t, steps);
+  const executed = [], taps = [], clicks = [];
+  const app = { pkg: 'fixture.notes', name: '便签' };
+  const buttons = (changed, north) => changed ? [north ? '已打开北门' : '已打开南门'] : ['南门', '北门'];
+  const screen = () => ({
+    app, size: { width: 640, height: 900 },
+    items: buttons(taps.length, taps.at(-1)?.[1] === 440).map((words, i) => ({
+      words, x: 180, y: 220 + i * 220, type: 'android.widget.Button',
+    })),
+  });
+  const phone = createPhoneTools({
+    backend: {
+      read: screen, settle: async () => screen(), apps: async () => [app],
+      launch: async (_pkg, check) => check(),
+      tap: async (x, y, check) => { check(); taps.push([x, y]); },
+    },
+    sleep: async () => {},
+  });
+  const browser = createBrowserTools({
+    backend: {
+      read: () => ({ url: 'https://example.invalid/desk', pageId: 'fixture',
+        tree: buttons(clicks.length, clicks.at(-1) === 'e2')
+          .map((name, i) => ({ role: 'button', name, ref: 'e' + (i + 1) })) }),
+      open: async (_url, check) => check(),
+      click: async (ref, check) => { check(); clicks.push(ref); },
+      async health(check) {
+        check();
+        return { total: 1, responding: 1, crashed: 0, unknown: 0,
+          epoch: 'fixture', targets: new Map([['internal-a', 'responding']]) };
+      },
+    },
+    sleep: async () => {},
+  });
+  for (const [tools, definitions] of [[phone, phoneDefs()], [browser, browserDefs()]]) {
+    for (const def of definitions) {
+      t.after(registerLands(def.name, (input, session) => tools.lands(def.name, input, session)));
+      t.after(h.root.tools.register({
+        ...def,
+        output: { schema: { type: 'object', additionalProperties: true },
+          render: (_args, value) => [{ type: 'text', text: value.text }] },
+        execute(input, exec) {
+          executed.push(exec.callId);
+          return tools.run(def.name, input, exec.agent.session, exec);
+        },
+      }));
+    }
+  }
+  return { h, executed, taps, clicks };
+}
+
+for (const [name, input, independent] of [
+  ['phone_look', {}, 'browser_look'],
+  ['phone_wait', { appear: '北门' }, 'browser_health'],
+  ['phone_open', { app: '便签' }, 'phone_look'],
+  ['browser_look', {}, 'phone_look'],
+  ['browser_open', { url: 'https://example.invalid/desk' }, 'browser_health'],
+  ['browser_act', { do: 'wait', text: '北门' }, 'phone_look'],
+  ['browser_health', {}, 'phone_look'],
+]) {
+  test('a fresh observation replaces the old choice after ' + name + ' with ' + independent, async t => {
+    const mobile = name.startsWith('phone_');
+    const action = (id, fresh) => mobile
+      ? call(id, 'phone_tap', { target: [180, fresh ? 440 : 220] })
+      : call(id, 'browser_act', { do: 'click', target: fresh ? 'e2' : 'e1' });
+    const initial = mobile !== independent.startsWith('phone_') ? ['observe', 'side'] : ['observe'];
+    const page = name === 'browser_health' ? [call('actual-page', 'browser_look')] : [];
+    const answer = '已打开北门。';
+    const { h, executed, taps, clicks } = await surfaceFixture(t, [
+      [call('observe', name, input), action('stale', false), call('side', independent)],
+      ...(page.length ? [page] : []),
+      async function* (request) {
+        const screen = receipt(request, page[0]?.id ?? 'observe');
+        const fresh = screen && (mobile ? /北门」\(180,440\)/ : /\[e2\].*北门/).test(text(screen));
+        yield { type: 'block-end', index: 0, block: fresh ? action('fresh', true) : quiet('missing') };
+        yield { type: 'finish', reason: { kind: 'tool-calls' } };
+      },
+      async function* (request) {
+        const result = receipt(request, 'fresh');
+        const confirmed = result && !result.isError && text(result).includes('已打开北门');
+        yield { type: 'block-end', index: 0, block: confirmed ? send('report', answer) : quiet('failed') };
+        yield { type: 'finish', reason: { kind: 'tool-calls' } };
+      },
+      [quiet('done')],
+    ]);
+    h.hear('先看清楚再打开北门，另一项也查一下，办妥告诉我。');
+    await until(() => h.requests.length >= 2, 'no decision after the first observations');
+    assert.deepEqual(executed.slice(0, initial.length), initial);
+    for (const id of initial) {
+      const result = receipt(h.requests[1], id);
+      assert(result && !result.isError && text(result).length);
+    }
+    await h.idle(4 + page.length);
+    assert.deepEqual(executed, [...initial, ...page.map(c => c.id), 'fresh']);
+    assert.deepEqual(taps, mobile ? [[180, 440]] : []);
+    assert.deepEqual(clicks, mobile ? [] : ['e2']);
+    assert.deepEqual(delivered(h), [answer]);
+    assert.deepEqual(saved(h, 'observe').returns.map(r => r.toolCallId), initial);
+    assert(!JSON.stringify(h.history()).includes('"stale"'));
+  });
+}
+
+for (const barrier of [read('shell'), call('click', 'browser_act', { do: 'click', target: 'e1' }),
+  send('reply', '已点击'), call('same', 'phone_look')]) {
+  test('a deferred phone tap cannot pull an observation through ' + barrier.name, async t => {
+    const { h, executed, taps, clicks } = await surfaceFixture(t, [[
+      call('observe', 'phone_look'), call('stale', 'phone_tap', { target: [180, 220] }),
+      barrier, call('side', 'browser_look'),
+    ], [quiet('hold')]]);
+    h.hear('先看手机，再打开对应页面。');
+    await until(() => h.requests.length === 2 || h.device.length, 'missing observation');
+    assert.equal(h.device.length, 0);
+    await h.idle(2);
+    assert.deepEqual(executed, ['observe']);
+    assert.deepEqual([...taps, ...clicks, ...delivered(h)], []);
+    assert.deepEqual(saved(h, 'observe').returns.map(r => r.toolCallId), ['observe']);
+  });
+}
+
+test('passive browser wait after deferred phone action', async t => {
+  const { h, executed, taps } = await surfaceFixture(t, [[call('screen', 'phone_look'),
+    call('tap', 'phone_tap', {target:[180,220]}), call('wait', 'browser_act', {do:'wait', text:'北门'})],
+    [quiet('end')]]);
+  h.hear('看看手机，也看一下网页有没有出现北门。');
+  await h.idle(2);
+  assert.deepEqual(taps, []);
+  assert.deepEqual(executed, ['screen','wait']);
+  assert.match(text(receipt(h.requests[1], 'wait')), /北门/);
+});
+
+async function observingTogether(t, calls, policy) {
+  const { createBrowserTools, toolDefs: browserDefs } = await import('../src/computer/browser.js');
+  const { createPhoneTools, toolDefs: phoneDefs } = await import('../src/phone/tools.js');
+  const { registerLands } = await import('../src/lands.js');
+  const h = await setup(t, [calls, [quiet('hold')], [quiet('done')]], { delayed: true });
+  const starts = [], gates = calls.map(() => h.hold());
+  async function pause(name) {
+    starts.push(name);
+    await gates[starts.length - 1].promise;
+  }
+  const file = join(h.home, 'her', 'north.txt');
+  writeFileSync(file, '北门 817');
+  h.root.provide('fs', {
+    resolve: async (name, { cwd }) => join(cwd, name),
+    processPath: path => path,
+    async stat(path) {
+      const { size, mtimeMs } = lstatSync(path);
+      return { type: 'file', size, version: mtimeMs };
+    },
+    async readText(path) {
+      await pause('read');
+      return readFileSync(path, 'utf8');
+    },
+  });
+  const browser = createBrowserTools({ backend: {
+    async health(check) {
+      check();
+      await pause('browser_health');
+      return { total: 1, responding: 0, crashed: 1, unknown: 0 };
+    },
+  } });
+  const phone = createPhoneTools({ backend: {
+    async read() {
+      await pause('phone_look');
+      return { app: { pkg: 'local.fixture', name: '本地' }, size: { width: 640, height: 900 }, window: 1,
+        items: [{ n: 1, x: 80, y: 90, w: 100, h: 50, words: '东门 425', window: 1 }] };
+    },
+  } });
+  for (const [tools, def] of [
+    [browser, browserDefs().find(d => d.name === 'browser_health')],
+    [phone, phoneDefs().find(d => d.name === 'phone_look')],
+  ]) {
+    t.after(registerLands(def.name, (args, session) => tools.lands(def.name, args, session)));
+    h.root.tools.register({
+      ...def,
+      output: { schema: { type: 'object', additionalProperties: true },
+        render: (_args, result) => [{ type: 'text', text: result.text }] },
+      execute: (args, exec) => tools.run(def.name, args, exec.agent.session, exec),
+    });
+  }
+  const approval = h.hold();
+  let asked = false;
+  if (policy) {
+    t.after(h.root.on('tools/pre-execute', (exec, next) => exec.name === 'phone_look'
+      ? { kind: policy, reason: 'fixture' } : next()));
+    h.root.provide('approval', { request: () => { asked = true; return approval.promise; } });
+  }
+  await h.start();
+  h.hear('检查浏览器、手机和文件。');
+  return { h, starts, gates, approval, asked: () => asked };
+}
+
+const together = [call('h', 'browser_health'), call('p', 'phone_look', { image: false }), fileRead('f')];
+
+test('cross-device observations start together and retain native ordered receipts', async t => {
+  const { h, starts, gates } = await observingTogether(t, together);
+  await until(() => starts.length === 3, 'observations did not overlap');
+  assert.deepEqual(starts, together.map(c => c.name));
+  gates[0].resolve();
+  await until(() => h.requests.length === 2, 'settled first result did not wake the owner');
+  assert.equal(JSON.parse(text(receipt(h.requests[1], 'h'))).state, 'returned');
+  for (const id of ['p', 'f']) assert.equal(JSON.parse(text(receipt(h.requests[1], id))).state, 'pending');
+  gates[2].resolve();
+  gates[1].resolve();
+  await until(() => !h.runtime.busy, 'batch did not settle');
+  const final = h.requests.at(-1);
+  assert.deepEqual(final.messages.filter(m => together.some(c => c.id === m.toolCallId))
+    .map(m => m.toolCallId), ['h', 'p', 'f']);
+  assert.match(text(receipt(final, 'p')), /东门 425/);
+  assert.match(text(receipt(final, 'f')), /北门 817/);
+  assert.equal(h.runtime.snapshot().error, null);
+});
+
+for (const [name, calls] of [
+  ['same phone', [together[1], together[0], call('p2', 'phone_look', { image: false })]],
+  ['same browser', [together[0], together[1], call('h2', 'browser_health')]],
+  ['shell', [together[0], read('s'), together[1]]],
+]) {
+  test('exclusive observation barrier for ' + name, async t => {
+    const { h, starts, gates } = await observingTogether(t, calls);
+    await until(() => starts.length > 0, 'first call did not start');
+    await wait(80);
+    assert.deepEqual(starts, [calls[0].name]);
+    assert.equal(h.device.length, 0);
+    gates.forEach(gate => gate.resolve());
+    if (name === 'shell') {
+      await until(() => h.device.length === 1, 'missing shell');
+      assert.equal(starts.length, 1);
+      h.device[0].finish();
+    }
+    await h.idle(2);
+  });
+}
+
+test('a denied observation does not stop other permitted reads', async t => {
+  const { h, starts, gates } = await observingTogether(t, together, 'deny');
+  await until(() => starts.length === 2, 'permitted siblings did not start');
+  assert.deepEqual(starts, ['browser_health', 'read']);
+  gates.forEach(gate => gate.resolve());
+  await h.idle(2);
+  assert.equal(receipt(h.requests[1], 'p').isError, true);
+});
+
+test('an approval after correction cannot release a pending observation or its sibling', async t => {
+  const { h, starts, gates, asked, approval } = await observingTogether(t, together, 'ask');
+  await until(asked, 'approval not reached');
+  assert.deepEqual(starts, ['browser_health']);
+  h.hear('不用查了。');
+  await until(() => h.requests.length === 2, 'correction not received');
+  approval.resolve('allowed-once');
+  gates.forEach(gate => gate.resolve());
+  await until(() => !h.runtime.busy, 'batch did not settle');
+  assert.deepEqual(starts, ['browser_health']);
+  assert.equal(h.runtime.snapshot().error, null);
+});

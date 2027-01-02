@@ -9,7 +9,7 @@ import { build } from '../build.js';
 import { head } from '../cut.js';
 import { writeJson } from '../fsstore.js';
 import { dshHome } from '../settings.js';
-import { isBrowserRead, isComputerTool, isPhoneTool } from '../tool-prefixes.js';
+import { isComputerTool, isPhoneTool, isScreenRead, screenOf } from '../tool-prefixes.js';
 import { literalBubbles, placeKey } from './channel.js';
 import { acknowledge, admissiblePrefix, afterObservation, deviceResult, recover, recoveryTools, refused, remaining } from './direct-delivery.js';
 import { addExperience, bindMaterial, observation, recallLimit } from './direct-view.js';
@@ -512,7 +512,7 @@ export function createDirect(ctx, {
             if (!batch.input && calls.length > 1 && !sensitive.size && currentInput() &&
                 observationOwner() === base && qq()?.connected && calls.every(deviceResult) &&
                 calls.some(c => batch.stages.get(c.id)?.phase === 'executing')) {
-              const ready = calls.find(c => (isBrowserRead(c.name) || c.name === 'phone_look' || c.name === 'phone_wait') &&
+              const ready = calls.find(c => isScreenRead(c) &&
                 batch.stages.get(c.id)?.result?.content?.some(b => b.type === 'text' && b.text));
               if (ready) {
                 batch.input = {};
@@ -663,12 +663,10 @@ export function createDirect(ctx, {
   function resource({ name }) {
     if (name === 'quiet' || name === 'job_list' || name === 'job_kill') return;
     if (name === 'send') return 'channel';
-    if (isPhoneTool(name)) return 'phone';
     // A guest process owns its pipe, not the foreground tab. The VM and
     // command permission checks still apply at the actual tool boundary.
     if (name === 'bash') return 'terminal';
-    if (isComputerTool(name)) return 'computer';
-    return 'other';
+    return screenOf(name) ?? 'other';
   }
   function unavailable(tool, computer) {
     if (computer?.terminal === false && tool.name === 'bash') return '虚拟机终端未就绪，命令未发出';
