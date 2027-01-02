@@ -1,6 +1,7 @@
 // Compare adjacent private observations of browser targets. A tab can keep its
 // identity while its document changes. No URL, title, or ordinal is an ID.
 import { randomUUID } from 'node:crypto';
+import { rendererSources } from './browser-cdp.js';
 
 const previous = Symbol('browser targets');
 const states = ['responding', 'crashed', 'unknown'];
@@ -50,6 +51,10 @@ export async function tabHealth(backend, check, exec) {
     // a concurrent completion. Unscoped callers retain the existing counts.
     const scoped = samples && exec.dotPrivate?.() === true && samples.get(previous) === last;
     const { result, next } = sample(counts, last, scoped);
+    if (next) {
+      const sources = rendererSources(backend, counts);
+      if (sources) result.sources = sources;
+    }
     if (scoped) samples.set(previous, next);
     return { text: JSON.stringify(result) };
   } catch {

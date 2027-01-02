@@ -122,7 +122,10 @@ export function afterObservation(base, since, messages, version, owner, records,
   const words = sent.length === 1 && confirmedWords(sent[0], actual);
   if (words) {
     for (const word of words) parts.add(word);
-    receipt.prefix = { id: sent[0].id, revision: version, words };
+    // The confirmed message landed between the start and the receipt
+    // of this same device batch, even if it consisted of a single bubble.
+    const during = since.slice(0, spoke).some(r => r.actions?.some(c => observed.has(c.id)));
+    receipt.prefix = { id: sent[0].id, revision: version, words, during };
   }
   return receipt;
 }

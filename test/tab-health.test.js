@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { createBrowserTools, toolDefs } from '../src/computer/browser.js';
+import { createCdpBrowser } from '../src/computer/browser-cdp.js';
 
 function snapshot(rows, epoch = 'internal-browser') {
   const targets = new Map(rows);
@@ -101,4 +103,77 @@ test('a late probe does not replace evidence that completed while it was in flig
   deferred.resolve(page);
   assert.deepEqual(Object.keys(JSON.parse((await pending).text)), ['tabs']);
   assert.deepEqual((await inspect(page)).changes.crashedToResponding, last.tabRefs.crashed);
+});
+
+function protocol(states) {
+  const sent = [];
+  const socket = new EventEmitter();
+  socket.readyState = 1;
+  socket.terminate = () => {};
+  socket.send = raw => {
+    const { method, id, params, sessionId } = JSON.parse(raw);
+    sent.push(method);
+    const reply = result => socket.emit('message', JSON.stringify({ id, sessionId, result }));
+    if (method === 'Target.getTargets') {
+      reply({ targetInfos: states.map((_, i) => ({ type: 'page', targetId: `internal-${i}` })) });
+    } else if (method === 'Target.attachToTarget') {
+      reply({ sessionId: params.targetId });
+    } else if (method === 'Inspector.enable') {
+      reply({});
+    } else if (method === 'Runtime.getIsolateId') {
+      const state = states[Number(sessionId.split('-')[1])];
+      if (state === 'crashed') socket.emit('message', JSON.stringify({ method: 'Inspector.targetCrashed', sessionId }));
+      else reply(state === 'responding' ? { id: 'internal-isolate' } : {});
+    }
+  };
+  const backend = createCdpBrowser({
+    endpoint: async () => ({ url: 'ws://localhost/devtools/browser/28986f99-b9aa-4061-b7f7-3e0c67f552a1' }),
+    connectSocket: async () => socket,
+  });
+  return { backend, sent };
+}
+
+test('only verified private observations identify the actual CDP methods, without further probes', async () => {
+  const states = ['responding', 'crashed', 'unknown'];
+  const { backend, sent } = protocol(states);
+  const kit = createBrowserTools({ backend });
+  const exec = { dotSamples: new Map(), dotPrivate: () => true };
+  const inspect = async extra => {
+    const result = await kit.run('browser_health', {}, {}, { ...exec, ...extra });
+    assert.doesNotMatch(result.text, /internal-|28986f99/);
+    return JSON.parse(result.text);
+  };
+  const first = await inspect();
+  assert.deepEqual(first.sources, { responding: 'Runtime.getIsolateId', crashed: 'Inspector.targetCrashed' });
+  assert.deepEqual(sent, ['Target.getTargets', ...states.flatMap(() =>
+    ['Target.attachToTarget', 'Inspector.enable', 'Runtime.getIsolateId'])]);
+  assert.deepEqual(Object.keys(await inspect({ dotPrivate: () => false })), ['tabs']);
+  assert.deepEqual(Object.keys(await inspect({ dotSamples: undefined })), ['tabs']);
+  states.splice(0, 3, 'unknown', 'unknown', 'unknown');
+  const second = await inspect();
+  assert.equal(second.sources, undefined);
+  assert.equal(second.changes.uncertain.length, 3);
+  states[1] = 'responding';
+  const third = await inspect();
+  assert.deepEqual(third.sources, { responding: 'Runtime.getIsolateId' });
+  assert.deepEqual(third.changes.crashedToResponding, []);
+});
+
+test('lookalike backends and copied or altered observations cannot introduce source claims', async () => {
+  const { inspect } = fixture();
+  const fake = snapshot([['internal-a', 'crashed']]);
+  fake.sources = { crashed: 'Inspector.targetCrashed' };
+  assert.equal((await inspect(fake)).sources, undefined);
+  const { backend } = protocol(['crashed']);
+  const real = await backend.health();
+  assert.equal((await inspect(real)).sources, undefined);
+  const copied = Object.defineProperties({}, Object.getOwnPropertyDescriptors(real));
+  assert.equal((await inspect(copied)).sources, undefined);
+  real.targets.clear();
+  real.targets.set('internal-other', 'crashed');
+  backend.health = async () => real;
+  const result = await createBrowserTools({ backend }).run('browser_health', {}, {}, {
+    dotSamples: new Map(), dotPrivate: () => true,
+  });
+  assert.equal(JSON.parse(result.text).sources, undefined);
 });

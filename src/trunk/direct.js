@@ -9,7 +9,7 @@ import { build } from '../build.js';
 import { head } from '../cut.js';
 import { writeJson } from '../fsstore.js';
 import { dshHome } from '../settings.js';
-import { isComputerTool, isPhoneTool } from '../tool-prefixes.js';
+import { isBrowserRead, isComputerTool, isPhoneTool } from '../tool-prefixes.js';
 import { literalBubbles, placeKey } from './channel.js';
 import { acknowledge, admissiblePrefix, afterObservation, deviceResult, recover, recoveryTools, refused, remaining } from './direct-delivery.js';
 import { addExperience, bindMaterial, observation, recallLimit } from './direct-view.js';
@@ -502,6 +502,19 @@ export function createDirect(ctx, {
             }
             const vault = sensitive.has(id) || (calls[positions.get(id)]?.name === 'read' && !currentInput());
             batch.stages.set(id, { phase, result: vault ? undefined : result, pending });
+            // A device reading can already be useful while a sibling is
+            // running. The batch still owns both calls and the final receipt.
+            if (!batch.input && calls.length > 1 && !sensitive.size && currentInput() &&
+                observationOwner() === base && qq()?.connected && calls.every(deviceResult) &&
+                calls.some(c => batch.stages.get(c.id)?.phase === 'executing')) {
+              const ready = calls.find(c => (isBrowserRead(c.name) || c.name === 'phone_look' || c.name === 'phone_wait') &&
+                batch.stages.get(c.id)?.result?.content?.some(b => b.type === 'text' && b.text));
+              if (ready) {
+                batch.input = {};
+                inputChanged(batch, ready.id, FOREGROUND_SETTLE_MS);
+                return;
+              }
+            }
             if (phase === 'settled' && batch.input && id !== calls.at(-1).id) {
               batch.input.seen = false;
               inputChanged(batch, id, PIPE_SETTLE_MS);
@@ -955,11 +968,11 @@ export function createDirect(ctx, {
         }
         answer.calls = answer.calls.slice(0, wait);
       }
-      // A direct send can repeat the same merged progress message without
-      // taking the separate expression path. Only a proven multi-line write
-      // gets this protection, within the same private exchange.
+      // The owner can already have received a progress message before
+      // the rest of this batch returned. Match only an exact, proven write.
       const words = receipt?.prefix?.words;
-      const merged = sending && words?.length > 1 && receipt.parts.has(words.join('\n')) && receipt;
+      const merged = sending && words && (words.length > 1 || receipt.prefix.during) &&
+        receipt.parts.has(words.join('\n')) && receipt;
       if (merged) base.acknowledged = { to: merged.to, parts: merged.parts };
       const suffix = !recovery && !flight.size && base === turn && ownChat(base) && schemas.some(t => t.name === 'send') &&
         remaining(answer.calls, base, records, expressing || merged, history.version, qq()?.owner);

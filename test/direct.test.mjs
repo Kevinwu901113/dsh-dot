@@ -2743,3 +2743,157 @@ for (const withFile of [false, true]) {
     assert.equal(h.device.length, 1);
   });
 }
+
+// A health result has no streaming preview. Use the real browser tool over
+// one in-memory renderer sample and hold the next operation at its endpoint.
+async function healthBatch(t, next, decisions, { sensitive = false } = {}) {
+  const { createBrowserTools, toolDefs } = await import('../src/computer/browser.js');
+  const { registerLands } = await import('../src/lands.js');
+  const h = await setup(t, [[call('health', 'browser_health'), next], ...decisions]);
+  const calls = [];
+  const backend = {
+    async health(check) {
+      check();
+      calls.push('health');
+      return { total: 2, responding: 1, crashed: 1, unknown: 0,
+        epoch: 'fixture', targets: new Map([['internal-a', 'responding'], ['internal-b', 'crashed']]) };
+    },
+  };
+  const tools = createBrowserTools({ backend });
+  const def = toolDefs().find(tool => tool.name === 'browser_health');
+  t.after(registerLands(def.name, (args, session) => tools.lands(def.name, args, session)));
+  h.root.tools.register({
+    ...def, dotSensitive: sensitive,
+    output: { schema: { type: 'object', additionalProperties: true },
+      render: (_args, result) => [{ type: 'text', text: result.text }] },
+    execute: (args, exec) => tools.run(def.name, args, exec.agent.session, exec),
+  });
+  const pending = h.hold();
+  if (next.name === 'phone_look') {
+    const { toolDefs: phoneDefs } = await import('../src/phone/tools.js');
+    t.after(registerLands(next.name, () => null));
+    h.root.tools.register({
+      ...phoneDefs().find(tool => tool.name === next.name),
+      output: { schema: { type: 'object', additionalProperties: true },
+        render: (_args, result) => [{ type: 'text', text: result.text }] },
+      async execute() {
+        calls.push('phone');
+        await pending.promise;
+        return { text: '北门 817' };
+      },
+    });
+  }
+  h.hear('看看浏览器有几个标签崩溃了，再核实签到地点。查到一项就先告诉我。');
+  await until(() => calls.length + h.device.length === 2, 'second operation did not start');
+  const finish = () => {
+    if (next.name === 'bash') {
+      h.device[0].stdout.write('北门 817');
+      h.device[0].finish();
+    } else pending.resolve();
+  };
+  return { h, calls, finish };
+}
+
+for (const next of [read('notice'), call('notice', 'phone_look')]) {
+  test('a settled browser observation wakes its owner while ' + next.name + ' is still running', async t => {
+    const first = '已有一个标签崩溃。';
+    const last = '签到地点是北门 817。';
+    const { h, calls, finish } = await healthBatch(t, next, [
+      [send('first', first)], [send('last', last)], [quiet('end')],
+    ]);
+    await until(() => h.peer.length === 1 && h.runtime.snapshot().inFlight === 1,
+      'a settled first result did not wake a decision before the second result');
+    const interim = h.requests[1];
+    assert.equal(h.requests.length, 2);
+    assert.equal(h.runtime.snapshot().progress, 1);
+    assert.equal(h.device[0]?.exited, next.name === 'bash' ? false : undefined);
+    assert.deepEqual(delivered(h), [first]);
+    assert.equal(saved(h, 'health'), undefined);
+    const returned = JSON.parse(text(receipt(interim, 'health')));
+    assert.equal(returned.state, 'returned');
+    assert.deepEqual(JSON.parse(returned.text).tabs, { total: 2, responding: 1, crashed: 1, unknown: 0 });
+    assert.deepEqual(JSON.parse(text(receipt(interim, 'notice'))), { state: 'pending' });
+    assert.equal(receipt(interim, 'health').isError, false);
+    assert(!interim.tools.some(tool => tool.name === next.name));
+    assert.doesNotMatch(visible(interim), /internal-[ab]|北门 817/);
+    finish();
+    await h.idle(4);
+    const final = h.requests[2];
+    const terminal = receipt(final, 'health');
+    assert.equal(terminal.content.at(-1).text, returned.text);
+    const boundary = JSON.parse(terminal.content[0].text);
+    assert(boundary.start < boundary.returned);
+    assert.match(text(receipt(final, 'notice')), /北门 817/);
+    assert.deepEqual(saved(h, 'health').returns.map(r => r.toolCallId), ['health', 'notice']);
+    assert.deepEqual(h.attempts, [{ to: 'user:2', value: first }, { to: 'user:2', value: last }]);
+    assert.deepEqual(delivered(h), [first, last]);
+    assert.equal(calls.length + h.device.length, 2);
+  });
+}
+
+test('two quick results share a single decision without an intermediate wake', async t => {
+  const { h, finish } = await healthBatch(t, read('notice'), [[quiet('end')]]);
+  finish();
+  await h.idle(2);
+  assert.equal(h.runtime.snapshot().progress, 0);
+  assert.match(text(receipt(h.requests[1], 'notice')), /北门 817/);
+  assert.equal(JSON.parse(text(receipt(h.requests[1], 'health'))).tabs.crashed, 1);
+});
+
+test('a confirmed partial reply is not sent again when the final reply includes it', async t => {
+  const first = '已有一个标签崩溃。';
+  const last = '签到地点是北门 817。';
+  const { h, finish } = await healthBatch(t, read('notice'), [
+    [send('first', first)], [send('last', first, last)], [quiet('end')],
+  ]);
+  await until(() => h.peer.length === 1 && h.runtime.snapshot().inFlight === 1, 'first reply not confirmed');
+  finish();
+  await h.idle(4);
+  assert.deepEqual(h.attempts, [{ to: 'user:2', value: first }, { to: 'user:2', value: last }]);
+  assert.deepEqual(delivered(h), [first, last]);
+  assert.equal(h.device.length, 1);
+});
+
+test('a sensitive first tool does not open an early reply window', async t => {
+  const { h, finish } = await healthBatch(t, read('notice'), [[quiet('end')]], { sensitive: true });
+  await wait(250);
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.runtime.snapshot().progress, 0);
+  finish();
+  await h.idle(2);
+  assert.deepEqual(h.attempts, []);
+});
+
+for (const change of ['withdrawal', 'group', 'other-owner']) {
+  test('a pending reply to a settled first result is revoked on ' + change, async t => {
+    const gate = Promise.withResolvers();
+    t.after(gate.resolve);
+    const { h, finish } = await healthBatch(t, read('notice'), [
+      async function* () {
+        yield { type: 'block-end', index: 0, block: send('stale', '有一个标签崩溃。') };
+        await gate.promise;
+        yield { type: 'finish', reason: { kind: 'tool-calls' } };
+      }, [quiet('hold')], [quiet('end')],
+    ]);
+    await until(() => h.requests.length === 2, 'no interim decision');
+    const early = JSON.parse(text(receipt(h.requests[1], 'health')));
+    const alias = JSON.parse(early.text).tabRefs.crashed[0];
+    if (change === 'group') {
+      await h.runtime.deliver({ kind: 'message', from: 'owner', place: 'group:7',
+        replyTo: 'group:7', text: '换个话题。' });
+    } else {
+      if (change === 'other-owner') h.qq.owner = '3';
+      h.hear(change === 'withdrawal' ? '不用告诉我了。' : '你好。');
+    }
+    await until(() => h.requests.length === 3 && h.requests[1].signal.aborted, 'old choice survived');
+    gate.resolve();
+    finish();
+    await until(() => !h.runtime.busy, 'batch did not settle');
+    assert.deepEqual(h.attempts, []);
+    assert(!JSON.stringify(h.history()).includes('有一个标签崩溃。'));
+    if (change !== 'withdrawal') for (const request of h.requests.slice(2)) {
+      assert(!visible(request).includes(alias));
+      assert.doesNotMatch(visible(request), /北门 817/);
+    }
+  });
+}

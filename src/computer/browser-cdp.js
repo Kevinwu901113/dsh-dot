@@ -172,6 +172,19 @@ function browserEpoch(address) {
 
 // One point-in-time inventory on a disposable browser connection. A target
 // address or a successful attachment alone says nothing about its renderer.
+const observations = new WeakMap();
+
+// Only the originating backend and its unaltered target states carry evidence.
+export function rendererSources(backend, counts) {
+  const observed = observations.get(counts);
+  if (observed?.backend !== backend || observed.targets.size !== counts.targets.size) return;
+  for (const [id, state] of observed.targets) if (counts.targets.get(id) !== state) return;
+  const sources = {};
+  if (counts.responding) sources.responding = 'Runtime.getIsolateId';
+  if (counts.crashed) sources.crashed = 'Inspector.targetCrashed';
+  if (counts.responding || counts.crashed) return sources;
+}
+
 async function rendererHealth(socket, check, signal, epoch) {
   const { promise, resolve, reject } = Promise.withResolvers();
   const pending = new Map(), sessions = new Map();
@@ -646,7 +659,7 @@ export function createCdpBrowser({ endpoint, ready = () => '', onConnection, con
     }
   }
 
-  return {
+  const backend = {
     ready,
     async health(check, signal) {
       check?.();
@@ -671,6 +684,7 @@ export function createCdpBrowser({ endpoint, ready = () => '', onConnection, con
           socket.url === undefined || browserEpoch(socket.url) === epoch ? epoch : undefined);
         check?.();
         signal?.throwIfAborted();
+        observations.set(counts, { backend, targets: new Map(counts.targets) });
         return counts;
       } catch (err) {
         signal?.throwIfAborted();
@@ -821,4 +835,5 @@ export function createCdpBrowser({ endpoint, ready = () => '', onConnection, con
       await b?.close().catch(() => {});
     },
   };
+  return backend;
 }
