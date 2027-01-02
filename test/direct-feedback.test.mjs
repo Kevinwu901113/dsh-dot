@@ -89,7 +89,8 @@ async function setup(t, steps) {
     async *stream(request) {
       const step = steps[requests.push(request) - 1];
       const block = typeof step === 'function' ? step(request) : step;
-      yield { type: 'block-end', index: 0, block: block ?? quiet('unexpected-' + requests.length) };
+      const batch = Array.isArray(block) ? block : [block ?? quiet('unexpected-' + requests.length)];
+      for (const [index, item] of batch.entries()) yield { type: 'block-end', index, block: item };
       if (block === pause.block) {
         pause.entered = true;
         await pause.gate.promise;
@@ -163,6 +164,7 @@ test('an interruption keeps the running operation without reviving a live-only p
   await h.until(() => h.requests.length === 3, 'no interruption');
   assert.deepEqual(pending(h.requests[2], 'open'), { beforeInput: { invalidated: true } });
   assert.equal(operation(h.requests[2], 'open').device, 'computer');
+  assert.deepEqual(operation(h.requests[2], 'open').source, { afterInput: 1, surface: 'browser', returns: 'page' });
   assert.doesNotMatch(JSON.stringify(h.requests[2].messages), /旧入口/);
   h.pause.gate.resolve();
   await h.until(() => !h.runtime.snapshot().thinking, 'not quiet');
@@ -287,7 +289,9 @@ for (const [action, device, independent] of [[phone, 'phone', web], [web, 'compu
     const before = h.requests[0].tools.map(tool => tool.name);
     const busy = before.filter(tool => !offered.includes(tool) &&
       (device === 'phone' ? tool.startsWith('phone_') : tool.startsWith('browser_') || tool === 'bash'));
-    assert.deepEqual(operation(req, 'open'), { device, onSettle: 'tool_result', busy });
+    const source = device === 'phone' ? { afterInput: 1, surface: 'phone', returns: 'screen' }
+      : { afterInput: 1, surface: 'browser', returns: 'page' };
+    assert.deepEqual(operation(req, 'open'), { device, onSettle: 'tool_result', busy, source });
     assert(busy.includes(action.name));
     assert(offered.includes(independent.name));
     assert(offered.includes('send') && offered.includes('quiet'));
@@ -336,6 +340,77 @@ test('a user can add an independent phone lookup while the original VM command k
   assert.equal(h.runtime.snapshot().stale, 1);
   assert.equal(result(h.requests[5], 'open'), '牛奶和鸡蛋');
   assert.match(result(h.requests[5], 'run'), /集合在天桥下/);
+});
+
+test('one visible invocation can wait through previews without blocking speech or losing its final receipt', async t => {
+  const h = await setup(t, [web, [send('chat', '我喜欢傍晚。'), call('wait', 'await_result')],
+    send('answer', '正式入口西门'), quiet('done')]);
+  h.hear('帮我看看入口。你喜欢什么时候去？');
+  await h.until(() => h.devices.length === 1, 'no browser');
+  const [page] = h.devices;
+  page.report('入口暂定东门');
+  await h.until(() => h.peer.length === 1 && h.runtime.snapshot().inFlight === 1 &&
+    !h.runtime.snapshot().thinking, 'speech did not settle');
+  page.report('入口暂定北门');
+  t.mock.timers.tick(1000);
+  await turn();
+  assert.equal(h.requests.length, 2);
+  assert.deepEqual(values(h), ['我喜欢傍晚。']);
+  page.finish('正式入口西门');
+  await h.idle(4);
+  assert.deepEqual(values(h), ['我喜欢傍晚。', '正式入口西门']);
+  assert.deepEqual(h.requests.map(r => r.tools.some(s => s.name === 'await_result')), [false, true, false, false]);
+  assert.equal(result(h.requests[2], 'open'), '正式入口西门');
+  assert.doesNotMatch(JSON.stringify(h.history()), /await_result/);
+});
+
+test('a wait has no executable tail and a new input sees only the superseded screen reference', async t => {
+  const h = await setup(t, [phone, [call('wait', 'await_result'), send('unsafe', '东门')],
+    send('chat', '我喜欢傍晚。'), send('answer', '西门'), quiet('done')]);
+  h.hear('帮我看看入口。');
+  await h.until(() => h.devices.length === 1, 'no phone');
+  const [app] = h.devices;
+  app.report('入口暂定东门');
+  await h.until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking, 'no wait');
+  app.report('入口暂定北门');
+  t.mock.timers.tick(1000);
+  await turn();
+  h.hear('你喜欢什么时候去？');
+  await h.until(() => h.peer.length === 1 && !h.runtime.snapshot().thinking &&
+    h.runtime.snapshot().inFlight === 1, 'chat did not progress');
+  assert.deepEqual(values(h), ['我喜欢傍晚。']);
+  assert.deepEqual(pending(h.requests[2], 'open'), { beforeInput: { invalidated: true } });
+  assert.equal(operation(h.requests[2], 'open').source.afterInput, 1);
+  assert.doesNotMatch(JSON.stringify(h.requests[2].messages), /东门|北门/);
+  app.finish('西门');
+  await h.idle(5);
+  assert.deepEqual(values(h), ['我喜欢傍晚。', '西门']);
+});
+
+test('the two owners of device observations are their own visible inputs, not the newest speaker turn', async t => {
+  const first = call('first', 'browser_open', { url: 'https://private.invalid/hidden?query=private-query#private-fragment' });
+  const second = call('second', 'phone_open', { link: 'https://private.invalid/hidden?query=private-query#private-fragment' });
+  const h = await setup(t, [first, quiet('first-quiet'), second, quiet('second-quiet'), quiet('third'), quiet('done')]);
+  h.hear('看看手头那份通知。');
+  await h.until(() => h.devices.length === 1, 'no first action');
+  h.devices[0].report('临时通知');
+  await h.until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking, 'no first view');
+  h.hear('顺便用手机查另一个入口。');
+  await h.until(() => h.devices.length === 2, 'no second action');
+  h.devices[1].report('手机返回');
+  await h.until(() => h.requests.length === 4 && !h.runtime.snapshot().thinking, 'no second view');
+  const req = h.requests[3];
+  assert.deepEqual(operation(req, 'first').source, { afterInput: 1, surface: 'browser', returns: 'page' });
+  assert.deepEqual(operation(req, 'second').source, { afterInput: 2, surface: 'phone', returns: 'screen' });
+  assert.doesNotMatch(JSON.stringify(req.messages), /private.invalid|private-query|private-fragment/);
+  assert.doesNotMatch(JSON.stringify(h.history()), /onSettle|"surface"/);
+  h.devices[1].finish('手机已完成');
+  await h.until(() => h.requests.length === 5 && !h.runtime.snapshot().thinking, 'no phone terminal');
+  assert.deepEqual(operation(h.requests[4], 'first').source, { afterInput: 1, surface: 'browser', returns: 'page' });
+  assert.doesNotMatch(text(receipt(h.requests[4], 'second')), /"surface"/);
+  h.devices[0].finish('网页已完成');
+  await h.idle(6);
+  assert.doesNotMatch(JSON.stringify(h.requests[5].messages), /"surface"/);
 });
 
 test('a conversation interruption replaces an old proposal without dropping the work', async t => {

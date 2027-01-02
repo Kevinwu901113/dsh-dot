@@ -27,6 +27,10 @@ const PIPE_SETTLE_MS = 32;
 const FOREGROUND_SETTLE_MS = 200;
 const atLimit = (n, max) => max > 0 && n >= max;
 const textBlock = text => ({ type: 'text', text });
+const awaitResult = {
+  name: 'await_result', description: '等待当前操作返回结果。',
+  parameters: { type: 'object', properties: {}, additionalProperties: false },
+};
 
 export function createDirect(ctx, {
   cfg, home, herDir, store, channel, qq, memory, memoryCheck, memoryTools = [], tools, valve, observed, recall, box,
@@ -323,7 +327,8 @@ export function createDirect(ctx, {
     const initial = bounded(String(text));
     const read = prior ?? { device };
     read.verify = device && typeof verify === 'function' ? verify : undefined;
-    read.previous = undefined;
+    // Keep the reference across an interruption, never a superseded sample.
+    read.previous = prior?.previous ? { invalidated: true } : undefined;
     read.latest = () => {
       if (!preview) return initial;
       try {
@@ -335,13 +340,13 @@ export function createDirect(ctx, {
     // One live slot per device call. Replace the sample, not its timer: a
     // stream of new frames must not indefinitely postpone the next look.
     if (!prior) partial.set(callId, read);
-    if (read.timer) return true;
+    if (read.timer || read.awaiting) return true;
     // A confirmed progress message consumes this observation in the same
     // way that a reply to a live read does. Wait for the actual next fact.
     if ((device || batch.foreground) && !batch.input) batch.input = {};
     read.timer = setTimeout(() => {
       read.timer = undefined;
-      if (!flight.has(batch) || partial.get(callId) !== read || !observable(batch, callId)) return;
+      if (read.awaiting || !flight.has(batch) || partial.get(callId) !== read || !observable(batch, callId)) return;
       if (device && batch.stages.get(callId)?.phase !== 'executing') return;
       // A concurrent request may already contain this exact preview.
       const latest = read.latest();
@@ -404,7 +409,7 @@ export function createDirect(ctx, {
 
   // Once accepted, every possible side effect has a durable call ID. The host
   // checks the same binding again inside tools/execute, after permission waits.
-  async function act(calls, base, exchanges, openDelay, observedInput, recovery, expressing, during, { visible: validPreview, verify }) {
+  async function act(calls, base, exchanges, openDelay, observedInput, recovery, expressing, during, { visible: validPreview, verify, waitingOn }) {
     const admitted = epoch;
     const invalid = () => closed || admitted !== epoch || base.identity !== identity();
     if (expressing && expressing.parts.size) {
@@ -544,6 +549,7 @@ export function createDirect(ctx, {
         // error or partial acknowledgement must be seen immediately.
         const delivered = units.length && calls.every((c, i) =>
           (batch.confirmed.has(c.id) && succeeded.has(c.id)) || quiet(i));
+        if (delivered && waitingOn && currentHost()) waitingOn.awaiting = true;
         if (!invalid()) {
           const fresh = batch.freshResult && !channel.hasUnread() && !accepting;
           if (calls.length === 1 && calls[0].name === 'send') {
@@ -670,7 +676,7 @@ export function createDirect(ctx, {
         !privateMemory(base, tool.name) && !held.has(resource(tool)) && (tool.name !== 'history' || exchanges)));
       const recovery = base.delivery?.revision === history.version ? base.delivery : undefined;
       base.delivery = undefined;
-      const schemas = recoveryTools(ordinary, recovery);
+      let schemas = recoveryTools(ordinary, recovery);
       if (exchanges) {
         exchanges.version = history.version;
         base.interrupted = exchanges.interrupted && schemas.some(t => t.name === 'history') &&
@@ -700,7 +706,13 @@ export function createDirect(ctx, {
           if (!call || kit.sensitive(call.name)) continue;
           const device = resource(call);
           const busy = registered.filter(t => resource(t) === device && held.has(device)).map(t => t.name);
-          operations.set(id, { device, onSettle: 'tool_result', busy });
+          // Link the operation to the input it followed, never to a URL,
+          // account or argument that was hidden from the live transcript.
+          const inputs = records.filter(r => r.arrival?.role === 'user' && base.inputs.has(r.arrival.id));
+          const afterInput = inputs.findIndex(r => r.arrival.id === source.material?.id) + 1;
+          const origin = afterInput ? { afterInput, surface: isComputerTool(call.name) ? 'browser' : 'phone',
+            returns: isComputerTool(call.name) ? 'page' : 'screen' } : undefined;
+          operations.set(id, { device, onSettle: 'tool_result', busy, ...(origin && { source: origin }) });
         }
       }
       const observedInput = !held.has('channel') && [...flight].find(b => b.input &&
@@ -751,6 +763,12 @@ export function createDirect(ctx, {
           }
         }
       }
+      // A continuation is scoped to the visible native invocation. It can
+      // only decline more previews, never retain or issue another command.
+      const [observing] = operations.keys();
+      const canAwait = operations.size === 1 && !recovery && !during &&
+        messages.some(m => m.role === 'tool' && m.toolCallId === observing);
+      if (canAwait) schemas = [...schemas, awaitResult];
       const version = history.version;
       controller.validThrough = version;
       function account(usage) {
@@ -885,6 +903,18 @@ export function createDirect(ctx, {
         if (!recovered) return;
         answer.calls = recovered;
       }
+      const wait = answer.calls.findIndex(c => c.name === awaitResult.name);
+      if (wait >= 0) {
+        if (!canAwait || during || expressing || Object.keys(JSON.parse(answer.calls[wait].arguments)).length) return;
+        const sample = partial.get(observing);
+        if (!sample || (controller.seen?.has(observing) && sample.latest() !== snapshot.get(observing))) return;
+        if (!wait) {
+          sample.awaiting = true;
+          audit('direct-await-result', { generation, callId: observing });
+          return;
+        }
+        answer.calls = answer.calls.slice(0, wait);
+      }
       // A direct send can repeat the same merged progress message without
       // taking the separate expression path. Only a proven multi-line write
       // gets this protection, within the same private exchange.
@@ -948,7 +978,8 @@ export function createDirect(ctx, {
             };
           }
           const run = track(act(calls, base, lookup === 0 ? exchanges : undefined, openDelay,
-            observedInput || interruptedDevice || during?.batch, recovery, expressing, during, { visible, verify }));
+            observedInput || interruptedDevice || during?.batch, recovery, expressing, during,
+            { visible, verify, waitingOn: wait > 0 ? partial.get(observing) : undefined }));
           run.catch(err => fault('admission', err));
         } else audit('direct-busy', { count: calls.length });
         return;
