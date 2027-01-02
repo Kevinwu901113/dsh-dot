@@ -59,7 +59,8 @@ export function afterObservation(base, since, messages, version, owner) {
   const observed = new Set(since[at].returns.map(m => m.toolCallId));
   const calls = since.flatMap(r => r.actions ?? []);
   const batch = calls.filter(c => observed.has(c.id));
-  const outside = c => deviceResult(c) || WEB_TOOLS.includes(c.name) || c.name === 'job_output';
+  const outside = c => deviceResult(c) || WEB_TOOLS.includes(c.name) ||
+    (c.name === 'job_output' && JSON.parse(c.arguments).callId === undefined);
   if (batch.length !== observed.size || !batch.some(outside) ||
       batch.some(c => c.name !== 'send' && !outside(c))) return;
   const visible = new Set(messages.filter(m => m.role === 'tool').map(m => m.toolCallId));

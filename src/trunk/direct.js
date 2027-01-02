@@ -49,6 +49,10 @@ export function createDirect(ctx, {
   const identity = () => JSON.stringify([qq()?.selfId, qq()?.owner]);
   const ownChat = base => base.privateAccess && !base.shared && sameChat(base.self, base.owner) &&
     base.places.size === 1 && base.places.has(base.owner);
+  // One owner, one visible exchange. A new instruction can invalidate a
+  // proposal without detaching the owner from the process already running.
+  const observationOwner = () => turn?.owner && ownChat(turn) &&
+    (!turn.speakers.size || (turn.speakers.size === 1 && turn.speakers.has(turn.owner))) ? turn : undefined;
   const selection = () => ctx.get('agentDefaultModel')?.currentSelection?.();
   const statusFile = join(dshHome(), 'dsh-dot-direct-status.json');
   let published;
@@ -279,12 +283,15 @@ export function createDirect(ctx, {
   // One live read batch, one current view. Opening a second file is not
   // new information. A settled result (including failure) is. The native
   // batch always commits the complete receipt and wakes a final decision.
+  // A new message cancels proposals. The same verified owner may still
+  // observe an operation that has already been started.
+  const observable = (batch, id) => !batch.scope.invalid() || (batch.foregroundId === id && batch.foreground?.());
   function inputChanged(batch, callId, delay) {
     const input = batch.input;
     clearTimeout(input.timer);
     input.timer = setTimeout(() => {
       input.timer = undefined;
-      if (batch.scope.invalid() || !flight.has(batch) || input.seen) return;
+      if (!observable(batch, callId) || !flight.has(batch) || input.seen) return;
       input.ready = true;
       stats.progress++;
       audit('direct-progress', { callId, name: batch.calls[0].name });
@@ -293,7 +300,7 @@ export function createDirect(ctx, {
   }
   function observe({ callId, name, text }, preview) {
     const batch = [...flight].find(b => b.calls.some(c => c.id === callId && c.name === name));
-    if (!batch || batch.scope.invalid() || partial.has(callId) || closed) return false;
+    if (!batch || !observable(batch, callId) || partial.has(callId) || closed) return false;
     if (text === undefined && !batch.input && batch.calls.every(c => c.name === 'read')) {
       batch.input = {};
       inputChanged(batch, callId, batch.openDelay);
@@ -323,7 +330,7 @@ export function createDirect(ctx, {
     // way that a reply to a live read does. Wait for the actual next fact.
     if ((device || batch.foreground) && !batch.input) batch.input = {};
     const timer = setTimeout(() => {
-      if (!flight.has(batch) || partial.get(callId) !== read || batch.scope.invalid()) return;
+      if (!flight.has(batch) || partial.get(callId) !== read || !observable(batch, callId)) return;
       if (device && (current || batch.stages.get(callId)?.phase !== 'executing')) return;
       // A concurrent request may already contain this exact preview.
       const latest = read();
@@ -334,7 +341,12 @@ export function createDirect(ctx, {
       // A reply in progress can see this preview after its own receipt.
       const speaking = [...flight].find(b => b.during?.batch === batch && !b.scope.invalid());
       if (speaking) speaking.freshResult = true;
-      else changed();
+      else if (batch.foregroundId === callId) {
+        // A concurrent answer can use its existing evidence. Recheck this
+        // single real observation when the channel is free.
+        batch.input.ready = true;
+        flush();
+      } else changed();
     }, batch.foreground ? Math.min(batch.openDelay ?? PIPE_SETTLE_MS, FOREGROUND_SETTLE_MS)
       : batch.openDelay ?? PIPE_SETTLE_MS);
     batch.timers.push(timer);
@@ -344,17 +356,22 @@ export function createDirect(ctx, {
   // A preview may change what she says without reopening unrelated actions.
   function onForeground(running, silent) {
     const batch = local.getStore();
-    if (!batch || batch.calls.length !== 1 || !ownChat(batch.scope)) return;
-    const live = () => flight.has(batch) && !batch.scope.invalid() && running();
+    if (!batch || !ownChat(batch.scope) || batch.calls.some(c => c.name !== 'read' && c.name !== 'bash')) return;
+    const shells = batch.calls.filter(c => c.name === 'bash');
+    if (shells.length !== 1) return;
+    batch.foregroundId = shells[0].id;
+    const source = observationOwner();
+    const live = () => !!source && source === observationOwner() && batch.scope.identity === identity() &&
+      flight.has(batch) && running();
     batch.foreground = live;
-    const open = () => live() && silent();
+    const open = () => batch.calls.length === 1 && !batch.scope.invalid() && live() && silent();
     batch.timers.push(setTimeout(() => {
       if (open() && flight.size === 1 && !current && !dirty) flush({ batch, open });
     }, FOREGROUND_SETTLE_MS));
     // Only the expiry of an actual proposal can start another input window.
     // Additional writes can extend that window but cannot open one.
     return () => {
-      if (batch.input?.timer && live()) inputChanged(batch, batch.calls[0].id, FOREGROUND_SETTLE_MS);
+      if (batch.input?.timer && live()) inputChanged(batch, batch.foregroundId, FOREGROUND_SETTLE_MS);
     };
   }
   function onJob({ id, name, text, isError }) {
@@ -386,6 +403,7 @@ export function createDirect(ctx, {
     const batch = {
       controller: new AbortController(), calls, exchanges, openDelay, confirmed: new Set(), timers: [], stages: new Map(),
       retry: !!recovery, during,
+      attachment: calls.length === 1 && calls[0].name === 'job_output' ? JSON.parse(calls[0].arguments).callId : undefined,
       scope: { ...base, speakers: new Set(base.speakers), places: new Set(base.places), invalid,
         sendCurrent: during?.open },
     };
@@ -502,11 +520,13 @@ export function createDirect(ctx, {
           devices.set(call.name, observation);
         }
         const hidden = turn?.shared && turn.returnTo?.calls.has(calls[0].id);
-        // A hidden reply or standalone quiet changes no fact in this view.
+        // A hidden reply or a standalone acknowledgement changes no fact in this view.
         // Bridge exactly this append, never a gap or a changed input.
         const quiet = i => calls[i].name === 'quiet' && !returns[i].isError && results[i].result.value?.status === 'quiet';
+        const attached = batch.attachment && !returns[0].isError &&
+          results[0].result.value?.attachment === batch.attachment;
         if (current?.validThrough === previous && revision === previous + 1 &&
-            (hidden || (done && calls.length === 1 && quiet(0) && !invalid()))) current.validThrough = revision;
+            (hidden || (done && calls.length === 1 && (quiet(0) || attached) && !invalid()))) current.validThrough = revision;
         stats.returned += results.length;
         stats.failures += results.length - succeeded.size;
         audit('direct-returned', { count: returns.length, confirmed: units.length, version: history.version });
@@ -614,7 +634,7 @@ export function createDirect(ctx, {
       if (read) read.seen = seen;
     }
   }
-  async function think(controller, base, during) {
+  async function think(controller, base, during, wakeup) {
     const { signal } = controller;
     try {
       const files = await namedFiles(ctx.get('fs'), herDir, base.material, memory, signal);
@@ -649,7 +669,8 @@ export function createDirect(ctx, {
       const snapshot = new Map(kit.passive());
       for (const [id, read] of partial) snapshot.set(id, read());
       const stages = stagesFor(base);
-      const observedInput = !held.has('channel') && [...flight].find(b => b.input && !b.scope.invalid());
+      const observedInput = !held.has('channel') && [...flight].find(b => b.input &&
+        (!b.scope.invalid() || (b === wakeup && b.foreground?.())));
       if (observedInput) {
         observedInput.input.seen = true;
         observedInput.input.ready = false;
@@ -731,7 +752,7 @@ export function createDirect(ctx, {
       }
       if (during && (!foreground || !during.open() ||
           !messages.some(m => m.role === 'tool' && m.toolCallId === foreground.id))) return;
-      const id = observedInput?.calls?.[0].id;
+      const id = observedInput?.foregroundId;
       const preview = canReply && observedInput?.foreground?.() && flight.size === 1 &&
         jobs.length === 1 && jobs[0].callId === id && jobs[0].state === 'running' &&
         controller.seen?.has(id) && !kit.sensitive('bash');
@@ -886,8 +907,11 @@ export function createDirect(ctx, {
       if (accepting || channel.hasUnread()) { publish(); return; }
       // A new file result need not interrupt an independent thought or
       // start a request that cannot yet speak. Recheck after either ends.
-      const ready = !current && [...flight].find(b => b.input?.ready && !b.scope.invalid());
-      if (ready && !occupied().has('channel')) {
+      const ready = !dirty && !current && [...flight].find(b => b.input?.ready && observable(b, b.foregroundId));
+      // Hold only the matching preview until its observation is recorded.
+      // A new instruction or a completed operation still wakes immediately.
+      const attaching = ready?.foregroundId && [...flight].some(b => b.attachment === ready.foregroundId && !b.scope.invalid());
+      if (ready && !attaching && !occupied().has('channel')) {
         // Consume this wake even if preparing schemas or history fails.
         // A failed request must not immediately retry the same observation.
         ready.input.ready = false;
@@ -905,7 +929,7 @@ export function createDirect(ctx, {
             current = new AbortController();
             streams.add(current);
             error = null;
-            void think(current, turn, opening); // a cancelled reader cannot commit and need not hold up disposal
+            void think(current, turn, opening, ready); // a cancelled reader cannot commit and need not hold up disposal
           }
         }
       }
@@ -949,10 +973,8 @@ export function createDirect(ctx, {
     if (closed) return;
     if (!ctx.get('tools') || !ctx.get('llm') || !selection()?.model) throw Error('Missing Dot host services');
     kit = io.createDirectTools(ctx, { home, herDir, id, tools, audit, memoryCheck, channel, valve, logger,
-      provider: () => selection()?.provider, identity, onJob, onForeground,
-      observation: () => turn?.owner && sameChat(turn.self, turn.owner) &&
-        turn.places.size === 1 && turn.places.has(turn.owner) &&
-        turn.privateAccess && (!turn.speakers.size || (turn.speakers.size === 1 && turn.speakers.has(turn.owner))) ? turn : undefined });
+      provider: () => selection()?.provider, identity, onJob, onForeground, alone,
+      observation: observationOwner });
     host = bridge.createDirectHost(ctx, { scope: kit.scope, herDir, store, deliver, logger, audit, qq });
     await host.ready;
     const file = join(dshHome(), 'dsh-dot-direct.json');
