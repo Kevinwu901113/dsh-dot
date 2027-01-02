@@ -166,14 +166,17 @@ export function refused(value, evidence, recovery, withheld, sensitive, revision
 // operation in the same generation has not seen its result either.
 // Keep the opening words and stop at that reply, before any later
 // effects. Listing the live jobs only repeats the current snapshot.
-export function admissiblePrefix(proposed) {
+export function admissiblePrefix(proposed, observing = false) {
   const lookup = proposed.findIndex(c => c.name === 'history');
   const prefix = lookup < 0 ? proposed : proposed.slice(0, lookup || 1);
   const action = c => c.name !== 'quiet' && c.name !== 'send';
   const first = prefix.findIndex(c => action(c) && c.name !== 'job_list');
   const end = prefix.findLastIndex(action);
   const stop = prefix.findIndex((c, i) => c.name === 'send' && first >= 0 && i > first && i < end);
-  const calls = stop >= 0 ? prefix.slice(0, stop)
+  // A live observation cannot establish that its own control has succeeded.
+  // Commit that control only. Its receipt determines what may be said next.
+  const calls = observing && first >= 0 ? [prefix[first]]
+    : stop >= 0 ? prefix.slice(0, stop)
     : end < 0 ? prefix : prefix.filter((c, i) => i <= end || c.name !== 'send');
   const last = calls.findLastIndex(action);
   return { calls, last, lookup };

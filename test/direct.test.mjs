@@ -2599,3 +2599,98 @@ test('the foreground view uses the actual cap while preserving the original time
   assert(!visible(h.requests[2]).includes('elapsedMs'));
   assert(!JSON.stringify(h.history()).includes('elapsedMs'));
 });
+
+for (const order of ['action first', 'speech first']) {
+  test('a foreground observation honors the confirmed action prefix: ' + order, async t => {
+    const action = call('stop', 'job_kill', { callId: 'running', reason: '已获得所需的部分结果' });
+    const intro = send('draft', '已查到东门。', '已停止。');
+    const response = order === 'action first' ? [action, intro] : [intro, action];
+    const h = await setup(t, [[read('running')], response, [send('answer', '状态已核实。')], [quiet('done')]]);
+    h.hear('帮我查询地点。');
+    await until(() => h.device.length === 1, 'no foreground process');
+    const [job] = h.device;
+    job.stdout.write('地点为东门。');
+    await until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking &&
+      h.runtime.snapshot().inFlight === 1, 'proposal still pending');
+    const messages = h.requests[1].messages;
+    assert.deepEqual(JSON.parse(text(messages.find(m => m.toolCallId === 'running'))),
+      { state: 'pending', partial: '地点为东门。' });
+    assert.equal(job.stops, 1);
+    assert.equal(job.exited, false);
+    assert.equal(h.device.length, 1);
+    assert.deepEqual(h.attempts, []);
+    assert.deepEqual(h.peer, []);
+    assert(!JSON.stringify(h.history()).includes('已停止。'));
+    assert.deepEqual(h.events.filter(e => e.type === 'direct-prefix').map(e => e.data), [{ omitted: 1 }]);
+    assert.equal(h.events.filter(e => e.type === 'direct-tool-start' && e.data.callId === 'stop').length, 1);
+    job.finish({ exitCode: null, signal: 'SIGTERM' });
+    await h.idle(4);
+    const outcome = h.requests[2].messages.find(m => m.toolCallId === 'running');
+    assert.equal(outcome.isError, true);
+    assert.match(text(outcome), /虚拟机内的停止结果未核实/);
+    assert.equal(h.peer.at(-1).value, '状态已核实。');
+    assert.equal(job.stops, 1);
+    assert(!JSON.stringify(h.history()).includes('draft'));
+  });
+}
+
+for (const [name, choices] of [
+  ['other recipient', [kill('stop', 'running'), call('other', 'send', { to: 'user:3', bubbles: ['越界'] })]],
+  ['unknown handle', [send('intro', '我先看一下。'), kill('stop', 'other')]],
+  ['multiple targets', [call('stop', 'job_kill', { callId: 'running', job_id: 'other' }), send('draft', '停止。')]],
+  ['non-text', [kill('stop', 'running'), send('intro', '[图 computer:screen]')]],
+  ['unoffered operation', [kill('stop', 'running'), read('extra')]],
+  ['duplicate command', [kill('stop', 'running'), kill('other', 'running')]],
+  ['conflicting speech', [quiet('wait'), send('intro', '先发一条。')]],
+]) {
+  test('foreground observation rejects an ambiguous or unbound batch: ' + name, async t => {
+    const h = await setup(t, [[read('running')], choices, [send('answer', '东门。')], [quiet('done')]]);
+    h.hear('查地点。');
+    await until(() => h.device.length === 1, 'missing process');
+    const [job] = h.device;
+    job.stdout.write('东门。');
+    await until(() => h.requests.length === 2 && !h.runtime.snapshot().thinking, 'missing observation');
+    assert.equal(job.stops, 0);
+    assert.deepEqual(h.attempts, []);
+    assert.deepEqual(h.events.filter(e => e.type === 'direct-tool-start').map(e => e.data.callId), ['running']);
+    job.finish();
+    await h.idle(4);
+    assert.deepEqual(h.peer.map(m => m.value), ['东门。']);
+    assert.equal(h.device.length, 1);
+  });
+}
+
+for (const change of ['new input', 'owner changed', 'exit']) {
+  test('a stale foreground proposal cannot commit an action prefix: ' + change, async t => {
+    let gate;
+    const h = await setup(t, [[read('running')], async function* () {
+      yield { type: 'block-end', index: 0, block: kill('stop', 'running') };
+      yield { type: 'block-end', index: 1, block: send('draft', '已停止。') };
+      await gate.promise;
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+    }, [quiet('new')], [quiet('done')]]);
+    gate = h.hold();
+    h.hear('查地点。');
+    await until(() => h.device.length === 1, 'missing process');
+    const [job] = h.device;
+    job.stdout.write('地点为东门。');
+    await until(() => h.requests.length === 2, 'missing observation');
+    if (change === 'exit') job.finish();
+    else {
+      if (change === 'owner changed') h.qq.owner = '3';
+      h.hear('改为静默。');
+    }
+    await until(() => h.requests[1].signal.aborted, 'stale proposal was not revoked');
+    gate.resolve();
+    if (change !== 'exit') {
+      await until(() => h.requests.length === 3 && !h.runtime.snapshot().thinking, 'new input was not observed');
+      job.finish();
+    }
+    await until(() => !h.runtime.busy, 'did not settle');
+    assert.deepEqual(h.attempts, []);
+    assert.equal(h.device.length, 1);
+    assert.equal(job.stops, change === 'owner changed' ? 1 : 0);
+    assert(!h.events.some(e => e.type === 'direct-tool-start' && e.data.callId === 'stop'));
+    assert(!JSON.stringify(h.history()).includes('draft'));
+  });
+}

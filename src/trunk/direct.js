@@ -530,7 +530,9 @@ export function createDirect(ctx, {
             return false;
           }
         }
-        return done || !!expressing || (delivered && !invalid() && flight.has(observedInput));
+        // An accepted prefix leaves its original process responsible for the next observation.
+        const waiting = during?.waitForResult && succeeded.size === calls.length;
+        return done || !!expressing || ((delivered || waiting) && !invalid() && flight.has(observedInput));
       }, batch.controller.signal, { retain: true });
       // An actual result, even a send, can reveal a next step. A quiet
       // conclusion never swallows another operation's result or a new input.
@@ -765,37 +767,41 @@ export function createDirect(ctx, {
         if (!during) view.expressed = true;
         audit(during ? 'direct-during' : 'direct-expression', { generation: controller.generation, version });
         answer = await ask(channelTools);
-        if (!answer || answer.finish === 'max-tokens' || answer.calls.length > 1) return;
+        if (!answer || answer.finish === 'max-tokens') return;
         const [choice] = answer.calls;
         if (during && !during.open()) {
           if (choice && choice.name !== 'quiet') during.refresh?.();
           return;
         }
         if (during && !preview && choice?.name !== 'send') return;
-        if (choice && !channelTools.some(t => t.name === choice.name)) {
-          if (!preview || resource(choice) !== undefined) {
-            if (preview) audit('direct-busy', { count: answer.calls.length });
-            return;
+        const multiple = answer.calls.length > 1;
+        if (multiple) {
+          const names = new Set(answer.calls.map(c => c.name));
+          if (!preview || names.size !== answer.calls.length ||
+              answer.calls.every(c => c.name === 'send' || c.name === 'quiet')) return;
+        }
+        for (const [index, call] of answer.calls.entries()) {
+          if (!channelTools.some(t => t.name === call.name)) {
+            if (!preview || multiple || resource(call) !== undefined) {
+              if (preview) audit('direct-busy', { count: answer.calls.length });
+              return;
+            }
           }
-        }
-        if (preview && choice?.name === 'job_kill') {
-          const args = JSON.parse(choice.arguments);
-          if (args.callId !== id || args.job_id !== undefined) return;
-        }
-        if (choice?.name === 'send') {
-          const args = JSON.parse(choice.arguments);
+          const args = JSON.parse(call.arguments);
+          if (preview && call.name === 'job_kill' && (args.callId !== id || args.job_id !== undefined)) return;
+          if (call.name !== 'send') continue;
           const { to } = args;
           if (to !== undefined && (typeof to !== 'string' || placeKey(to, qq()?.owner) !== base.owner)) return;
           if (during) {
             const bubbles = literalBubbles(args);
             if (!bubbles) return;
-            // One live observation, one wire write. Record the exact text
-            // sent, so an expired second bubble cannot follow a confirmed one.
+            // One live observation, one wire write. Record the exact text sent.
             if (bubbles.length > 1) {
-              answer.calls = [{ ...choice, arguments: JSON.stringify({ ...args, bubbles: [bubbles.join('\n')] }) }];
+              answer.calls[index] = { ...call, arguments: JSON.stringify({ ...args, bubbles: [bubbles.join('\n')] }) };
             }
           }
         }
+        if (multiple) during.waitForResult = true;
       }
       const generation = controller.generation;
       current = undefined;
@@ -833,7 +839,7 @@ export function createDirect(ctx, {
         answer.calls = [suffix];
         audit('direct-send-suffix', { generation });
       }
-      const { calls, last, lookup } = admissiblePrefix(answer.calls);
+      const { calls, last, lookup } = admissiblePrefix(answer.calls, preview);
       if (calls.length < answer.calls.length) audit('direct-prefix', { omitted: answer.calls.length - calls.length });
       if (calls.length) {
         if (available(calls, held)) {
