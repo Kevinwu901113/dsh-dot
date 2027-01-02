@@ -193,6 +193,74 @@ test('a changed page invalidates a previously valid operation before any key is 
   assert.deepEqual(f.log, ['attach']);
 });
 
+for (const source of ['unrelated page', 'uncalled popup', 'reconnection']) {
+  test('the same control on a replacement page is not a target after ' + source, async () => {
+    const f = fixture(['old']);
+    const old = f.pages[0], other = f.page('other');
+    other.ariaSnapshotJSON = old.ariaSnapshotJSON;
+    assert.match((await f.look()).text, /查看old/);
+    if (source === 'reconnection') {
+      f.pages.splice(0, 1, other);
+      f.browser.emit('disconnected');
+    } else {
+      f.pages.push(other);
+      f.ctx.emit('page', other);
+      if (source === 'uncalled popup') old.emit('popup', other);
+    }
+    assert.equal((await f.act({ do: 'click', target: '查看old' })).error, true);
+    assert.equal((await f.act({ do: 'press', text: 'Enter' })).error, true);
+    assert.equal((await f.look({ image: true })).error, true);
+    assert.match((await f.open({ url })).text, /新标签页/);
+    assert.equal(other.address, 'https://other.invalid/');
+    assert.deepEqual(f.log.filter(x => x !== 'attach'), ['Browser.setDownloadBehavior', 'new', 'goto fresh']);
+  });
+}
+
+test('a popup from the executing opener is eligible and can receive the next action', async () => {
+  const f = fixture(['old']);
+  const source = f.pages[0], popup = f.page('child');
+  source.onClick = () => {
+    f.pages.push(popup);
+    f.ctx.emit('page', popup);
+    source.emit('popup', popup);
+  };
+  await f.look();
+  assert.match((await f.act({ do: 'click', target: '查看old' })).text, /查看child/);
+  assert.equal((await f.act({ do: 'press', text: 'Enter' })).error, undefined);
+  assert.deepEqual(f.log, ['attach', 'Browser.setDownloadBehavior', 'click old', 'press child']);
+});
+
+test('unrelated pages and revoked clicks cannot create an active popup', async () => {
+  for (const kind of ['different opener', 'revoked']) {
+    const f = fixture(['old', 'background']);
+    const [old, background] = f.pages;
+    old.focused = true;
+    let permitted = true;
+    old.onClick = () => {
+      const popup = f.page('child');
+      f.pages.push(popup);
+      if (kind === 'revoked') permitted = false;
+      f.ctx.emit('page', popup);
+      (kind === 'revoked' ? old : background).emit('popup', popup);
+    };
+    const r = await f.backend.read();
+    await f.backend.click('e1', () => { if (!permitted) throw Error('revoked'); r.current(); });
+    assert.equal((await f.backend.read()).unverified, true);
+    await assert.rejects(f.backend.press('Enter'), /不可用/);
+    assert.deepEqual(f.log, ['attach', 'Browser.setDownloadBehavior', 'click old']);
+  }
+});
+
+test('a navigation checks the shown document before reusing the page but not when opening a new page', async () => {
+  const f = fixture(['old']);
+  const before = await f.backend.read();
+  f.pages[0].evaluate = async () => { f.pages[0].address = 'https://other.invalid/'; return true; };
+  await assert.rejects(f.backend.open(url, undefined, undefined, undefined, before.current), /变化/);
+  assert.equal(f.pages[0].address, 'https://other.invalid/');
+  await f.backend.newTab(url);
+  assert.deepEqual(f.log, ['attach', 'Browser.setDownloadBehavior', 'new', 'goto fresh']);
+});
+
 test('an old tab that hangs during focus cannot leave the previous page authorized', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture(['first', 'old']);

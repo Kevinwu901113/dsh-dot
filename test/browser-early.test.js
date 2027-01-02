@@ -348,7 +348,11 @@ test('a switch is confirmed only for the selected page after it settles', async 
     const session = {};
     await tools.run('browser_look', {}, session, f.exec);
     const other = otherPage(f);
-    await tools.run('browser_look', {}, session, f.exec);
+    const unverified = await tools.run('browser_look', {}, session, f.exec);
+    assert.equal(unverified.error, true);
+    assert.match(unverified.text, /标签页 2：other.invalid/);
+    const switched = await tools.run('browser_open', { tab: 2 }, session, f.exec);
+    assert.match(switched.text, /换到了第 2 个/);
     let created = 0;
     f.context.newPage = async () => { created++; return other; };
     if (event === 'rejected') f.page.bringToFront = async () => { throw Error('failed'); };

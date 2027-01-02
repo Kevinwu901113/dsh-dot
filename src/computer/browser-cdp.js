@@ -162,6 +162,7 @@ async function attach({ url, headers }, chromium) {
 export function createCdpBrowser({ endpoint, ready = () => '', onConnection, downloads = '/home/gem/Downloads', logger = console, load = async () => ({ chromium: (await import('playwright-core')).chromium, attach }) }) {
   let browser = null, context = null, connecting = null, active = null, unavailableTabs = 0, crashedTabs = 0;
   let navigation, watchingDownloads, generation = 0;
+  let hadConnection = false, popupSource, newest;
   const unreadable = new WeakSet();
   function select(p) {
     if (active !== p) navigation?.invalidate();
@@ -172,8 +173,17 @@ export function createCdpBrowser({ endpoint, ready = () => '', onConnection, dow
   const saved = new Map(); // download guid → { id, name, path, state }
 
   function watch(p) {
+    if (pageIds.has(p)) return;
     pageIds.set(p, Symbol());
     documents.set(p, Symbol());
+    p.on('popup', popup => {
+      // Playwright emits context.page first, then the opener's popup.
+      // Only a popup from the action in progress can inherit its focus.
+      if (popupSource?.page === p && newest === popup && !popup.isClosed()) {
+        popupSource = undefined;
+        select(popup);
+      }
+    });
     p.on('dialog', (d) => {
       dialogs.set(p, d);
       if (active === p) navigation?.retire();
@@ -198,6 +208,8 @@ export function createCdpBrowser({ endpoint, ready = () => '', onConnection, dow
     if (browser?.isConnected()) return;
     const ticket = ++generation;
     const report = onConnection?.();
+    select(null);
+    popupSource = newest = undefined;
     let stage = 'endpoint';
     connecting = (async () => {
       const address = await endpoint();
@@ -220,17 +232,25 @@ export function createCdpBrowser({ endpoint, ready = () => '', onConnection, dow
       if (!ctx) throw connectionError('initialize');
       const initial = ctx.pages().filter(p => !p.isClosed());
       for (const p of initial) watch(p);
-      // A page an action opens (a link to a new tab, a popup) is where she is now.
-      ctx.on('page', (p) => { if (context === ctx) { watch(p); select(p); } });
+      ctx.on('page', p => {
+        if (context !== ctx) return;
+        watch(p);
+        newest = p;
+        if (popupSource?.page !== active) popupSource = undefined;
+        try { popupSource?.check?.(); } catch { popupSource = undefined; }
+        select(null);
+      });
       browser = b; context = ctx; unavailableTabs = missing; crashedTabs = crashed;
       // No tab order encodes focus. Even a lone survivor may be the wrong
       // page when a renderer could not join this connection.
-      if (!missing && !crashed && initial.length === 1) select(initial[0]);
-      else if (!missing && !crashed && initial.length > 1) {
+      const cold = !hadConnection && !missing && !crashed;
+      hadConnection = true;
+      if (cold && initial.length === 1) select(initial[0]);
+      else if (cold && initial.length > 1) {
         const foreground = await Promise.all(initial.map(p =>
           bounded(() => p.evaluate(() => document.visibilityState === 'visible' && document.hasFocus()), 1000)));
         const i = foreground.indexOf(true);
-        if (context === ctx && !active && i >= 0 && foreground.lastIndexOf(true) === i && !initial[i].isClosed()) select(initial[i]);
+        if (context === ctx && !newest && i >= 0 && foreground.lastIndexOf(true) === i && !initial[i].isClosed()) select(initial[i]);
       }
       if (context !== ctx || !b.isConnected()) throw connectionError(stage);
       report?.(true);
@@ -273,11 +293,13 @@ export function createCdpBrowser({ endpoint, ready = () => '', onConnection, dow
     await watchDownloads();
     check?.();
     if (current() !== p) throw Object.assign(new Error('当前页面已变化'), { code: 'DOT_STALE' });
+    popupSource = { page: p, check };
     return p;
   }
-  async function openPage(url, check, report, bind, newTab) {
+  async function openPage(url, check, report, bind, newTab, prior) {
     await connect();
     check?.();
+    popupSource = undefined;
     const ctx = context;
     const before = active;
     let p = newTab ? null : current();
@@ -291,12 +313,12 @@ export function createCdpBrowser({ endpoint, ready = () => '', onConnection, dow
     if (!p) {
       p = await ctx.newPage();
       check?.();
-      if (context !== ctx || p.isClosed() || (active !== before && active !== p))
+      if (context !== ctx || p.isClosed() || (active !== before && newest !== p))
         throw Object.assign(new Error('新建标签页期间页面已变化'), { code: 'DOT_STALE' });
       if (!pageIds.has(p)) watch(p);
       select(p);
       newTab = true;
-    }
+    } else prior?.();
     return navigate(p, url, check, report, bind, newTab);
   }
   // A locator can outlive the caller's authority during page acquisition.
@@ -517,6 +539,7 @@ export function createCdpBrowser({ endpoint, ready = () => '', onConnection, dow
     async read(check) {
       await connect();
       check?.();
+      popupSource = undefined;
       const p = active;
       const document = documents.get(p);
       const all = pages();
@@ -556,13 +579,14 @@ export function createCdpBrowser({ endpoint, ready = () => '', onConnection, dow
       await bounded(() => p.waitForLoadState('domcontentloaded', { timeout: SETTLE_MS }), SETTLE_MS);
       await new Promise((r) => setTimeout(r, 400));
     },
-    open: (url, check, report, bind) => openPage(url, check, report, bind, false),
+    open: (url, check, report, bind, prior) => openPage(url, check, report, bind, false, prior),
     back: check => history('goBack', check),
     forward: check => history('goForward', check),
     reload: check => history('reload', check),
     newTab: (url, check, report, bind) => openPage(url, check, report, bind, true),
     async switchTab(i, check, expectedPageId, expectedUrl) {
       await connect();
+      popupSource = undefined;
       const p = pages()[i];
       if (expectedPageId !== undefined && pageIds.get(p) !== expectedPageId) throw new Error('标签页已改变');
       if (!p) throw new Error(`no tab ${i + 1}`);

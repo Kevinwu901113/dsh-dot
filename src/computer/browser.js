@@ -146,7 +146,7 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
   const told = new Map(); // download id → the state she was last told
 
   function forgetPage() {
-    shown = null;
+    if (shown) shown = { invalid: true };
     seen.clear();
   }
   const unavailable = r => r.unverified || r.unreadable || r.empty;
@@ -197,6 +197,14 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
   }
 
   const sigOf = (r) => (r?.view ? `${r.url}\n${r.view.sig}` : null);
+  // A fresh read must not silently turn an old decision into an operation on
+  // a different tab or even a replacement document at the same address.
+  function stillCurrent(before, r) {
+    if (!before) return true;
+    if (before.invalid) return false;
+    if (r && before.pageId != null && (before.pageId !== r.pageId || before.url !== r.url)) return false;
+    try { before.current?.(); return true; } catch { return false; }
+  }
   /** The lines about the page that come before its elements: address, tabs, a dialog, a file chooser, downloads. */
   function top(r) {
     const out = r.unverified ? [] : r.empty ? [said('page.none')] :
@@ -219,8 +227,8 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
   }
   /** A page given: its sig, and its refs for when one of them is named after it has gone. */
   function remember(r) {
-    if (!r.view) return;
-    shown = { sig: sigOf(r), pageId: r.pageId };
+    if (unavailable(r)) return;
+    shown = { sig: sigOf(r), pageId: r.pageId, url: r.url, current: r.current };
     if (seen.size > 5000) seen.clear();
   }
   function offer(r, el) {
@@ -244,7 +252,7 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
   }
   /** A page given to her hand: what was done, the page, "nothing changed" when it is the one given last, the elements. */
   function give(r, first, { before = shown, body = 'els' } = {}) {
-    const same = before && before.pageId === r.pageId && sigOf(r) !== null && before.sig === sigOf(r);
+    const same = before && before.pageId === r.pageId && sigOf(r) !== null && before.sig === sigOf(r) && stillCurrent(before, r);
     remember(r);
     const rest = r.empty ? [] : r.unverified ? ['页面读不出来，无法确认当前页面状态。']
       : r.unreadable ? ['页面读不出来，已确认地址，内容未知。']
@@ -255,6 +263,7 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
     ? { error: true, text: give(r, first, { before }) + '\n仅需补读页面，无需重复操作。' }
     : { text: give(r, first, { before }), picture: r.picture };
   const fail = (r, why, vars) => ({ error: true, text: give(r, said(why, vars), { before: null }) });
+  const changed = r => fail(r, '页面已变化，未操作。以下是当前页面。');
   const failOn = (r, t) => {
     const out = fail(r, t.why, t.vars);
     t.choices?.forEach((el) => offer(r, el));
@@ -299,6 +308,7 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
     const action = String(a.do ?? '');
     if (!DOS.includes(action)) return fail(r, 'bad.do');
     if (unavailable(r)) return fail(r, 'unread.target');
+    if (!stillCurrent(before, r)) return changed(r);
     check = onPage(r, check);
     if (r.dialog && action !== 'press') return fail(r, 'dialog.first');
     check();
@@ -421,6 +431,7 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
       if (['back', 'forward', 'reload'].includes(raw)) {
         const r = await read(check);
         if (unavailable(r)) return fail(r, 'unread.target');
+        if (!stillCurrent(before, r)) return changed(r);
         const current = onPage(r, check);
         current();
         await backend[raw](current);
@@ -429,10 +440,11 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
       const url = normalUrl(raw);
       if (!url) return fail(await read(), raw ? 'open.bad' : 'open.what', { url: raw });
       check();
-      const guard = await backend[a.new_tab ? 'newTab' : 'open'](url, check, report, bind);
+      const newTab = a.new_tab || !stillCurrent(before);
+      const guard = await backend[newTab ? 'newTab' : 'open'](url, check, report, bind, before?.current);
       const after = await settled(guard?.check);
       if (signal?.aborted) check();
-      return done(after, said(a.new_tab || guard?.newTab ? 'opened.tab' : 'opened', { url }), before);
+      return done(after, said(newTab || guard?.newTab ? 'opened.tab' : 'opened', { url }), before);
     },
     async browser_look(a, check) {
       const r = await read(check);

@@ -111,7 +111,7 @@ test('a missing snapshot invalidates earlier refs even if the name and number ar
     await f.look();
     const stale = await f.act(click);
     assert.equal(stale.error, true);
-    assert.match(stale.text, /还没见过 e1/);
+    assert.match(stale.text, /页面已变化，未操作/);
     assert.deepEqual(f.calls, ['read', 'read', 'read']);
     assert.equal((await f.act({ ...click, image: false })).error, undefined);
   }
@@ -220,4 +220,50 @@ test('late identity changes stop execution at the last check, without leaking ba
     assert.doesNotMatch(JSON.stringify([result, f.audit]), /private|localhost/);
     assert.deepEqual(f.calls, ['read']);
   }
+});
+
+test('a replaced tab or document cannot inherit earlier text targets, keyboard commands or history operations', async () => {
+  for (const input of [{ do: 'click', target: '登记' }, { do: 'press', text: 'Enter' }, { do: 'scroll' }, { url: 'reload' }]) {
+    for (const replacement of [{ ...page, pageId: 3 }, { ...page, url: 'https://other.invalid/' }, page]) {
+      const previous = { ...page, current() { if (replacement === page) throw Error('document replaced'); } };
+      const f = fixture(previous, previous, replacement, replacement, replacement);
+      const tool = input.url ? 'browser_open' : 'browser_act';
+      await f.look();
+      await f.tools.lands(tool, input);
+      const result = await f.tools.run(tool, input);
+      assert.equal(result.error, true);
+      assert.match(result.text, /页面已变化，未操作/);
+      assert.deepEqual(f.calls, ['read', 'read', 'read']);
+      // A new decision can proceed on the explicitly returned replacement.
+      assert.equal((await f.tools.run(tool, input)).error, undefined);
+    }
+  }
+});
+
+test('an expired page never receives a new URL, while a current page can be reused', async () => {
+  for (const expired of [true, false]) {
+    const current = () => { if (expired) throw Error('stale'); };
+    const f = fixture({ ...page, current }, page);
+    f.backend.open = async (_url, check, _report, _bind, prior) => {
+      check();
+      assert.equal(prior, current);
+      prior();
+      f.calls.push('open');
+    };
+    await f.look();
+    const result = await f.open({ url });
+    assert.equal(result.error, undefined);
+    assert.deepEqual(f.calls, ['read', expired ? 'newTab' : 'open', 'read']);
+    assert.equal(result.text.includes('新标签页'), expired);
+  }
+});
+
+test('a popup returned by the original action can be used in the next explicit decision', async () => {
+  const other = { ...page, ...tabs[1], tab: 1 };
+  const f = fixture(page, page, other, other, other);
+  await f.look();
+  const result = await f.act({ do: 'click', target: 'e1' });
+  assert.match(result.text, /other\.invalid/);
+  assert.equal((await f.act({ do: 'press', text: 'Enter' })).error, undefined);
+  assert.deepEqual(f.calls, ['read', 'read', 'click', 'read', 'read', 'press', 'read']);
 });
