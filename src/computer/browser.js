@@ -1,6 +1,4 @@
-// dsh-dot/computer/browser: the browser in her computer as three tools that are simply good to use (browser_open,
-// browser_look, browser_act). Nothing about the browser is said anywhere else: the tools' descriptions
-// (src/prompts/computer.*-tool.txt) and what they return are all a hand gets.
+// Page operations and independent renderer diagnostics share one browser.
 //
 // One way of seeing a page, in every result: the address and the title, the tabs when there is more than one, a dialog
 // or a file chooser that is open, downloads that started or ended, then one element a line, `[ref] kind「words」` — the
@@ -23,6 +21,8 @@
 import { head } from '../cut.js';
 import { pathToFileURL } from 'node:url';
 import { deviceTools } from '../lands.js';
+import { isBrowserRead } from '../tool-prefixes.js';
+import { tabHealth } from './tab-health.js';
 import { withPicture } from '../pictures.js';
 import { fill, prompt, table } from '../prompts.js';
 
@@ -132,7 +132,7 @@ export function normalUrl(raw) {
 }
 
 /**
- * The three tools over a backend. → { names, run(tool, input, session?, exec?) → { text, image?, error? }, lands(tool, input) → line }.
+ * Browser tools over a backend. → { names, run(tool, input, session?, exec?) → { text, image?, error? }, lands(tool, input) → line }.
  * `sleep`/`now`: the clock (tests give their own).
  */
 export function createBrowserTools(options) {
@@ -446,20 +446,7 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
       if (signal?.aborted) check();
       return done(after, said(newTab || guard?.newTab ? 'opened.tab' : 'opened', { url }), before);
     },
-    async browser_look(a, check, _report, signal) {
-      if (a.view === 'tab_health') {
-        // No page fallback, including on failure. This request grants no
-        // permission to read content, change focus or renew the last refs.
-        try {
-          const { total, responding, crashed, unknown } = await backend.health(check, signal);
-          check();
-          if (![total, responding, crashed, unknown].every(n => Number.isSafeInteger(n) && n >= 0) ||
-              responding + crashed + unknown !== total) throw Error();
-          return { text: JSON.stringify({ tabs: { total, responding, crashed, unknown } }) };
-        } catch {
-          return { error: true, text: '本次未能核实标签页响应状态。' };
-        }
-      }
+    async browser_look(a, check) {
       const r = await read(check);
       check();
       if (unavailable(r)) return { ...(!r.empty && { error: true }), text: give(r) };
@@ -509,7 +496,7 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
    * points at something.
    */
   async function lands(tool, a = {}) {
-    if (tool === 'browser_look' || (tool === 'browser_act' && String(a.do ?? '') === 'wait')) return null;
+    if (isBrowserRead(tool) || (tool === 'browser_act' && String(a.do ?? '') === 'wait')) return null;
     const why = backend.ready?.() || '';
     if (why) return said('lands.off', { why });
     if (tool === 'browser_open') {
@@ -543,7 +530,7 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
   }
 
   return {
-    names: Object.keys(tools),
+    names: [...Object.keys(tools), 'browser_health'],
     async run(tool, input = {}, exec) {
       const why = backend.ready?.() || '';
       if (why) return { error: true, text: why };
@@ -552,6 +539,11 @@ function browserView({ backend, sleep = (ms) => new Promise((r) => setTimeout(r,
         if (exec?.dotCurrent?.() !== false && !exec?.signal?.aborted) return;
         throw Object.assign(new Error('判断已失效，暂停旧操作'), { code: 'DOT_STALE' });
       };
+      // A diagnostic cannot fall through to reading the active page, even
+      // on failure. Keep the 1.4.16 invocation as an alias.
+      if (tool === 'browser_health' || (tool === 'browser_look' && a.view === 'tab_health')) {
+        return tabHealth(backend, check, exec);
+      }
       let guard;
       try {
         check();
@@ -601,10 +593,14 @@ export function toolDefs() {
       do: action, ...(typeof target === 'string' && REF.test(target) && { target }),
     }),
   };
-  return [
+  const pages = [
     ['browser_open', 'computer.open-tool', obj({ url: { type: 'string' }, new_tab: { type: 'boolean' }, tab: { type: 'integer', minimum: 1 }, image: { type: 'boolean' } })],
     ['browser_look', 'computer.look-tool', obj({ view: { type: 'string', enum: ['page', 'tab_health'] },
       find: { type: 'string' }, image: { type: 'boolean' } })],
     ['browser_act', 'computer.act-tool', obj({ do: { type: 'string', enum: DOS }, target: { type: 'string' }, text: { type: 'string' }, account: { type: 'string' }, enter: { type: 'boolean' }, gone: { type: 'string' }, files: { type: 'array', items: { type: 'string' } }, seconds: { type: 'number', minimum: 1, maximum: WAIT_MAX_S }, image: { type: 'boolean' } }, ['do'])],
   ].map(([name, id, parameters]) => ({ name, parameters, dotPending: pending[name], description: prompt(id, { act: ACT_MAX, look: LOOK_MAX, find: FIND_MAX, max: WAIT_MAX_S, downloads: DOWNLOADS, home: HOME }) }));
+  return [...pages, {
+    name: 'browser_health', parameters: obj({}),
+    description: '浏览器全部标签页的渲染器状态（响应、崩溃、未知）。仅取状态，不访问正文或改变页面。私聊中可对比同一标签上次的状态。',
+  }];
 }

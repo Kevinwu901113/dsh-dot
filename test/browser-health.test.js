@@ -7,6 +7,8 @@ import { createCdpBrowser } from '../src/computer/browser-cdp.js';
 const page = targetId => ({ type: 'page', targetId, title: 'private-title', url: 'https://private.invalid/' });
 const inventory = (...names) => ({ targetInfos: names.map(page) });
 const report = (total, responding, crashed, unknown) => ({ total, responding, crashed, unknown });
+const epoch = 'c96052d0-a7db-4a64-b722-b3df99338102';
+const endpoint = 'ws://127.0.0.1:18080/cdp/devtools/browser/' + epoch;
 
 function fixture(options = {}) {
   const socket = Object.assign(new EventEmitter(), {
@@ -33,7 +35,7 @@ function fixture(options = {}) {
 }
 
 test('one isolated inventory counts only renderer replies and native crashes', async () => {
-  const f = fixture();
+  const f = fixture({ endpoint: async () => ({ url: endpoint, headers: { key: 'private' } }) });
   const result = f.backend.health();
   await turn();
   assert.deepEqual(f.socket.sent.map(m => m.method), ['Target.getTargets']);
@@ -45,7 +47,14 @@ test('one isolated inventory counts only renderer replies and native crashes', a
   f.reply(f.cmd('Runtime.getIsolateId', 'b'), { id: 'late' });
   f.reply(f.cmd('Inspector.enable', 'c'), {});
   f.reply(f.cmd('Runtime.getIsolateId', 'c'), {}, { message: 'private' });
-  assert.deepEqual(await result, report(3, 1, 1, 1));
+  const counts = await result;
+  assert.deepEqual(counts, report(3, 1, 1, 1));
+  assert.deepEqual(counts.targets, new Map([['a', 'responding'], ['b', 'crashed'], ['c', 'unknown']]));
+  assert.equal(counts.epoch, epoch);
+  assert.deepEqual({ ...counts }, report(3, 1, 1, 1));
+  assert.equal(JSON.stringify(counts), JSON.stringify(report(3, 1, 1, 1)));
+  assert.deepEqual(structuredClone(counts), report(3, 1, 1, 1));
+  for (const key of ['targets', 'epoch']) assert.equal(Object.getOwnPropertyDescriptor(counts, key).enumerable, false);
   assert.equal(f.socket.closed, 1);
   assert.deepEqual([...new Set(f.socket.sent.map(m => m.method))],
     ['Target.getTargets', 'Target.attachToTarget', 'Inspector.enable', 'Runtime.getIsolateId']);
@@ -66,7 +75,10 @@ test('a control address, inspector acknowledgement or mismatched session is insu
   f.event('not-ours', 'Inspector.targetCrashed');
   f.reply(f.cmd('Runtime.getIsolateId', 'b'), { id: ' ' });
   t.mock.timers.tick(3000);
-  assert.deepEqual(await result, report(3, 0, 0, 3));
+  const counts = await result;
+  assert.deepEqual(counts, report(3, 0, 0, 3));
+  assert.deepEqual(counts.targets, new Map([['a', 'unknown'], ['b', 'unknown'], ['c', 'unknown']]));
+  assert.equal(counts.epoch, undefined);
   assert.equal(f.socket.closed, 1);
 });
 
@@ -83,12 +95,17 @@ test('changed and detached pages lose old evidence; a broken transport leaves un
   f.event('c', 'Inspector.targetReloadedAfterCrash');
   f.event('d', 'Inspector.targetCrashed');
   f.socket.emit('close');
-  assert.deepEqual(await result, report(5, 1, 1, 3));
+  const counts = await result;
+  assert.deepEqual(counts, report(5, 1, 1, 3));
+  assert.deepEqual(counts.targets, new Map([
+    ['a', 'responding'], ['b', 'unknown'], ['c', 'unknown'], ['d', 'crashed'], ['e', 'unknown'],
+  ]));
   assert.equal(f.socket.closed, 1);
 });
 
 test('only an explicit empty inventory can return zero', async () => {
-  for (const evidence of [null, {}, { targetInfos: null }, { targetInfos: [{}] }, { targetInfos: [page(7)] }]) {
+  for (const evidence of [null, {}, { targetInfos: null }, { targetInfos: [{}] }, { targetInfos: [page(7)] },
+    inventory('a', 'a'), inventory('a', ' '), { targetInfos: [page('a'), { type: 'worker', targetId: 'a' }] }]) {
     const f = fixture();
     const result = f.backend.health();
     await turn();
@@ -101,7 +118,9 @@ test('only an explicit empty inventory can return zero', async () => {
   const result = f.backend.health();
   await turn();
   f.list(inventory());
-  assert.deepEqual(await result, report(0, 0, 0, 0));
+  const counts = await result;
+  assert.deepEqual(counts, report(0, 0, 0, 0));
+  assert.deepEqual(counts.targets, new Map());
   assert.equal(f.socket.closed, 1);
 });
 
@@ -115,7 +134,40 @@ test('a duplicate session cannot establish either page, even with a late crash e
   const second = f.socket.sent.find(m => m.params.targetId === 'two');
   f.reply(second, { sessionId: 'one' });
   f.event('one', 'Inspector.targetCrashed');
-  assert.deepEqual(await result, report(2, 0, 0, 2));
+  const counts = await result;
+  assert.deepEqual(counts, report(2, 0, 0, 2));
+  assert.deepEqual(counts.targets, new Map([['one', 'unknown'], ['two', 'unknown']]));
+  assert.equal(f.socket.closed, 1);
+});
+
+test('only a consistent browser WebSocket UUID establishes an instance', async () => {
+  const other = endpoint.replace(epoch, '8f75d24e-3041-4501-a786-b75896d5ec93');
+  for (const [url, socketUrl, expected] of [
+    [endpoint, endpoint, epoch], [endpoint.replace('/cdp/', '/').toUpperCase(), undefined, epoch],
+    [other, undefined, other.split('/').at(-1)], [endpoint, other],
+    [endpoint, 'ws://localhost/'], [endpoint.replace('/browser/', '/page/')],
+    [endpoint + '?private=key'], [endpoint + '#fragment'], [endpoint + '/'],
+    [endpoint.replace('ws:', 'http:')], [endpoint.replace(epoch, 'opaque')],
+    [endpoint.replace(epoch, '00000000-0000-0000-0000-000000000000')],
+    [endpoint.replace('127.0.0.1', 'secret@localhost')], ['memory'],
+  ]) {
+    const f = fixture({ endpoint: async () => ({ url }) });
+    f.socket.url = socketUrl;
+    const result = f.backend.health();
+    await turn();
+    f.list(inventory());
+    assert.equal((await result).epoch, expected);
+  }
+});
+
+test('a missing inventory and an unsolicited child-session inventory cannot claim zero', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  const result = f.backend.health();
+  await turn();
+  f.emit({ id: f.cmd('Target.getTargets').id, sessionId: 'child', result: inventory() });
+  t.mock.timers.tick(3000);
+  await assert.rejects(result, { code: 'DOT_BROWSER_CONNECT' });
   assert.equal(f.socket.closed, 1);
 });
 

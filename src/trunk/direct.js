@@ -13,7 +13,7 @@ import { isComputerTool, isPhoneTool } from '../tool-prefixes.js';
 import { literalBubbles, placeKey } from './channel.js';
 import { acknowledge, admissiblePrefix, afterObservation, deviceResult, recover, recoveryTools, refused, remaining } from './direct-delivery.js';
 import { addExperience, bindMaterial, observation, recallLimit } from './direct-view.js';
-import { namedFiles } from './files.js';
+import { FILE_TOOLS, namedFiles } from './files.js';
 import { phoneChoice, tokensOf } from './hands.js';
 import { textOf } from './probe.js';
 import { envelope, MESSAGE_SOURCE, withImages } from './text.js';
@@ -64,6 +64,13 @@ export function createDirect(ctx, {
   let kit, host, history, projectHistory, deliveryEvidence, decide, turn, current, toolsNow = [], route;
   let closed = false, loaded = false, error = null, stopped, accepting = 0;
   let beforeAction;
+  // One private device comparison can outlive a settled turn, but never
+  // its audience or this runtime. Keep it outside durable history.
+  let samples;
+  function clearSamples() {
+    samples?.map.clear();
+    samples = undefined;
+  }
   let input = Promise.resolve(), settling = 0, epoch = 0, dirty = false, queued = false, offReady;
   const scope = () => local.getStore()?.scope ?? turn;
   const running = () => !!(accepting || dirty || queued || streams.size || flight.size);
@@ -115,6 +122,8 @@ export function createDirect(ctx, {
   }
   function arriving(mark) {
     if (closed) return;
+    if (mark && samples && (mark.identity !== samples.identity ||
+        mark.owner !== samples.owner || mark.place !== samples.owner)) clearSamples();
     if (mark && turn?.reader && (mark.identity !== turn.identity ||
         mark.owner !== turn.owner || mark.place !== turn.owner)) turn.reader = undefined;
     // A group batch may still be waiting for its quiet window when a
@@ -138,6 +147,7 @@ export function createDirect(ctx, {
   function isolate() {
     const q = qq();
     if (history.isolate?.(q?.selfId, q?.owner)) {
+      clearSamples();
       epoch++;
       cancel();
       turn = undefined;
@@ -213,7 +223,7 @@ export function createDirect(ctx, {
       const shell = privateAccess && turn.privateAccess && turn.observations?.get('bash') || new Map();
       if (ticket?.unconfirmed) shell.set(ticket.unconfirmed, true);
       turn.observations = new Map([['bash', shell]]);
-      turn.timings = undefined;
+      turn.shellReceipts = undefined;
       turn.privateAccess = privateAccess;
       // Same recipient, not the same instruction. A stable result of a read
       // already started can survive here, never authority to start one.
@@ -258,6 +268,9 @@ export function createDirect(ctx, {
         turn.inputs ??= new Set();
         turn.inputs.add(arrival.id);
       } else turn.inputs = undefined;
+      if (turn.experience && observationOwner() === turn && q?.connected) {
+        samples ??= { identity: captured, owner, map: new Map() };
+      } else clearSamples();
       observed(e, recalled);
       audit('direct-admitted', { kind: e.kind, version: history.version, idle: !!idle });
       changed();
@@ -464,6 +477,7 @@ export function createDirect(ctx, {
         entered = true;
         const { results, concluded: done } = await local.run(batch, () => kit.execute({
           calls, signal, before, onProgress: observe, observations: base.observations,
+          samples: observationOwner() === base && qq()?.connected ? samples?.map : undefined,
           retainRead: () => !!batch.scope.reader && batch.scope.reader === turn?.reader &&
             !closed && host.current() && base.identity === identity() && !accepting,
           permitted: name => !privateMemory(batch.scope, name),
@@ -501,9 +515,10 @@ export function createDirect(ctx, {
           if (call?.id !== callId) throw Error('Unexpected tool result');
           recordReminder(call.name, result, batch.scope);
           const isError = !!(result.isError || result.value?.error);
-          if (call.name === 'bash' && result.value?.timing && base === turn && base.identity === identity() &&
+          if (call.name === 'bash' && (result.value?.timing || (currentInput() && Number.isInteger(result.value?.exitCode))) &&
+              base === turn && base.identity === identity() &&
               ownChat(batch.scope) && ownChat(base) && !sensitive.has(callId)) {
-            (base.timings ??= new Map()).set(callId, result.value.timing);
+            (base.shellReceipts ??= new Map()).set(callId, result.value.timing);
           }
           if (!isError) succeeded.add(callId);
           if (!isError && isPhoneTool(call.name)) {
@@ -753,10 +768,17 @@ export function createDirect(ctx, {
         !kit.sensitive('bash') && jobs.some(j => j.callId === during.batch.calls[0].id && j.state === 'running')
         ? during.batch.calls[0] : undefined;
       messages.push(...projectHistory(records, selection(), snapshot, stages, base, foreground, operations));
-      if (base.timings && ownChat(base)) for (const message of messages) {
-        if (message.role !== 'tool') continue;
-        const timing = base.timings.get(message.toolCallId);
-        if (timing) message.content = [...message.content, textBlock(JSON.stringify(timing))];
+      if (base.shellReceipts && ownChat(base)) {
+        // Identical paths need not name the same file on the two machines.
+        // Bind the filesystem to the actual receipt, only in this projection.
+        const host = schemas.map(s => s.name).filter(name => FILE_TOOLS.includes(name));
+        const meta = host.length && textBlock(JSON.stringify({ filesystem: 'vm', fileTools: { vm: ['bash'], host } }));
+        for (const message of messages) {
+          if (message.role !== 'tool' || !base.shellReceipts.has(message.toolCallId)) continue;
+          const timing = base.shellReceipts.get(message.toolCallId);
+          if (meta) message.content = [...message.content, meta];
+          if (timing) message.content = [...message.content, textBlock(JSON.stringify(timing))];
+        }
       }
       const view = base.experience;
       if (view && sameChat(base.self, base.owner) && !base.shared) {
@@ -1151,6 +1173,7 @@ export function createDirect(ctx, {
   function stop() {
     if (stopped) return stopped;
     closed = true;
+    clearSamples();
     beforeAction = undefined;
     dirty = false;
     offReady?.();

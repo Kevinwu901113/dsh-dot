@@ -161,9 +161,18 @@ async function attach(address, chromium) {
   return connectPages(await openSocket(address), chromium);
 }
 
+// Only the browser UUID can establish continuity across diagnostic sockets.
+// A gateway address, a page endpoint or an opaque token cannot do so.
+function browserEpoch(address) {
+  if (typeof address !== 'string') return;
+  const match = /^wss?:\/\/[^/?#@]+\/(?:cdp\/)?devtools\/browser\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(address);
+  if (!match || !URL.canParse(address) || !/[1-9a-f]/i.test(match[1])) return;
+  return match[1].toLowerCase();
+}
+
 // One point-in-time inventory on a disposable browser connection. A target
 // address or a successful attachment alone says nothing about its renderer.
-async function rendererHealth(socket, check, signal) {
+async function rendererHealth(socket, check, signal, epoch) {
   const { promise, resolve, reject } = Promise.withResolvers();
   const pending = new Map(), sessions = new Map();
   let pages, id = 0, finished = false;
@@ -172,7 +181,14 @@ async function rendererHealth(socket, check, signal) {
     finished = true;
     if (!pages) return reject(connectionError('initialize'));
     const counts = { total: pages.size, responding: 0, crashed: 0, unknown: 0 };
-    for (const page of pages.values()) counts[page.state]++;
+    const targets = new Map();
+    for (const [targetId, page] of pages) {
+      counts[page.state]++;
+      targets.set(targetId, page.state);
+    }
+    // Keep the evidence available to the local caller only. Object spread
+    // and serialization must retain the four public counters exclusively.
+    Object.defineProperties(counts, { targets: { value: targets }, epoch: { value: epoch } });
     resolve(counts);
   };
   const send = (method, params, page) => {
@@ -210,7 +226,9 @@ async function rendererHealth(socket, check, signal) {
         if (method === 'Target.getTargets') {
           const targets = m.result?.targetInfos;
           if (m.error || !Array.isArray(targets) || targets.some(t =>
-            typeof t?.type !== 'string' || !t.type || typeof t.targetId !== 'string' || !t.targetId)) return finish();
+            typeof t?.type !== 'string' || !t.type.trim() || typeof t.targetId !== 'string' ||
+            !t.targetId || t.targetId.trim() !== t.targetId) ||
+            new Set(targets.map(t => t.targetId)).size !== targets.length) return finish();
           pages = new Map(targets.filter(t => t.type === 'page').map(t => [t.targetId, { state: 'unknown' }]));
           for (const [targetId, page] of pages) send('Target.attachToTarget', { targetId, flatten: true }, page);
         } else if (method === 'Target.attachToTarget') {
@@ -648,7 +666,9 @@ export function createCdpBrowser({ endpoint, ready = () => '', onConnection, con
           return s;
         });
         socket = await Promise.race([connecting, cancelled.promise]);
-        const counts = await rendererHealth(socket, check, signal);
+        const epoch = browserEpoch(address.url);
+        const counts = await rendererHealth(socket, check, signal,
+          socket.url === undefined || browserEpoch(socket.url) === epoch ? epoch : undefined);
         check?.();
         signal?.throwIfAborted();
         return counts;

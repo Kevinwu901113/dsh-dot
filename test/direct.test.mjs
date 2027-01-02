@@ -940,6 +940,25 @@ const saved = (h, id) => {
   return state.accounts[state.active].find(row => row.returns?.some(m => m.toolCallId === id));
 };
 
+test('a live VM receipt distinguishes available host file tools without persisting a path', async t => {
+  const h = await setup(t, [[read('listing')], [quiet('done')], [quiet('again')]], { delayed: true });
+  h.root.provide('fs', {});
+  await h.start();
+  h.hear('看下目录');
+  await until(() => h.device.length === 1, 'no shell');
+  h.device[0].stdout.write('notice.txt');
+  h.device[0].finish();
+  await h.idle(2);
+  const result = h.requests[1].messages.find(m => m.toolCallId === 'listing');
+  assert.deepEqual(JSON.parse(result.content.at(-1).text), {
+    filesystem: 'vm', fileTools: { vm: ['bash'], host: ['read','write','edit'] },
+  });
+  assert(!JSON.stringify(h.history()).includes('fileTools'));
+  h.hear('回来聊两句');
+  await h.idle(3);
+  assert(!visible(h.requests[2]).includes('fileTools'));
+});
+
 async function fileScene(t, steps, { fast = false, fail = false, quietMs = 1 } = {}) {
   const h = await setup(t, steps, { delayed: true, quietMs });
   const dir = join(h.home, 'her');

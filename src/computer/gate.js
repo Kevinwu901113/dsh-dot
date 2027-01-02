@@ -14,7 +14,7 @@
 // the host — those are his files — or on her whole home.
 
 import { posix } from 'node:path';
-import { isComputerTool } from '../tool-prefixes.js';
+import { isBrowserRead, isComputerTool } from '../tool-prefixes.js';
 import { clip } from './audit.js';
 import { sectionOf } from '../settings.js';
 import { lands } from '../lands.js';
@@ -235,7 +235,7 @@ export function apply(ctx, config = {}) {
   /** Why a browser call asks: money on what it lands on, or (mode `browser`) any call that does something. */
   const browserWhy = async (exec) => {
     const input = exec.input ?? exec.args ?? exec.arguments ?? {};
-    if (cfg.mode === 'browser' && exec.name !== 'browser_look') return `dsh-computer: browser action ${exec.name}`;
+    if (cfg.mode === 'browser' && !isBrowserRead(exec.name)) return `dsh-computer: browser action ${exec.name}`;
     let line = '';
     try { line = (await lands(exec.name, input, exec.agent?.session)) ?? ''; } catch (err) { audit({ kind: 'lands-error', tool: exec.name, error: String(err?.message ?? err).slice(0, 200) }); }
     const g = money({ input, line });

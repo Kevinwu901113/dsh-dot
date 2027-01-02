@@ -624,6 +624,9 @@ export function createDirectTools(ctx, {
     const denied = pathRefusal(herDir, exec.name, exec.arguments);
     if (denied) throw Error(denied);
     if (!exec.dotCurrent()) throw Error('判断已失效，暂停旧操作');
+    if (call.samples && exec.dotPrivate?.() && (isPhoneTool(exec.name) || isComputerTool(exec.name))) {
+      exec.dotSamples = call.samples;
+    }
     exec.dotObserve = progress(exec);
     const pending = exec.definition.dotPending?.(exec.arguments);
     call.onStage?.(exec.callId, 'executing', undefined, pending);
@@ -666,11 +669,11 @@ export function createDirectTools(ctx, {
         } } }];
       });
     },
-    async execute({ calls, signal, before, current, retainRead, onProgress, onStage, privateAccess, observations, approvalSignal, available, authorization, permitted }) {
+    async execute({ calls, signal, before, current, retainRead, onProgress, onStage, privateAccess, observations, samples, approvalSignal, available, authorization, permitted }) {
       const declarations = await definitions();
       const toolStep = ToolStep.capture({ getAll: () => declarations }, key);
       const cancel = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
-      const outcome = await active.run({ session: mounted, before, current, retainRead, onProgress, onStage, privateAccess, observations, approvalSignal, available, authorization, permitted }, () => local.execute({ calls, signal: cancel, agent: key, toolStep }));
+      const outcome = await active.run({ session: mounted, before, current, retainRead, onProgress, onStage, privateAccess, observations, samples, approvalSignal, available, authorization, permitted }, () => local.execute({ calls, signal: cancel, agent: key, toolStep }));
       computer.announce(outcome.results);
       return outcome;
     },

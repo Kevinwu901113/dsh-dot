@@ -1,8 +1,9 @@
 // Public tool-name prefixes of the MCP servers dsh-dot mounts, and the names of its own tools. dsh names an MCP tool
 // `mcp__<serverName>__<tool>` (only [A-Za-z0-9_-] survive, so the hyphen is kept as-is); the serverNames carry a
 // `dot-` namespace so another plugin's server cannot collide.
-/** Her computer's browser (src/computer/browser.js): the three tools there are of it. Her shell is the host's `bash`. */
-export const COMPUTER_TOOLS = ['browser_open', 'browser_look', 'browser_act'];
+/** Her computer's browser. Her shell is the host's `bash`. */
+export const COMPUTER_TOOLS = ['browser_open', 'browser_look', 'browser_act', 'browser_health'];
+export const isBrowserRead = name => name === 'browser_look' || name === 'browser_health';
 export const isComputerTool = (n) => COMPUTER_TOOLS.includes(n);
 // SnowLuma's own MCP server (qq.js, backend 'snowluma'): every QQ action, as a handful of tools (list, search, describe, invoke).
 export const QQ_SERVER = 'dot-qq';
